@@ -60,11 +60,11 @@ WRegister -----> R: 3
 OutRegister ---
 Compute -------
 
-Visited mappings: 388
+Visited mappings: 394
 
 Performed moves: 6
 
-Finished in: 0.385s
+Finished in: 0.457s
 
 Best mapping found with:
 	Wart: 9.673e-04
