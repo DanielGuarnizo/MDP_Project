@@ -174,15 +174,15 @@ int main() {
       for (int p = 0; p < 4; ++p)
         for (int q = 0; q < 4; ++q) {
 
-          int lane_m = (4==1)?0:(m % 4);
-          int lane_p = (1==1)?0:(p % 1);
-          int lane_q = (2==1)?0:(q % 2);
-          int bank = (lane_m*1 + lane_p)*2 + lane_q;
-
-          int cm = (4==1)?m:(m / 4);
-          int cp = (1==1)?p:(p / 1);
-          int cq = (2==1)?q:(q / 2);
-          int idx_b = (cm*4 + cp)*2 + cq;
+          int m_local = m % 4;
+          int sacols_1 = m_local;
+          int q_local = q % 2;
+          int sacols_0 = q_local;
+          int bank = sacols_0*4 + sacols_1;
+          int cm = m / 4;
+          int cq = q / 2;
+          int cp = p;
+          int idx_b = (cm * 4 + cp) * 2 + cq;
 
           int out_idx = m*4*4 + p*4 + q;
           switch(bank) {

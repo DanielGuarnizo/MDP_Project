@@ -22,49 +22,81 @@
 
 void top_level(DTYPE *dram_in_b0, DTYPE *dram_in_b1, DTYPE *dram_w_b0, DTYPE *dram_w_b1, DTYPE *dram_out_b0, DTYPE *dram_out_b1, DTYPE *dram_out_b2, DTYPE *dram_out_b3, DTYPE *dram_out_b4, DTYPE *dram_out_b5, DTYPE *dram_out_b6, DTYPE *dram_out_b7)
 {
-    // Sequential baseline (banked I/O, write-only outputs)
+    // seq (all-nounroll) Eyeriss CONV -- loop structure mirrors FF mapping hierarchy
     const int M=4, P=4, Q=4, C=4, R=3, S=3;
     const int H=6, W=6;
-    const int m_sf=4, p_sf=1, q_sf=2;
     const int Ptiles=4, Qtiles=2;
+    const int in_banks=2;
 
-    for (int m = 0; m < M; ++m) {
-      for (int p = 0; p < P; ++p) {
-        for (int q = 0; q < Q; ++q) {
-          int lane_m = (m_sf==1)?0:(m % m_sf);
-          int lane_p = (p_sf==1)?0:(p % p_sf);
-          int lane_q = (q_sf==1)?0:(q % q_sf);
-          int out_bank = (lane_m*p_sf + lane_p)*q_sf + lane_q;
-          int cm = (m_sf==1)?m:(m / m_sf);
-          int cp = (p_sf==1)?p:(p / p_sf);
-          int cq = (q_sf==1)?q:(q / q_sf);
-          int out_idx_b = (cm*Ptiles + cp)*Qtiles + cq;
-          DTYPE acc = 0.0f;
-          for (int c = 0; c < C; ++c) {
+    // Accumulator: flat 1D at function scope → GCC SROA → 8 scalar regs
+    DTYPE acc[8];
+
+    // DRAM → Q:2
+    #pragma GCC nounroll
+    for (int q_dram = 0; q_dram < 2; ++q_dram) {
+      // GlobalBuffer → P:4
+      #pragma GCC nounroll
+      for (int p_gb = 0; p_gb < 4; ++p_gb) {
+        // Zero accumulator (nounroll — non-spatial init)
+        #pragma GCC nounroll
+        for (int _i = 0; _i < 8; ++_i) acc[_i] = 0.0f;
+
+        // WRegister → R:3 (sequential)
+        #pragma GCC nounroll
+        for (int r = 0; r < 3; ++r) {
+          // SARows C:4 -- sequential (reduction)
+          #pragma GCC nounroll
+          for (int c = 0; c < 4; ++c) {
             int c_bank = c & 1;
             int c_blk  = c >> 1;
-            for (int r = 0; r < R; ++r) {
-              for (int s = 0; s < S; ++s) {
-                int in_idx = c_blk*(H*W) + (p+r)*W + (q+s);
-                int w_idx  = (m*(C/2) + c_blk)*(R*S) + r*S + s;
-                DTYPE in_v = (c_bank==0) ? dram_in_b0[in_idx] : dram_in_b1[in_idx];
-                DTYPE w_v  = (c_bank==0) ? dram_w_b0[w_idx]  : dram_w_b1[w_idx];
-                acc += w_v * in_v;
-              }
+            int in_c_base = c_blk * (H * W);
+            int q_base = q_dram * 2;
+
+            // SARows S:3
+            #pragma GCC nounroll
+            for (int s = 0; s < 3; ++s) {
+              #pragma GCC nounroll
+              for (int sacols_0 = 0; sacols_0 < 2; ++sacols_0) {  // Q:2
+                #pragma GCC nounroll
+                for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {  // M:4
+                  int w_idx = ((sacols_1) * ((C + in_banks - 1) / in_banks) + c_blk) * (R * S) + r * S + s;
+                  DTYPE wv = (c_bank==0) ? dram_w_b0[w_idx] : dram_w_b1[w_idx];
+                  int in_row_base = in_c_base + (p_gb + r) * W;
+                  int in_col = q_base + sacols_0 + s;
+                  DTYPE inv = (c_bank==0) ? dram_in_b0[in_row_base + in_col]
+                                          : dram_in_b1[in_row_base + in_col];
+                  acc[sacols_0*4 + sacols_1] += wv * inv;
+                }  // sacols_1 (M:4)
+              }  // sacols_0 (Q:2)
+            }  // s
+          }  // c
+
+        }  // inner seq
+
+        // OutRegister: write acc to banked output ports
+        #pragma GCC nounroll
+        for (int sacols_0 = 0; sacols_0 < 2; ++sacols_0) {
+          #pragma GCC nounroll
+          for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
+            int out_bank = sacols_0*4 + sacols_1;
+            int cm = 0;
+            int cp = p_gb;
+            int cq = q_dram;
+            int out_idx_b = (cm * Ptiles + cp) * Qtiles + cq;
+            DTYPE v = acc[sacols_0*4 + sacols_1];
+            switch(out_bank) {
+              case 0: dram_out_b0[out_idx_b] = v; break;
+              case 1: dram_out_b1[out_idx_b] = v; break;
+              case 2: dram_out_b2[out_idx_b] = v; break;
+              case 3: dram_out_b3[out_idx_b] = v; break;
+              case 4: dram_out_b4[out_idx_b] = v; break;
+              case 5: dram_out_b5[out_idx_b] = v; break;
+              case 6: dram_out_b6[out_idx_b] = v; break;
+              case 7: dram_out_b7[out_idx_b] = v; break;
+              default: break;
             }
           }
-          switch(out_bank) {
-            case 0: dram_out_b0[out_idx_b] = acc; break;
-            case 1: dram_out_b1[out_idx_b] = acc; break;
-            case 2: dram_out_b2[out_idx_b] = acc; break;
-            case 3: dram_out_b3[out_idx_b] = acc; break;
-            case 4: dram_out_b4[out_idx_b] = acc; break;
-            case 5: dram_out_b5[out_idx_b] = acc; break;
-            case 6: dram_out_b6[out_idx_b] = acc; break;
-            case 7: dram_out_b7[out_idx_b] = acc; break;
-            default: break;
-          }
         }
-      }
-    }
+      }  // outer
+    }  // outer
 }
