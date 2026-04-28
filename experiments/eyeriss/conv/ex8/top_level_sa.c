@@ -22,8 +22,8 @@
 
 void top_level(DTYPE *dram_in_b0, DTYPE *dram_in_b1, DTYPE *dram_w_b0, DTYPE *dram_w_b1, DTYPE *dram_out_b0, DTYPE *dram_out_b1, DTYPE *dram_out_b2, DTYPE *dram_out_b3, DTYPE *dram_out_b4, DTYPE *dram_out_b5, DTYPE *dram_out_b6, DTYPE *dram_out_b7)
 {
-    // SA (weight-preload) Eyeriss CONV -- loop structure mirrors FF mapping hierarchy
-    const int M=4, P=4, Q=4, C=4, R=3, S=3;
+    // SA (weight-preload) Eyeriss CONV — loop structure mirrors FF mapping hierarchy
+    const int M=4, P=4, Q=4, C=8, R=3, S=3;
     const int H=6, W=6;
     const int Ptiles=4, Qtiles=2;
     const int in_banks=2;
@@ -35,12 +35,12 @@ void top_level(DTYPE *dram_in_b0, DTYPE *dram_in_b1, DTYPE *dram_w_b0, DTYPE *dr
     // 96 PE accumulators: acc[3][4][2][4]
     DTYPE acc[3][4][2][4];
 
-    // DRAM → Q:2
+    // GlobalBuffer_0 = Q:2
     #pragma GCC nounroll
-    for (int q_dram = 0; q_dram < 2; ++q_dram) {
-      // GlobalBuffer → P:4
+    for (int gb_0 = 0; gb_0 < 2; ++gb_0) {
+      // GlobalBuffer_1 = P:4
       #pragma GCC nounroll
-      for (int p_gb = 0; p_gb < 4; ++p_gb) {
+      for (int gb_1 = 0; gb_1 < 4; ++gb_1) {
         // Zero 96 PE accumulators (nounroll — non-spatial init)
         #pragma GCC nounroll
         for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {
@@ -56,69 +56,73 @@ void top_level(DTYPE *dram_in_b0, DTYPE *dram_in_b1, DTYPE *dram_w_b0, DTYPE *dr
           }
         }
 
-        // WRegister → R:3 (sequential)
+        // WRegister → C:2 (sequential)
         #pragma GCC nounroll
-        for (int r = 0; r < 3; ++r) {
-          // ---- Phase 1: preload weights — 48 elems, no Q loop ----
-          // w_tile[3][4][4]: level-indexed, Q absent (weight is Q-independent)
-          DTYPE w_tile[3][4][4];
-          #pragma GCC unroll 3
-          for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {
-            #pragma GCC unroll 4
-            for (int sarows_1 = 0; sarows_1 < 4; ++sarows_1) {
+        for (int c_seq = 0; c_seq < 2; ++c_seq) {
+          // WRegister → R:3 (sequential)
+          #pragma GCC nounroll
+          for (int r = 0; r < 3; ++r) {
+            // ---- Phase 1: preload weights — 48 elems, no Q loop ----
+            // w_tile[3][4][4]: level-indexed, Q absent (weight is Q-independent)
+            DTYPE w_tile[3][4][4];
+            #pragma GCC unroll 3
+            for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {
               #pragma GCC unroll 4
-              for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
-                int c_global = (sarows_1);
-                int c_bank = c_global & 1;
-                int c_blk  = c_global >> 1;
-                int w_idx = ((sacols_1) * ((C + in_banks - 1) / in_banks) + c_blk) * (R * S) + r * S + sarows_0;
-                w_tile[sarows_0][sarows_1][sacols_1] = (c_bank==0) ? dram_w_b0[w_idx] : dram_w_b1[w_idx];
-              }  // sacols_1 (preload)
-            }  // sarows_1 (preload)
-          }  // sarows_0 (preload)
-
-          // ---- Phase 2a: multiply — 96 independent products ----
-          // p[3][4][2][4]: GCC SROA → 96 scalar float regs
-          DTYPE p[3][4][2][4];
-          int q_base = q_dram * 2;
-          #pragma GCC unroll 3
-          for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {  // S:3
-            #pragma GCC unroll 4
-            for (int sarows_1 = 0; sarows_1 < 4; ++sarows_1) {  // C:4
-              #pragma GCC unroll 2
-              for (int sacols_0 = 0; sacols_0 < 2; ++sacols_0) {  // Q:2
-                #pragma GCC unroll 4
-                for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {  // M:4
-                  int c_global = (sarows_1);
-                  int c_bank = c_global & 1;
-                  int c_blk  = c_global >> 1;
-                  int in_c_base = c_blk * (H * W);
-                  int in_row_base = in_c_base + (p_gb + r) * W;
-                  int in_col = q_base + sacols_0 + sarows_0;
-                  DTYPE wv = w_tile[sarows_0][sarows_1][sacols_1];
-                  DTYPE inv = (c_bank==0) ? dram_in_b0[in_row_base + in_col]
-                                          : dram_in_b1[in_row_base + in_col];
-                  p[sarows_0][sarows_1][sacols_0][sacols_1] = wv * inv;
-                }  // sacols_1 (M:4)
-              }  // sacols_0 (Q:2)
-            }  // sarows_1 (C:4)
-          }  // sarows_0 (S:3)
-
-          // ---- Phase 2b: accumulate — 96 independent, no RAW chain ----
-          #pragma GCC unroll 3
-          for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {
-            #pragma GCC unroll 4
-            for (int sarows_1 = 0; sarows_1 < 4; ++sarows_1) {
-              #pragma GCC unroll 2
-              for (int sacols_0 = 0; sacols_0 < 2; ++sacols_0) {
+              for (int sarows_1 = 0; sarows_1 < 4; ++sarows_1) {
                 #pragma GCC unroll 4
                 for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
-                  acc[sarows_0][sarows_1][sacols_0][sacols_1] += p[sarows_0][sarows_1][sacols_0][sacols_1];
-                }  // sacols_1
-              }  // sacols_0
-            }  // sarows_1
-          }  // sarows_0
+                  int c_global = (c_seq * 4 + (sarows_1));
+                  int c_bank = c_global & 1;
+                  int c_blk  = c_global >> 1;
+                  int w_idx = ((sacols_1) * ((C + in_banks - 1) / in_banks) + c_blk) * (R * S) + r * S + sarows_0;
+                  w_tile[sarows_0][sarows_1][sacols_1] = (c_bank==0) ? dram_w_b0[w_idx] : dram_w_b1[w_idx];
+                }  // sacols_1 (preload)
+              }  // sarows_1 (preload)
+            }  // sarows_0 (preload)
 
+            // ---- Phase 2a: multiply — 96 independent products ----
+            // p[3][4][2][4]: GCC SROA → 96 scalar float regs
+            DTYPE p[3][4][2][4];
+            int q_base = gb_0 * 2;
+            #pragma GCC unroll 3
+            for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {  // S:3
+              #pragma GCC unroll 4
+              for (int sarows_1 = 0; sarows_1 < 4; ++sarows_1) {  // C:4
+                #pragma GCC unroll 2
+                for (int sacols_0 = 0; sacols_0 < 2; ++sacols_0) {  // Q:2
+                  #pragma GCC unroll 4
+                  for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {  // M:4
+                    int c_global = (c_seq * 4 + (sarows_1));
+                    int c_bank = c_global & 1;
+                    int c_blk  = c_global >> 1;
+                    int in_c_base = c_blk * (H * W);
+                    int in_row_base = in_c_base + (gb_1 + r) * W;
+                    int in_col = q_base + sacols_0 + sarows_0;
+                    DTYPE wv = w_tile[sarows_0][sarows_1][sacols_1];
+                    DTYPE inv = (c_bank==0) ? dram_in_b0[in_row_base + in_col]
+                                            : dram_in_b1[in_row_base + in_col];
+                    p[sarows_0][sarows_1][sacols_0][sacols_1] = wv * inv;
+                  }  // sacols_1 (M:4)
+                }  // sacols_0 (Q:2)
+              }  // sarows_1 (C:4)
+            }  // sarows_0 (S:3)
+
+            // ---- Phase 2b: accumulate — 96 independent, no RAW chain ----
+            #pragma GCC unroll 3
+            for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {
+              #pragma GCC unroll 4
+              for (int sarows_1 = 0; sarows_1 < 4; ++sarows_1) {
+                #pragma GCC unroll 2
+                for (int sacols_0 = 0; sacols_0 < 2; ++sacols_0) {
+                  #pragma GCC unroll 4
+                  for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
+                    acc[sarows_0][sarows_1][sacols_0][sacols_1] += p[sarows_0][sarows_1][sacols_0][sacols_1];
+                  }  // sacols_1
+                }  // sacols_0
+              }  // sarows_1
+            }  // sarows_0
+
+          }  // inner seq
         }  // inner seq
 
         // ---- reduction: 96 acc → 8 outputs (12 inputs each) ----
@@ -149,8 +153,8 @@ void top_level(DTYPE *dram_in_b0, DTYPE *dram_in_b1, DTYPE *dram_w_b0, DTYPE *dr
           for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
             int out_bank = sacols_0*4 + sacols_1;
             int cm = 0;
-            int cp = p_gb;
-            int cq = q_dram;
+            int cp = gb_1;
+            int cq = gb_0;
             int out_idx_b = (cm * Ptiles + cp) * Qtiles + cq;
             DTYPE v = reduced[sacols_0][sacols_1];
             switch(out_bank) {
@@ -166,6 +170,6 @@ void top_level(DTYPE *dram_in_b0, DTYPE *dram_in_b1, DTYPE *dram_w_b0, DTYPE *dr
             }
           }
         }
-      }  // outer
-    }  // outer
+      }  // outer_out
+    }  // outer_out
 }

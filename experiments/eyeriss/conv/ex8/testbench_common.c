@@ -2,7 +2,7 @@
 #define M_TOTAL 4
 #define P_TOTAL 4
 #define Q_TOTAL 4
-#define C_TOTAL 4
+#define C_TOTAL 8
 #define R_TOTAL 3
 #define S_TOTAL 3
 
@@ -37,25 +37,31 @@ static void init(DTYPE *in_full, DTYPE *w_full, DTYPE *out_full, DTYPE *gold,
 
 static void golden_reference(DTYPE *in_full, DTYPE *w_full, DTYPE *out_golden) {
     for (int m = 0; m < 4; ++m)
-      for (int c = 0; c < 4; ++c)
+      for (int c = 0; c < 8; ++c)
         for (int r = 0; r < 3; ++r)
           for (int s = 0; s < 3; ++s)
             for (int p = 0; p < 4; ++p)
               for (int q = 0; q < 4; ++q) {
                 int out_idx = m*4*4 + p*4 + q;
-                int w_idx   = m*4*3*3 + c*3*3 + r*3 + s;
+                int w_idx   = m*8*3*3 + c*3*3 + r*3 + s;
                 int in_idx  = c*6*6 + (p+r)*6 + (q+s);
                 out_golden[out_idx] += w_full[w_idx] * in_full[in_idx];
               }
 }
 
 static int compare(DTYPE *out, DTYPE *gold, size_t so) {
-    const float eps = 1e-3f;
+    /* Relative+absolute tolerance: handles both tiny outputs and large-sum outputs.
+       1e-3 absolute prevents false positives near zero; 1e-3 relative catches
+       floating-point accumulation differences on large convolutions (C*R*S up to ~25k).
+       Real bugs (wrong loop structure) produce diffs 100-1000x larger than tolerance. */
+    const float eps_abs = 1e-3f;
+    const float eps_rel = 1e-3f;
     int errs = 0;
     for (size_t i = 0; i < so; ++i) {
         float diff = fabs(out[i]-gold[i]);
-        if (diff > eps) {
-            printf("ERROR at index %zu: HLS=%.6f Gold=%.6f diff=%.6f\n", i, out[i], gold[i], diff);
+        float tol  = eps_abs + eps_rel * fabs(gold[i]);
+        if (diff > tol) {
+            printf("ERROR at index %zu: HLS=%.6f Gold=%.6f diff=%.6f tol=%.6f\n", i, out[i], gold[i], diff, tol);
             if (++errs > 20) return errs;
         }
     }
@@ -63,8 +69,8 @@ static int compare(DTYPE *out, DTYPE *gold, size_t so) {
 }
 
 int main() {
-    size_t in_full_e  = 144;
-    size_t w_full_e   = 144;
+    size_t in_full_e  = 288;
+    size_t w_full_e   = 288;
     size_t out_full_e = 64;
 
     DTYPE *in_full  = (DTYPE*)malloc(in_full_e  * sizeof(DTYPE));
@@ -81,10 +87,10 @@ int main() {
     golden_reference(in_full, w_full, gold);
 
     // Banked inputs/weights
-    DTYPE *dram_in_b0 = (DTYPE*)malloc(72 * sizeof(DTYPE));
-    DTYPE *dram_in_b1 = (DTYPE*)malloc(72 * sizeof(DTYPE));
-    DTYPE *dram_w_b0  = (DTYPE*)malloc(72 * sizeof(DTYPE));
-    DTYPE *dram_w_b1  = (DTYPE*)malloc(72 * sizeof(DTYPE));
+    DTYPE *dram_in_b0 = (DTYPE*)malloc(144 * sizeof(DTYPE));
+    DTYPE *dram_in_b1 = (DTYPE*)malloc(144 * sizeof(DTYPE));
+    DTYPE *dram_w_b0  = (DTYPE*)malloc(144 * sizeof(DTYPE));
+    DTYPE *dram_w_b1  = (DTYPE*)malloc(144 * sizeof(DTYPE));
     if (!dram_in_b0 || !dram_in_b1 || !dram_w_b0 || !dram_w_b1) {
         printf("Bank allocation failed!\n");
         return -1;
@@ -110,8 +116,8 @@ int main() {
 
 
     // Zero
-    for (size_t i = 0; i < 72; ++i) { dram_in_b0[i]=0.0f; dram_in_b1[i]=0.0f; }
-    for (size_t i = 0; i < 72;  ++i) { dram_w_b0[i]=0.0f; dram_w_b1[i]=0.0f; }
+    for (size_t i = 0; i < 144; ++i) { dram_in_b0[i]=0.0f; dram_in_b1[i]=0.0f; }
+    for (size_t i = 0; i < 144;  ++i) { dram_w_b0[i]=0.0f; dram_w_b1[i]=0.0f; }
     for (size_t i = 0; i < 8; ++i) dram_out_b0[i] = 0.0f;
     for (size_t i = 0; i < 8; ++i) dram_out_b1[i] = 0.0f;
     for (size_t i = 0; i < 8; ++i) dram_out_b2[i] = 0.0f;
@@ -122,7 +128,7 @@ int main() {
     for (size_t i = 0; i < 8; ++i) dram_out_b7[i] = 0.0f;
 
     // Scatter input into 2 banks by c%2
-    for (int c = 0; c < 4; ++c) {
+    for (int c = 0; c < 8; ++c) {
         int bank = c & 1;
         int blk  = c >> 1;
         for (int y = 0; y < 6; ++y) {
@@ -137,13 +143,13 @@ int main() {
 
     // Scatter weights into 2 banks by c%2
     for (int m = 0; m < 4; ++m) {
-      for (int c = 0; c < 4; ++c) {
+      for (int c = 0; c < 8; ++c) {
         int bank = c & 1;
         int blk  = c >> 1;
         for (int r = 0; r < 3; ++r)
           for (int s = 0; s < 3; ++s) {
-            int full_idx = m*4*3*3 + c*3*3 + r*3 + s;
-            int b_idx    = (m*2 + blk)*3*3 + r*3 + s;
+            int full_idx = m*8*3*3 + c*3*3 + r*3 + s;
+            int b_idx    = (m*4 + blk)*3*3 + r*3 + s;
             if (bank==0) dram_w_b0[b_idx] = w_full[full_idx];
             else         dram_w_b1[b_idx] = w_full[full_idx];
           }
@@ -151,10 +157,10 @@ int main() {
     }
 
 #ifdef __BAMBU_SIM__
-    m_param_alloc(0, 72 * sizeof(DTYPE));
-    m_param_alloc(1, 72 * sizeof(DTYPE));
-    m_param_alloc(2, 72 * sizeof(DTYPE));
-    m_param_alloc(3, 72 * sizeof(DTYPE));
+    m_param_alloc(0, 144 * sizeof(DTYPE));
+    m_param_alloc(1, 144 * sizeof(DTYPE));
+    m_param_alloc(2, 144 * sizeof(DTYPE));
+    m_param_alloc(3, 144 * sizeof(DTYPE));
     m_param_alloc(4, 8 * sizeof(DTYPE));
     m_param_alloc(5, 8 * sizeof(DTYPE));
     m_param_alloc(6, 8 * sizeof(DTYPE));

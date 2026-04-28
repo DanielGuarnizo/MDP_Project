@@ -22,8 +22,8 @@
 
 void top_level(DTYPE *dram_in_b0, DTYPE *dram_in_b1, DTYPE *dram_w_b0, DTYPE *dram_w_b1, DTYPE *dram_out_b0, DTYPE *dram_out_b1, DTYPE *dram_out_b2, DTYPE *dram_out_b3, DTYPE *dram_out_b4, DTYPE *dram_out_b5, DTYPE *dram_out_b6, DTYPE *dram_out_b7)
 {
-    // seq (all-nounroll) Eyeriss CONV -- loop structure mirrors FF mapping hierarchy
-    const int M=4, P=4, Q=4, C=4, R=3, S=3;
+    // seq (all-nounroll) Eyeriss CONV — loop structure mirrors FF mapping hierarchy
+    const int M=4, P=4, Q=4, C=8, R=3, S=3;
     const int H=6, W=6;
     const int Ptiles=4, Qtiles=2;
     const int in_banks=2;
@@ -31,57 +31,62 @@ void top_level(DTYPE *dram_in_b0, DTYPE *dram_in_b1, DTYPE *dram_w_b0, DTYPE *dr
     // Accumulator: flat 1D at function scope → GCC SROA → 8 scalar regs
     DTYPE acc[8];
 
-    // DRAM → Q:2
+    // GlobalBuffer_0 = Q:2
     #pragma GCC nounroll
-    for (int q_dram = 0; q_dram < 2; ++q_dram) {
-      // GlobalBuffer → P:4
+    for (int gb_0 = 0; gb_0 < 2; ++gb_0) {
+      // GlobalBuffer_1 = P:4
       #pragma GCC nounroll
-      for (int p_gb = 0; p_gb < 4; ++p_gb) {
+      for (int gb_1 = 0; gb_1 < 4; ++gb_1) {
         // Zero accumulator (nounroll — non-spatial init)
         #pragma GCC nounroll
         for (int _i = 0; _i < 8; ++_i) acc[_i] = 0.0f;
 
-        // WRegister → R:3 (sequential)
+        // WRegister → C:2 (sequential)
         #pragma GCC nounroll
-        for (int r = 0; r < 3; ++r) {
-          // SARows C:4 -- sequential (reduction)
+        for (int c_seq = 0; c_seq < 2; ++c_seq) {
+          // WRegister → R:3 (sequential)
           #pragma GCC nounroll
-          for (int c = 0; c < 4; ++c) {
-            int c_bank = c & 1;
-            int c_blk  = c >> 1;
-            int in_c_base = c_blk * (H * W);
-            int q_base = q_dram * 2;
-
-            // SARows S:3
+          for (int r = 0; r < 3; ++r) {
+            // SARows C:4 -- sequential (reduction)
             #pragma GCC nounroll
-            for (int s = 0; s < 3; ++s) {
-              #pragma GCC nounroll
-              for (int sacols_0 = 0; sacols_0 < 2; ++sacols_0) {  // Q:2
-                #pragma GCC nounroll
-                for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {  // M:4
-                  int w_idx = ((sacols_1) * ((C + in_banks - 1) / in_banks) + c_blk) * (R * S) + r * S + s;
-                  DTYPE wv = (c_bank==0) ? dram_w_b0[w_idx] : dram_w_b1[w_idx];
-                  int in_row_base = in_c_base + (p_gb + r) * W;
-                  int in_col = q_base + sacols_0 + s;
-                  DTYPE inv = (c_bank==0) ? dram_in_b0[in_row_base + in_col]
-                                          : dram_in_b1[in_row_base + in_col];
-                  acc[sacols_0*4 + sacols_1] += wv * inv;
-                }  // sacols_1 (M:4)
-              }  // sacols_0 (Q:2)
-            }  // s
-          }  // c
+            for (int c = 0; c < 4; ++c) {
+              int c_global = c_seq * 4 + c;
+              int c_bank = c_global & 1;
+              int c_blk  = c_global >> 1;
+              int in_c_base = c_blk * (H * W);
+              int q_base = gb_0 * 2;
 
+              // SARows S:3
+              #pragma GCC nounroll
+              for (int s = 0; s < 3; ++s) {
+                #pragma GCC nounroll
+                for (int sacols_0 = 0; sacols_0 < 2; ++sacols_0) {  // Q:2
+                  #pragma GCC nounroll
+                  for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {  // M:4
+                    int w_idx = ((sacols_1) * ((C + in_banks - 1) / in_banks) + c_blk) * (R * S) + r * S + s;
+                    DTYPE wv = (c_bank==0) ? dram_w_b0[w_idx] : dram_w_b1[w_idx];
+                    int in_row_base = in_c_base + (gb_1 + r) * W;
+                    int in_col = q_base + sacols_0 + s;
+                    DTYPE inv = (c_bank==0) ? dram_in_b0[in_row_base + in_col]
+                                            : dram_in_b1[in_row_base + in_col];
+                    acc[sacols_0*4 + sacols_1] += wv * inv;
+                  }  // sacols_1 (M:4)
+                }  // sacols_0 (Q:2)
+              }  // s
+            }  // c
+
+          }  // inner seq
         }  // inner seq
 
         // OutRegister: write acc to banked output ports
-        #pragma GCC nounroll
+        #pragma GCC nounroll 2
         for (int sacols_0 = 0; sacols_0 < 2; ++sacols_0) {
-          #pragma GCC nounroll
+          #pragma GCC nounroll 4
           for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
             int out_bank = sacols_0*4 + sacols_1;
             int cm = 0;
-            int cp = p_gb;
-            int cq = q_dram;
+            int cp = gb_1;
+            int cq = gb_0;
             int out_idx_b = (cm * Ptiles + cp) * Qtiles + cq;
             DTYPE v = acc[sacols_0*4 + sacols_1];
             switch(out_bank) {
@@ -97,6 +102,6 @@ void top_level(DTYPE *dram_in_b0, DTYPE *dram_in_b1, DTYPE *dram_w_b0, DTYPE *dr
             }
           }
         }
-      }  // outer
-    }  // outer
+      }  // outer_out
+    }  // outer_out
 }
