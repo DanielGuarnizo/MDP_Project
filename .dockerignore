@@ -1,0 +1,12 @@
+FactorFlow/
+PandA-bambu/
+venv/
+.git/
+experiments/
+tests/
+src/
+scripts/
+docs/
+papers/
+**/__pycache__/
+**/*.pyc

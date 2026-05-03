@@ -25,8 +25,7 @@ RUN wget -O - https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - \
     && echo "deb http://apt.llvm.org/focal/ llvm-toolchain-focal-16 main" >> /etc/apt/sources.list \
     && apt-get update
 
-# Add Ubuntu Toolchain PPA for newer GCC versions
-RUN add-apt-repository ppa:ubuntu-toolchain-r/test -y \
+RUN add-apt-repository universe -y \
     && apt-get update
 
 # Install PandA dependencies (GCC, Clang, multilib, libraries)
