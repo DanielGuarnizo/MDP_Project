@@ -7,3 +7,8 @@ papers/
 src/.calibration_tmp/
 *.log
 *.v
+# Regenerable HACC build artifacts
+HACC/*/build/
+HACC/*/xo/
+HACC/*/src/
+*.xclbin
