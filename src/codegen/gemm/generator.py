@@ -471,6 +471,14 @@ def _emit_compile_bambu_sh(bambu_cfg: Dict[str, Any], tb_sizes: Dict[str, int]) 
     return f"""#!/bin/bash
 set -euo pipefail
 
+# --- Verilator testbench build parallelism -------------------------------
+# Bambu hardcodes `make -C ${{obj_dir}} -j 1` for the Verilator build
+# (VerilatorWrapper.cpp:227-230). See src/codegen/conv/scripts.py for the full
+# rationale; --verilator-parallel is deliberately NOT used because it also adds
+# `--threads N` to verilator itself and changes the generated simulator.
+# Override per run:  VERILATOR_BUILD_JOBS=16 ./compile_bambu.sh ...
+export VERILATOR_BUILD_JOBS="${{VERILATOR_BUILD_JOBS:-$(( ($(nproc 2>/dev/null || echo 8) + 1) / 2 ))}}"
+
 TOP="${{1:-top_level_sa.c}}"
 TB="testbench_common.c"
 N_MUL_DEFAULT="{float_mul_default}"

@@ -1,41 +1,72 @@
 #!/bin/bash
-# run_conv_sweep.sh
-# Sweep N_mul for CONV SA experiments ex1-ex6 using each experiment's
+# run_conv_single.sh
+# Sweep N_mul for CONV SA experiments using each experiment's
 # compile_bambu.sh (SA only — seq is not run).
 #
 # Usage:
 #   cd /workspace
 #   bash scripts/run_conv_single.sh [ex1 ex2 ...]   # optional: limit to specific experiments
 #
+#   # Override which experiment directory to search and/or the N_mul sweep:
+#   CONV_DIR=/abs/path/to/conv/dir N_MUL_LIST="4 168" bash scripts/run_conv_single.sh ex12
+#
+#   # Verilator testbench build parallelism (default: nproc/2; 1 = stock bambu):
+#   VERILATOR_BUILD_JOBS=32 bash scripts/run_conv_single.sh ex12
+#
+# Output layout: <experiment>/Bambu_outputs/sa/<clock>ns/n<N_mul>/
+# (clock period is read straight from each experiment's own compile_bambu.sh,
+# so runs at different clock periods never collide or get mixed up.)
+#
 # Resume-safe: skips N_mul runs whose log already contains "Run 1 execution time".
 
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-# CONV_DIR="$REPO_ROOT/tests/eyeriss/conv/generated"
-# CONV_DIR="$REPO_ROOT/experiments/eyeriss/conv"
-CONV_DIR="$REPO_ROOT/tests/alveo_u55c/conv"
 
-# N_mul sweep per experiment (powers of 2 from 1 to U, plus U if not power of 2)
+# Default search directory for experiments; override with the CONV_DIR env var.
+CONV_DIR="${CONV_DIR:-$REPO_ROOT/experiments/eyeriss/conv}"
+
+# Verilator testbench build parallelism. Bambu hardcodes `make -j 1` for that
+# build; on a large SA kernel (~1700 generated .cpp) it is a >26 h single-core
+# compile. Exported so every experiment in the sweep inherits it. Set to 1 for
+# stock behaviour. See compile_bambu.sh for the full rationale.
+export VERILATOR_BUILD_JOBS="${VERILATOR_BUILD_JOBS:-$(( ($(nproc 2>/dev/null || echo 8) + 1) / 2 ))}"
+
+# N_mul sweep per experiment (powers of 2 from 1 to U, plus U if not power of 2).
+# Override for a specific invocation with the N_MUL_LIST env var (applies to
+# every experiment named on the command line).
 declare -A SWEEP
-# SWEEP[ex11]="1 2 4 8 16 32 64 128 168"   # U=96
-# SWEEP[ex12]="1 2 4 8 16 32 64 128 168"
-# SWEEP[ex1]="1 2 4 8 16 32 64 96"
+SWEEP[ex11]="1 2 4 8 16 32 64 128 168"   # U=96
+SWEEP[ex12]="1 2 4 8 16 32 64 128 168"
+SWEEP[ex1]="1 2 4 8 16 32 64 96"
 SWEEP[ex6_5ns]="96"
-SWEEP[ex6_u55c_5ns]="96"
-
+SWEEP[ex12_u55c]="1 168"
 
 # If experiments passed as args, use those; else run all
-# EXPERIMENTS=("${@:-ex1 ex2 ex3 ex4 ex5 ex6}")
-# EXPERIMENTS=("${@:-ex1 ex2 ex3 ex4 ex5 ex6 ex8 ex9 ex10}")
-EXPERIMENTS=("${@:-ex6_5ns ex6_u55c_5ns}")
+EXPERIMENTS=("${@:-ex12}")
 if [[ ${#EXPERIMENTS[@]} -eq 1 && "${EXPERIMENTS[0]}" == *" "* ]]; then
   read -ra EXPERIMENTS <<< "${EXPERIMENTS[0]}"
+fi
+
+if [[ -n "${N_MUL_LIST:-}" ]]; then
+  for EX in "${EXPERIMENTS[@]}"; do
+    SWEEP[$EX]="$N_MUL_LIST"
+  done
 fi
 
 extract_cycles () {
   local log="$1"
   grep -m1 "Run 1 execution time" "$log" 2>/dev/null | awk '{print $(NF-1)}'
+}
+
+# Read the clock period straight from the experiment's own compile_bambu.sh
+# (this is the value actually passed to bambu, so it can never drift out of
+# sync with config.json/what really ran).
+get_clock_ns () {
+  local exp_dir="$1"
+  local val
+  val="$(grep -oE -- '--clock-period=[0-9.]+' "$exp_dir/compile_bambu.sh" 2>/dev/null | head -1 | cut -d= -f2)"
+  echo "${val:-unknown}ns"
 }
 
 TOTAL_START=$SECONDS
@@ -49,13 +80,15 @@ for EX in "${EXPERIMENTS[@]}"; do
     continue
   fi
 
+  CLOCK="$(get_clock_ns "$EXP_DIR")"
+
   echo ""
   echo "════════════════════════════════════════════════════════"
-  echo "  $EX  →  ${SWEEP[$EX]}"
+  echo "  $EX  (clock=${CLOCK})  →  ${SWEEP[$EX]:-}"
   echo "════════════════════════════════════════════════════════"
 
-  for N_MUL in ${SWEEP[$EX]}; do
-    LOG="$EXP_DIR/Bambu_outputs/sa/n${N_MUL}/bambu_sa_n${N_MUL}.log"
+  for N_MUL in ${SWEEP[$EX]:-}; do
+    LOG="$EXP_DIR/Bambu_outputs/sa/${CLOCK}/n${N_MUL}/bambu_sa_n${N_MUL}.log"
 
     # Resume: skip if already done
     if [[ -f "$LOG" ]] && grep -q "Run 1 execution time" "$LOG"; then
@@ -68,7 +101,7 @@ for EX in "${EXPERIMENTS[@]}"; do
     t_start=$SECONDS
 
     # SA-only: set up outdir, run compile_bambu.sh from inside it
-    outdir="${EXP_DIR}/Bambu_outputs/sa/n${N_MUL}"
+    outdir="${EXP_DIR}/Bambu_outputs/sa/${CLOCK}/n${N_MUL}"
     rm -rf "${outdir}"
     mkdir -p "${outdir}"
     (cd "${outdir}" && bash "${EXP_DIR}/compile_bambu.sh" "${EXP_DIR}/top_level_sa.c" "$N_MUL" "$N_MUL") \
@@ -99,10 +132,10 @@ printf "%-6s" "------"
 for EX in "${EXPERIMENTS[@]}"; do printf "  %-12s" "------------"; done
 echo ""
 
-for N_MUL in ${SWEEP[$EX]}; do
+for N_MUL in ${SWEEP[$EX]:-}; do
   row=""; any=0
   for EX in "${EXPERIMENTS[@]}"; do
-    if [[ " ${SWEEP[$EX]} " == *" ${N_MUL} "* ]]; then
+    if [[ " ${SWEEP[$EX]:-} " == *" ${N_MUL} "* ]]; then
       row+="  $(printf '%-12s' "${RESULTS[${EX}:${N_MUL}]:-}")"
       any=1
     else

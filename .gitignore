@@ -1,14 +1,48 @@
+# ── submodules (managed separately) ──────────────────────────────────
 FactorFlow/
 PandA-bambu/
+
+# ── python env ───────────────────────────────────────────────────────
+# NOTE: was `venv/` which did NOT match the actual `.venv/` directory,
+# so 2,293 venv files were tracked. Both spellings covered now.
 venv/
-*.xml
-papers/
-**/HLS_output/
-src/.calibration_tmp/
-*.log
-*.v
-# Regenerable HACC build artifacts
-HACC/*/build/
-HACC/*/xo/
-HACC/*/src/
+.venv/
+__pycache__/
+*.pyc
+
+# ── HACC / Vitis deploy + build artefacts ────────────────────────────
+# Deploy folders belong in ~/workspace/deploy, never in the repo. These
+# rules exist because deploy trees committed here added ~590 MB of
+# Vivado output to history (a single routed_error.dcp was 212 MB, over
+# GitHub's 100 MB per-file limit).
+HACC/deploy*/
+**/build/vpp/
+**/prj.runs/
+**/prj.gen/
+*.dcp
 *.xclbin
+*.xo
+*.jou
+*.str
+*.pb
+*.rpv
+
+# ── Bambu / HLS generated output ─────────────────────────────────────
+**/HLS_output/
+**/Bambu_outputs/
+**/panda-temp/
+**/verilator_obj/
+*.bambuir
+*.mem
+*.v
+
+# ── profiling traces (device_trace CSVs reached ~330 MB) ─────────────
+**/profile/**/*device_trace*
+**/profile/**/*.csv
+**/profile/*.csv
+
+# ── misc ─────────────────────────────────────────────────────────────
+*.xml
+*.log
+papers/
+src/.calibration_tmp/

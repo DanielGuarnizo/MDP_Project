@@ -201,6 +201,8 @@ def gen_xo_to_xclbin(iface: Interface, platform: str, target: str, hbm_bank: str
     # exactly 22,720 stuck overlaps. Removed. The new API is --profile.kernel.port but requires
     # the xo to be built with profiling support at compile time, not just link time.
     # Hardware profiling via APM is not supported in this flow — use xrt.ini software profiling.
+    import os as _os
+    _use_pblock = _os.environ.get("HACC_USE_PBLOCK", "0") == "1"
     hw_opts_lines = []
     if target == "hw":
         hw_opts_lines = [
@@ -208,9 +210,25 @@ def gen_xo_to_xclbin(iface: Interface, platform: str, target: str, hbm_bank: str
             "  --vivado.prop run.impl_1.STEPS.PHYS_OPT_DESIGN.IS_ENABLED=true \\",
             "  --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED=true \\",
             "  --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE=AggressiveExplore \\",
-            '  "--vivado.prop=run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=${SCRIPT_DIR}/pre_place_pblock.tcl" \\',
+            # pre_place_pblock.tcl DISABLED 2026-09-11 -- it confines the kernel to
+            # pblock_dynamic_SLR0 and then splits it into left (Controller_i) / right
+            # (Datapath_i) halves. That was written for ex6-scale designs (~16 PE). On
+            # eyeriss ex12 (168 PE, 229,431 LUTs) it caused:
+            #   WARNING: [Place 46-14] ... design is highly congested
+            #   ERROR:   [Route 35-2] Design is not legally routed. 328624 node overlaps
+            # after a 6 h build, with SLR0 CLB at 59.15% while SLR1/SLR2 sat at
+            # 17.22%/11.39% and the device overall was only 17.6% LUTs. The constraint,
+            # not the device, was the limit. Set HACC_USE_PBLOCK=1 to restore it.
+            #
+            # Trade-off to watch: HBM is attached to SLR0 on the U55C, so logic placed in
+            # SLR1/SLR2 pays SLR-crossing latency and may lower the achieved clock.
             '  --vivado.prop run.impl_1.STEPS.ROUTE_DESIGN.TCL.POST="${SCRIPT_DIR}/post_route.tcl" \\',
         ]
+        if _use_pblock:
+            hw_opts_lines.append(
+                '  "--vivado.prop=run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE='
+                '${SCRIPT_DIR}/pre_place_pblock.tcl" \\'
+            )
         if placement_directive:
             hw_opts_lines.insert(0,
                 f"  --vivado.prop run.impl_1.STEPS.PLACE_DESIGN.ARGS.DIRECTIVE={placement_directive} \\"

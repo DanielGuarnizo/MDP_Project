@@ -47,9 +47,19 @@ def _compute_expected_mops(mapping: MappingInfo, spec: SADimSpec) -> Dict[str, A
       mac      = M*P*Q*C*R*S          (total multiply-accumulate ops)
       out      = M*P*Q                 (total output writes)
       sa_q_fac = product of Q factors in SA levels
-      wt_rtl   = mac // sa_q_fac       (actual weight reads in generated C)
+      wt_rtl   = wt_ideal              (AXI DRAM->BRAM reads; preload fetches each once)
       wt_ideal = M*C*R*S              (unique weights, no P re-reads)
       in_ideal = C*(P+R-1)*(Q+S-1)   (unique input activations)
+      onchip_wt_rtl = mac // sa_q_fac  (BRAM->register weight_tile fills, Phase 1)
+
+    NOTE on the two weight counters. `wt_rtl` counts the *AXI* reads that fill
+    `gb_weight` from DRAM -- that is genuinely 1.0x ideal. `onchip_wt_rtl` counts
+    the *on-chip* `gb_weight -> weight_tile` fills in Phase 1, which is a different
+    and much larger number because the preload sits inside the P/Q loops even
+    though weights do not depend on P or Q. Measured on ex12_u55c: 14,450,688
+    versus wt_ideal 36,864 (392x). FactorFlow's own model expects 294,912
+    (`WRegister W_W` in FF_output.txt), i.e. FF already allows an 8x re-fetch for
+    this mapping, so realistic headroom against FF is ~49x, not 392x.
     """
     d = mapping.dims
     M = int(d["M"]); P = int(d["P"]); Q = int(d["Q"])
@@ -65,6 +75,11 @@ def _compute_expected_mops(mapping: MappingInfo, spec: SADimSpec) -> Dict[str, A
     wt_rtl = wt_ideal
     in_rtl = in_ideal
 
+    # On-chip Phase-1 weight fills. Phase 1 runs once per temporal (non-SA)
+    # iteration and copies N_W = N_PE/sa_q_fac elements, so the total is
+    # (mac / N_PE) * (N_PE / sa_q_fac) = mac / sa_q_fac.
+    onchip_wt_rtl = mac // sa_q_fac
+
     return {
         'mac': mac,
         'out': out,
@@ -73,6 +88,7 @@ def _compute_expected_mops(mapping: MappingInfo, spec: SADimSpec) -> Dict[str, A
         'in_rtl': in_rtl,
         'in_ideal': in_ideal,
         'sa_q_fac': sa_q_fac,
+        'onchip_wt_rtl': onchip_wt_rtl,
     }
 
 
@@ -109,6 +125,7 @@ def _inject_mop_counters(sa_c: str) -> str:
         'static long long __wt_read_count = 0;\n'
         'static long long __out_write_count = 0;\n'
         'static long long __in_read_count = 0;\n'
+        'static long long __onchip_wt_count = 0;\n'
     )
     text = text.replace('void top_level(', counters + 'void top_level(', 1)
 
@@ -118,6 +135,27 @@ def _inject_mop_counters(sa_c: str) -> str:
         return ind + '++__wt_read_count;\n' + ind + m.group(2)
 
     text = re.sub(r'([ \t]+)(switch\(weight_port_index\))', _add_wt, text)
+
+    # 3b. ON-CHIP weight fill counter — the Phase-1 `gb_weight -> weight_tile`
+    # read. This is the one that exposes the P/Q re-fetch redundancy; the AXI
+    # counter above cannot see it. Anchoring on `weight_tile ... = gb_weight`
+    # is deliberate and load-bearing:
+    #   - it excludes the file-scope `static DTYPE gb_weight[...]` declaration
+    #     (injecting a statement there would be a compile error, surfacing as
+    #     the confusing "instrumented compile FAILED"),
+    #   - and it excludes the AXI preload's
+    #     `case i: gb_weight[...] = dram_weight_pN[...]` lines, which would
+    #     double-count against __wt_read_count.
+    # LHS brackets use `*` not `+`: the emitter permits an unsubscripted
+    # `weight_tile` if every SA dim lands on Q.
+    def _add_onchip_wt(m):
+        ind = m.group(1)
+        return ind + '++__onchip_wt_count;\n' + ind + m.group(2)
+
+    text = re.sub(
+        r'([ \t]+)(weight_tile(?:\[[^\]]*\])* = gb_weight(?:\[[^\]]*\])+;)',
+        _add_onchip_wt, text,
+    )
 
     # 4. MAC counter — after accumulator[...] += product[...];
     def _add_mac(m):
@@ -146,8 +184,10 @@ def _inject_mop_counters(sa_c: str) -> str:
     # 7. Printf before the final closing } — rfind avoids regex backslash issues
     # The \\n in the format string is a literal backslash-n (C escape for newline).
     printf_stmt = (
-        '    printf("[mop_counters] mac=%lld out=%lld wt=%lld in=%lld\\n",'
-        ' __mac_count, __out_write_count, __wt_read_count, __in_read_count);'
+        '    printf("[mop_counters] mac=%lld out=%lld wt=%lld in=%lld'
+        ' onchip_wt=%lld\\n",'
+        ' __mac_count, __out_write_count, __wt_read_count, __in_read_count,'
+        ' __onchip_wt_count);'
     )
     last_brace = text.rfind('\n}')
     if last_brace != -1:
@@ -186,8 +226,11 @@ def _mop_runtime_check(out_dir: Path, name: str, sa_c: str,
 
         r = subprocess.run([str(instr_exe)], capture_output=True, text=True)
 
+        # Must match the new field too: the old regex is unanchored, so leaving
+        # it would silently keep passing while ignoring onchip_wt entirely.
         m = re.search(
-            r'\[mop_counters\] mac=(\d+) out=(\d+) wt=(\d+) in=(\d+)', r.stdout
+            r'\[mop_counters\] mac=(\d+) out=(\d+) wt=(\d+) in=(\d+)'
+            r' onchip_wt=(\d+)', r.stdout
         )
         if not m:
             raise RuntimeError(
@@ -199,6 +242,7 @@ def _mop_runtime_check(out_dir: Path, name: str, sa_c: str,
         actual_out = int(m.group(2))
         actual_wt  = int(m.group(3))
         actual_in  = int(m.group(4))
+        actual_onchip_wt = int(m.group(5))
 
         errors = []
         if actual_mac != expected['mac']:
@@ -213,17 +257,30 @@ def _mop_runtime_check(out_dir: Path, name: str, sa_c: str,
             errors.append(
                 f"in_rtl: got {actual_in}, expected {expected['in_rtl']}"
             )
+        if actual_onchip_wt != expected['onchip_wt_rtl']:
+            errors.append(
+                f"onchip_wt: got {actual_onchip_wt}, "
+                f"expected {expected['onchip_wt_rtl']}"
+            )
 
         if errors:
             raise ValueError(f"[mop_check] {name}: FAIL -- " + ", ".join(errors))
 
         wt_gap = expected['wt_rtl'] / expected['wt_ideal']
         in_gap = expected['in_rtl'] / expected['in_ideal']
+        onchip_gap = actual_onchip_wt / expected['wt_ideal']
         print(
             f"[mop_check] {name} sa: PASS  "
             f"(mac={actual_mac}, out={actual_out}, "
             f"wt_rtl={actual_wt} vs ideal={expected['wt_ideal']} [{wt_gap:.1f}x wt-gap], "
             f"in_rtl={actual_in} vs ideal={expected['in_ideal']} [{in_gap:.1f}x in-gap])"
+        )
+        print(
+            f"  on-chip:  weight_tile fills={actual_onchip_wt} "
+            f"vs ideal={expected['wt_ideal']} "
+            f"[{onchip_gap:.0f}x on-chip wt-gap]"
+            + ("  <-- Phase-1 preload is inside the P/Q loops"
+               if onchip_gap > 1.5 else "")
         )
 
 
@@ -291,6 +348,11 @@ def _verify_sa_structure(spec: SADimSpec, sa_text: str, name: str,
             f"wt_rtl={expected['wt_rtl']}  wt_ideal={expected['wt_ideal']}  "
             f"in_rtl={expected['in_rtl']}  in_ideal={expected['in_ideal']}  "
             f"({wt_gap:.1f}x wt-gap  {in_gap:.1f}x in-gap)"
+        )
+        onchip_gap = expected['onchip_wt_rtl'] / expected['wt_ideal']
+        print(
+            f"  on-chip:  weight_tile fills={expected['onchip_wt_rtl']}  "
+            f"({onchip_gap:.0f}x vs wt_ideal)"
         )
 
 

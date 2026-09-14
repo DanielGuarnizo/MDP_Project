@@ -47,6 +47,22 @@ def _emit_compile_bambu_sh(bambu_cfg: Dict[str, Any], tb_sizes: Dict[str, int], 
     return f"""#!/bin/bash
 set -euo pipefail
 
+# --- Verilator testbench build parallelism -------------------------------
+# Bambu hardcodes `make -C ${{obj_dir}} -j 1` for the Verilator build
+# (PandA-bambu/src/wrapper/simulation/verilator/VerilatorWrapper.cpp:227-230 --
+# nThreadsMake is 1 unless --verilator-parallel is passed). A large SA kernel
+# makes Verilator emit ~1700 .cpp files / ~2 GB of C++, and at the measured
+# ~1 file/min that single-threaded build takes >26 h on an 80-core node.
+#
+# --verilator-parallel=N would fix the -j but is COUPLED: it also adds
+# `--threads N` to verilator itself, changing the generated simulator. We want
+# only the build parallelised, so the knob is exported here instead and picked
+# up by the `make` shim at panda-install/bin/make (or by a patched bambu).
+#
+# Override per run:  VERILATOR_BUILD_JOBS=16 ./compile_bambu.sh ...
+# Set to 1 to restore stock single-threaded behaviour.
+export VERILATOR_BUILD_JOBS="${{VERILATOR_BUILD_JOBS:-$(( ($(nproc 2>/dev/null || echo 8) + 1) / 2 ))}}"
+
 TOP="${{1:-top_level_sa.c}}"
 TB="$(dirname "$0")/testbench_common.c"
 N_MUL_DEFAULT="{float_mul_default}"

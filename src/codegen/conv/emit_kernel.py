@@ -29,10 +29,16 @@ def _emit_acc_init(ctx: _SACtx, unroll: bool, indent: str) -> List[str]:
     spec = ctx.spec; lvars = ctx.lvars
     lines = []
     if unroll:
-        lines.append(f"{indent}// Zero {spec.N_PE} PE accumulators (nounroll — non-spatial init)")
+        # Fully unrolled on purpose: every access to `accumulator` must have
+        # constant indices, otherwise GCC SRA refuses to scalarize the array
+        # and Bambu allocates it in BRAM, serializing all N_PE accumulates
+        # through the memory port (observed: 3072-PE kernel -> ~3456 cycles
+        # per inner iteration, independent of N_mul). Small N_PE only worked
+        # because GCC happened to fully unroll the nounroll loop anyway.
+        lines.append(f"{indent}// Zero {spec.N_PE} PE accumulators (fully unrolled so SRA keeps them in registers)")
         cur = indent
         for var, (_, fac, _) in zip(lvars, spec.all_dims):
-            lines += [f"{cur}#pragma GCC nounroll",
+            lines += [f"{cur}#pragma GCC unroll {fac}",
                       f"{cur}for (int {var} = 0; {var} < {fac}; ++{var}) {{"]
             cur += "  "
         lines.append(f"{cur}accumulator{''.join(f'[{v}]' for v in lvars)} = 0.0f;")
