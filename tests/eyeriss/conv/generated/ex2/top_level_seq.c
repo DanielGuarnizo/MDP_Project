@@ -18,7 +18,18 @@
 #pragma HLS interface port = dram_output_p6 mode = m_axi offset = direct bundle = gmem_6
 #pragma HLS interface port = dram_output_p7 mode = m_axi offset = direct bundle = gmem_7
 
-// GlobalBuffer scratchpads — filled once per top_level call from AXI ports
+/* AXI cache: widens the m_axi back-end to bus_size bits and
+   caches repeated reads. Kernel-side accesses stay 32-bit. */
+#pragma HLS cache bundle = gmem_0 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_1 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_2 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_3 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_4 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_5 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_6 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_7 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+
+// Internal scratchpads — filled once per top_level call from AXI ports
 static DTYPE gb_weight[8][4][3][3];
 static DTYPE gb_input[4][10][10];
 void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2, DTYPE *dram_input_p3, DTYPE *dram_weight_p0, DTYPE *dram_weight_p1, DTYPE *dram_weight_p2, DTYPE *dram_weight_p3, DTYPE *dram_output_p0, DTYPE *dram_output_p1, DTYPE *dram_output_p2, DTYPE *dram_output_p3, DTYPE *dram_output_p4, DTYPE *dram_output_p5, DTYPE *dram_output_p6, DTYPE *dram_output_p7)
@@ -70,15 +81,15 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
       }
     }
 
-    // DRAM_0 = Q:2
+    // OutRegister_0 = M:4
     #pragma GCC nounroll
-    for (int dram_0 = 0; dram_0 < 2; ++dram_0) {
-      // GlobalBuffer_0 = P:8
+    for (int outregister_0 = 0; outregister_0 < 4; ++outregister_0) {
+      // DRAM_0 = Q:2
       #pragma GCC nounroll
-      for (int globalbuffer_0 = 0; globalbuffer_0 < 8; ++globalbuffer_0) {
-        // OutRegister_0 = M:4
+      for (int dram_0 = 0; dram_0 < 2; ++dram_0) {
+        // GlobalBuffer_0 = P:8
         #pragma GCC nounroll
-        for (int outregister_0 = 0; outregister_0 < 4; ++outregister_0) {
+        for (int globalbuffer_0 = 0; globalbuffer_0 < 8; ++globalbuffer_0) {
           // Zero accumulator (nounroll — non-spatial init)
           #pragma GCC nounroll
           for (int accumulator_dim_index = 0; accumulator_dim_index < 8; ++accumulator_dim_index) accumulator[accumulator_dim_index] = 0.0f;
@@ -122,7 +133,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
           dram_output_p5[output_dram_offset] = accumulator[5];
           dram_output_p6[output_dram_offset] = accumulator[6];
           dram_output_p7[output_dram_offset] = accumulator[7];
-        }  // outregister_0
-      }  // globalbuffer_0
-    }  // dram_0
+        }  // globalbuffer_0
+      }  // dram_0
+    }  // outregister_0
 }

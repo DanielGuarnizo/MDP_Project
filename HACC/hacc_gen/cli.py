@@ -169,8 +169,9 @@ def main() -> None:
 
     shutil.copy(Path(__file__).parent.parent / 'lib' / 'xrt.ini',              out / 'xrt.ini')
     shutil.copy(Path(__file__).parent.parent / 'lib' / 'post_route.tcl',      out / 'post_route.tcl')
+    shutil.copy(Path(__file__).parent.parent / 'lib' / 'post_place.tcl',      out / 'post_place.tcl')
     shutil.copy(Path(__file__).parent.parent / 'lib' / 'pre_place_pblock.tcl', out / 'pre_place_pblock.tcl')
-    print("Copied xrt.ini + post_route.tcl + pre_place_pblock.tcl")
+    print("Copied xrt.ini + post_route.tcl + post_place.tcl + pre_place_pblock.tcl")
 
     if args.workload and args.dims:
         import subprocess

@@ -17,22 +17,33 @@
 #pragma HLS interface port = dram_output_p5 mode = m_axi offset = direct bundle = gmem_5
 #pragma HLS interface port = dram_output_p6 mode = m_axi offset = direct bundle = gmem_6
 #pragma HLS interface port = dram_output_p7 mode = m_axi offset = direct bundle = gmem_7
-#pragma HLS interface port = dram_output_p8 mode = m_axi offset = direct bundle = gmem_8
-#pragma HLS interface port = dram_output_p9 mode = m_axi offset = direct bundle = gmem_9
-#pragma HLS interface port = dram_output_p10 mode = m_axi offset = direct bundle = gmem_10
-#pragma HLS interface port = dram_output_p11 mode = m_axi offset = direct bundle = gmem_11
-#pragma HLS interface port = dram_output_p12 mode = m_axi offset = direct bundle = gmem_12
-#pragma HLS interface port = dram_output_p13 mode = m_axi offset = direct bundle = gmem_13
-#pragma HLS interface port = dram_output_p14 mode = m_axi offset = direct bundle = gmem_14
-#pragma HLS interface port = dram_output_p15 mode = m_axi offset = direct bundle = gmem_15
-#pragma HLS interface port = dram_output_p16 mode = m_axi offset = direct bundle = gmem_16
-#pragma HLS interface port = dram_output_p17 mode = m_axi offset = direct bundle = gmem_17
-#pragma HLS interface port = dram_output_p18 mode = m_axi offset = direct bundle = gmem_18
-#pragma HLS interface port = dram_output_p19 mode = m_axi offset = direct bundle = gmem_19
-#pragma HLS interface port = dram_output_p20 mode = m_axi offset = direct bundle = gmem_20
-#pragma HLS interface port = dram_output_p21 mode = m_axi offset = direct bundle = gmem_21
-#pragma HLS interface port = dram_output_p22 mode = m_axi offset = direct bundle = gmem_22
-#pragma HLS interface port = dram_output_p23 mode = m_axi offset = direct bundle = gmem_23
+#pragma HLS interface port = dram_output_p8 mode = m_axi offset = direct bundle = gmem_0
+#pragma HLS interface port = dram_output_p9 mode = m_axi offset = direct bundle = gmem_1
+#pragma HLS interface port = dram_output_p10 mode = m_axi offset = direct bundle = gmem_2
+#pragma HLS interface port = dram_output_p11 mode = m_axi offset = direct bundle = gmem_3
+#pragma HLS interface port = dram_output_p12 mode = m_axi offset = direct bundle = gmem_4
+#pragma HLS interface port = dram_output_p13 mode = m_axi offset = direct bundle = gmem_5
+#pragma HLS interface port = dram_output_p14 mode = m_axi offset = direct bundle = gmem_6
+#pragma HLS interface port = dram_output_p15 mode = m_axi offset = direct bundle = gmem_7
+#pragma HLS interface port = dram_output_p16 mode = m_axi offset = direct bundle = gmem_0
+#pragma HLS interface port = dram_output_p17 mode = m_axi offset = direct bundle = gmem_1
+#pragma HLS interface port = dram_output_p18 mode = m_axi offset = direct bundle = gmem_2
+#pragma HLS interface port = dram_output_p19 mode = m_axi offset = direct bundle = gmem_3
+#pragma HLS interface port = dram_output_p20 mode = m_axi offset = direct bundle = gmem_4
+#pragma HLS interface port = dram_output_p21 mode = m_axi offset = direct bundle = gmem_5
+#pragma HLS interface port = dram_output_p22 mode = m_axi offset = direct bundle = gmem_6
+#pragma HLS interface port = dram_output_p23 mode = m_axi offset = direct bundle = gmem_7
+
+/* AXI cache: widens the m_axi back-end to bus_size bits and
+   caches repeated reads. Kernel-side accesses stay 32-bit. */
+#pragma HLS cache bundle = gmem_0 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_1 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_2 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_3 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_4 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_5 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_6 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_7 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
 
 // Internal scratchpads — filled once per top_level call from AXI ports
 static DTYPE gb_weight[4][4][3][1];

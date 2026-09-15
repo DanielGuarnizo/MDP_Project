@@ -1,6 +1,22 @@
 #!/bin/bash
 set -euo pipefail
 
+# --- Verilator testbench build parallelism -------------------------------
+# Bambu hardcodes `make -C ${obj_dir} -j 1` for the Verilator build
+# (PandA-bambu/src/wrapper/simulation/verilator/VerilatorWrapper.cpp:227-230 --
+# nThreadsMake is 1 unless --verilator-parallel is passed). A large SA kernel
+# makes Verilator emit ~1700 .cpp files / ~2 GB of C++, and at the measured
+# ~1 file/min that single-threaded build takes >26 h on an 80-core node.
+#
+# --verilator-parallel=N would fix the -j but is COUPLED: it also adds
+# `--threads N` to verilator itself, changing the generated simulator. We want
+# only the build parallelised, so the knob is exported here instead and picked
+# up by the `make` shim at panda-install/bin/make (or by a patched bambu).
+#
+# Override per run:  VERILATOR_BUILD_JOBS=16 ./compile_bambu.sh ...
+# Set to 1 to restore stock single-threaded behaviour.
+export VERILATOR_BUILD_JOBS="${VERILATOR_BUILD_JOBS:-$(( ($(nproc 2>/dev/null || echo 8) + 1) / 2 ))}"
+
 TOP="${1:-top_level_sa.c}"
 TB="$(dirname "$0")/testbench_common.c"
 N_MUL_DEFAULT=""
@@ -25,8 +41,8 @@ bambu "$TOP" \
   --device-name=xcu55c-2Lfsvh2892-VVD \
   -O3 -v4 \
   --generate-tb="$TB" \
-  --tb-param-size=dram_input_p0:430592 \
-  --tb-param-size=dram_input_p1:430592 \
+  --tb-param-size=dram_input_p0:431104 \
+  --tb-param-size=dram_input_p1:431104 \
   --tb-param-size=dram_weight_p0:73728 \
   --tb-param-size=dram_weight_p1:73728 \
   --tb-param-size=dram_output_p0:28672 \

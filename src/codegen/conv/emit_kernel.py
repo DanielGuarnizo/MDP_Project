@@ -73,8 +73,119 @@ def _emit_weight_port_switch(port_var: str, weight_ports: int, index_expr: str,
     return lines
 
 
-def _emit_sa_compute_body(ctx: _SACtx, r_var: str, indent: str) -> List[str]:
-    """Phase 1 (weight preload) + Phase 2a (multiply) + Phase 2b (accumulate)."""
+def _weight_addr_exprs(ctx: _SACtx):
+    """The four `gb_weight[M][C][R][S]` subscript expressions, plus the SA lane
+    pairs the weight tile is indexed by.
+
+    Single source of truth, shared by the in-place Phase-1 preload inside
+    _emit_sa_compute_body and the hoisted preload emitted above the P/Q loops.
+    Keeping one derivation matters: if the two ever disagreed the hoisted tile
+    would be filled from different addresses than the compute body reads, and
+    the golden reference would fail in a way that looks like an RTL bug.
+
+    Every variable referenced here belongs to an M, C, R or S loop -- never P or
+    Q -- which is exactly why the preload can be hoisted out of the P/Q loops.
+    """
+    spec, lvars = ctx.spec, ctx.lvars
+    pairs = lambda d: [(v, f) for v, (dm, f, _) in zip(lvars, spec.all_dims) if dm == d]
+    c_sa, s_sa, m_sa = pairs('C'), pairs('S'), pairs('M')
+    r_sa = pairs('R')
+    non_q_pairs = [(v, f) for v, (dm, f, _) in zip(lvars, spec.all_dims) if dm != 'Q']
+
+    C_sa_total = math.prod(f for _, f in c_sa) if c_sa else 1
+    N_M_sp     = math.prod(f for _, f in m_sa) if m_sa else 1
+    S_sa_total = math.prod(f for _, f in s_sa) if s_sa else 1
+    R_sa_total = math.prod(f for _, f in r_sa) if r_sa else 1
+
+    c_flat = _mixed_radix(c_sa) if c_sa else "0"
+    s_flat = _mixed_radix(s_sa) if s_sa else "0"
+    m_flat = _mixed_radix(m_sa) if m_sa else "0"
+    r_sa_flat = _mixed_radix(r_sa) if r_sa else "0"
+
+    c_inner = (f"({ctx.inner_c_var} * {C_sa_total} + ({c_flat}))"
+               if ctx.inner_c_var else f"({c_flat})")
+    c_global_expr = (f"({ctx.outer_c_var} * {ctx.inner_c_factor * C_sa_total} + {c_inner[1:-1]})"
+                     if ctx.outer_c_var else c_inner)
+    s_total_expr = (f"({ctx.outer_s_var} * {S_sa_total} + ({s_flat}))"
+                    if ctx.outer_s_var else s_flat)
+    m_total_expr = (f"({ctx.outer_m_var} * {N_M_sp} + ({m_flat}))"
+                    if ctx.outer_m_var else f"({m_flat})")
+
+    inner_r_fac = ctx.inner_r_factor
+    parts = []
+    if ctx.outer_r_var:
+        parts.append(f"{ctx.outer_r_var} * {R_sa_total * inner_r_fac}")
+    if r_sa_flat != "0":
+        part = f"({r_sa_flat})"
+        parts.append(f"{part} * {inner_r_fac}" if inner_r_fac > 1 else part)
+    if ctx.inner_r_var:
+        parts.append(ctx.inner_r_var)
+    r_total_expr = " + ".join(parts) if parts else "0"
+
+    return non_q_pairs, m_total_expr, c_global_expr, r_total_expr, s_total_expr
+
+
+def _emit_hoisted_weight_preload(ctx: _SACtx, indent: str) -> List[str]:
+    """Emit the Phase-1 weight preload ABOVE the P/Q loops.
+
+    gb_weight is indexed by (M,C,R,S) only, so the preload is invariant in the
+    P and Q loops. Emitted in place it therefore re-reads every weight once per
+    P/Q iteration -- measured 4x to 1000x more PE-register fills than the FF
+    mapping calls for, on every CONV experiment.
+
+    Hoisted, the tile must span every value consumed across the reduction and
+    inner loops that remain inside it, so it gains one leading dimension per
+    such loop (ctx.hoist_prefix_specs). The fill count then drops to exactly
+    what FactorFlow predicts -- one fill per (PE, weight).
+
+    Caller contract: emit this AFTER the M-carrying outer loops and BEFORE the
+    P/Q loops. ctx.hoist_weights says whether the widened tile fits the device
+    budget; when it does not, the in-place preload is used instead.
+    """
+    non_q_pairs, m_expr, c_expr, r_expr, s_expr = _weight_addr_exprs(ctx)
+    prefix = ctx.hoist_prefix_specs
+    w_shape = ("".join(f"[{s[1]}]" for s in prefix)
+               + "".join(f"[{f}]" for _, f in non_q_pairs))
+    w_idx = ("".join(f"[{s[0]}]" for s in prefix)
+             + "".join(f"[{v}]" for v, _ in non_q_pairs))
+
+    lines = [
+        f"{indent}// ---- Phase 1 (hoisted): preload ALL weights this M-tile needs ----",
+        f"{indent}// {ctx.hoist_reason}",
+        f"{indent}// Invariant in the P/Q loops below, so filled once here instead",
+        f"{indent}// of once per P/Q iteration.",
+        f"{indent}DTYPE weight_tile{w_shape};",
+    ]
+    pre = indent
+    for vname, fac, cmt, _dim in prefix:
+        lines += [f"{pre}// {cmt}", f"{pre}#pragma GCC nounroll",
+                  f"{pre}for (int {vname} = 0; {vname} < {fac}; ++{vname}) {{"]
+        pre += "  "
+    for v, f in non_q_pairs:
+        lines += [f"{pre}#pragma GCC unroll {f}",
+                  f"{pre}for (int {v} = 0; {v} < {f}; ++{v}) {{"]
+        pre += "  "
+    lines += [
+        f"{pre}int global_channel_index = {c_expr};",
+        f"{pre}weight_tile{w_idx} = gb_weight[{m_expr}][global_channel_index][{r_expr}][{s_expr}];",
+    ]
+    for v, _ in reversed(non_q_pairs):
+        pre = pre[:-2]; lines.append(f"{pre}}}  // {v} (hoisted preload)")
+    for vname, _f, _c, _d in reversed(prefix):
+        pre = pre[:-2]; lines.append(f"{pre}}}  // {vname} (hoisted preload)")
+    lines.append("")
+    return lines
+
+
+def _emit_sa_compute_body(ctx: _SACtx, r_var: str, indent: str,
+                          hoisted: bool = False) -> List[str]:
+    """Phase 1 (weight preload) + Phase 2a (multiply) + Phase 2b (accumulate).
+
+    When `hoisted` is True the caller has already emitted the weight preload
+    above the P/Q loops (see _emit_hoisted_weight_preload), so Phase 1 is
+    skipped here and `weight_tile` is addressed with the extra leading
+    subscripts of the reduction/inner loops that the hoisted tile spans.
+    """
     spec = ctx.spec; lvars = ctx.lvars
     lines = []
 
@@ -104,8 +215,14 @@ def _emit_sa_compute_body(ctx: _SACtx, r_var: str, indent: str) -> List[str]:
     m_total_expr = (f"({ctx.outer_m_var} * {N_M_sp} + ({m_flat}))"
                     if ctx.outer_m_var else f"({m_flat})")
 
-    w_shape   = "".join(f"[{f}]" for _, f in non_q_pairs)
-    w_idx_str = "".join(f"[{v}]" for v, _ in non_q_pairs)
+    # When the preload is hoisted above the P/Q loops the tile carries one extra
+    # leading dimension per reduction/inner loop that stayed inside it, so reads
+    # here must be prefixed with those loop variables.
+    hoist_prefix_shape = "".join(f"[{s[1]}]" for s in ctx.hoist_prefix_specs) if hoisted else ""
+    hoist_prefix_idx   = "".join(f"[{s[0]}]" for s in ctx.hoist_prefix_specs) if hoisted else ""
+
+    w_shape   = hoist_prefix_shape + "".join(f"[{f}]" for _, f in non_q_pairs)
+    w_idx_str = hoist_prefix_idx + "".join(f"[{v}]" for v, _ in non_q_pairs)
     n_w_elems = math.prod(f for _, f in non_q_pairs) if non_q_pairs else 1
     p_shape   = "".join(f"[{f}]" for _, f, _ in spec.all_dims)
     p_idx_str = "".join(f"[{v}]" for v in lvars)
@@ -126,21 +243,27 @@ def _emit_sa_compute_body(ctx: _SACtx, r_var: str, indent: str) -> List[str]:
     r_total_expr = " + ".join(r_total_parts) if r_total_parts else "0"
 
     # ---- Phase 1: preload weights into weight_tile[] from gb_weight (no Q loop) ----
-    lines += [
-        f"{indent}// ---- Phase 1: preload weights — {n_w_elems} elems, no Q loop ----",
-        f"{indent}// weight_tile{w_shape}: level-indexed, Q absent (weight is Q-independent)",
-        f"{indent}DTYPE weight_tile{w_shape};",
-    ]
-    pre = indent
-    for v, f in non_q_pairs:
-        lines += [f"{pre}#pragma GCC unroll {f}", f"{pre}for (int {v} = 0; {v} < {f}; ++{v}) {{"]
-        pre += "  "
-    lines += [
-        f"{pre}int global_channel_index = {c_global_expr};",
-        f"{pre}weight_tile{w_idx_str} = gb_weight[{m_total_expr}][global_channel_index][{r_total_expr}][{s_total_expr}];",
-    ]
-    for v, _ in reversed(non_q_pairs):
-        pre = pre[:-2]; lines.append(f"{pre}}}  // {v} (preload)")
+    if hoisted:
+        lines.append(
+            f"{indent}// ---- Phase 1 hoisted above the P/Q loops "
+            f"(weights are P/Q-invariant); weight_tile{w_shape} declared there ----"
+        )
+    else:
+        lines += [
+            f"{indent}// ---- Phase 1: preload weights — {n_w_elems} elems, no Q loop ----",
+            f"{indent}// weight_tile{w_shape}: level-indexed, Q absent (weight is Q-independent)",
+            f"{indent}DTYPE weight_tile{w_shape};",
+        ]
+        pre = indent
+        for v, f in non_q_pairs:
+            lines += [f"{pre}#pragma GCC unroll {f}", f"{pre}for (int {v} = 0; {v} < {f}; ++{v}) {{"]
+            pre += "  "
+        lines += [
+            f"{pre}int global_channel_index = {c_global_expr};",
+            f"{pre}weight_tile{w_idx_str} = gb_weight[{m_total_expr}][global_channel_index][{r_total_expr}][{s_total_expr}];",
+        ]
+        for v, _ in reversed(non_q_pairs):
+            pre = pre[:-2]; lines.append(f"{pre}}}  // {v} (preload)")
     lines.append("")
 
     # ---- Phase 2a: multiply — N_PE independent products ----
@@ -375,17 +498,20 @@ def _emit_input_gb_preload(ctx: _SACtx, indent: str) -> List[str]:
     return lines
 
 
-def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = True) -> str:
+def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = True,
+                       axi_cache: dict | None = None,
+                       weight_budget_elems: int | None = None) -> str:
     """
     Generalized SA-shaped kernel.
     unroll=True  → SA path: weight preload + multiply + accumulate + reduction tree.
     unroll=False → SEQ path: all-nounroll, inline weight reads, no preload.
     """
-    ctx  = _build_sa_ctx(mapping, bank)
+    ctx  = _build_sa_ctx(mapping, bank, weight_budget_elems)
     kind = "SA (weight-preload)" if unroll else "seq (all-nounroll)"
 
     code = [
-        _emit_headers_and_pragmas(ctx.input_ports, ctx.input_ports, ctx.output_ports, ctx.physical_ports),
+        _emit_headers_and_pragmas(ctx.input_ports, ctx.input_ports, ctx.output_ports,
+                                  ctx.physical_ports, axi_cache),
         _emit_gb_static_decls(ctx),
         _emit_top_signature(ctx.input_ports, ctx.input_ports, ctx.output_ports),
         "{",
@@ -405,7 +531,23 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
     code.extend(_emit_weight_gb_preload(ctx, indent))
     code.extend(_emit_input_gb_preload(ctx, indent))
 
-    for vname, fac, cmt, _dim in ctx.outer_out_specs:
+    # outer_out_specs is ordered M-loops first, then P/Q (ctx.py). When the
+    # weight preload is hoisted it is emitted between the two groups: inside the
+    # M loops (the weight address depends on M) but outside the P/Q loops (the
+    # weight address does not depend on P or Q).
+    hoist = unroll and ctx.hoist_weights
+    _first_group = ctx.m_out_specs if hoist else ctx.outer_out_specs
+    _second_group = ctx.pq_out_specs if hoist else []
+
+    for vname, fac, cmt, _dim in _first_group:
+        code += [f"{indent}// {cmt}", f"{indent}#pragma GCC nounroll",
+                 f"{indent}for (int {vname} = 0; {vname} < {fac}; ++{vname}) {{"]
+        indent += "  "
+
+    if hoist:
+        code.extend(_emit_hoisted_weight_preload(ctx, indent))
+
+    for vname, fac, cmt, _dim in _second_group:
         code += [f"{indent}// {cmt}", f"{indent}#pragma GCC nounroll",
                  f"{indent}for (int {vname} = 0; {vname} < {fac}; ++{vname}) {{"]
         indent += "  "
@@ -418,7 +560,7 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
                  f"{indent}for (int {vname} = 0; {vname} < {fac}; ++{vname}) {{"]
         indent += "  "
 
-    for vname, fac, cmt in ctx.inner_loop_specs:
+    for vname, fac, cmt, _dim in ctx.inner_loop_specs:
         code += [f"{indent}// {cmt} (sequential)", f"{indent}#pragma GCC nounroll",
                  f"{indent}for (int {vname} = 0; {vname} < {fac}; ++{vname}) {{"]
         indent += "  "
@@ -427,10 +569,10 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
     if not ctx.inner_r_var:
         code.append(f"{indent}int filter_row_offset = 0;  // R=1 or no inner sequential R loop")
 
-    code.extend(_emit_sa_compute_body(ctx, r_var, indent) if unroll
+    code.extend(_emit_sa_compute_body(ctx, r_var, indent, hoisted=hoist) if unroll
                 else _emit_seq_compute_body(ctx, r_var, indent))
 
-    for vname, _fac, _cmt in reversed(ctx.inner_loop_specs):
+    for vname, _fac, _cmt, _dim in reversed(ctx.inner_loop_specs):
         indent = indent[:-2]; code.append(f"{indent}}}  // {vname}")
     code.append("")
 
@@ -444,12 +586,15 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
 
     code.extend(_emit_writeback_block(ctx, unroll, indent))
 
-    for vname, _fac, _cmt, _dim in reversed(ctx.outer_out_specs):
+    for vname, _fac, _cmt, _dim in reversed(_second_group):
+        indent = indent[:-2]; code.append(f"{indent}}}  // {vname}")
+    for vname, _fac, _cmt, _dim in reversed(_first_group):
         indent = indent[:-2]; code.append(f"{indent}}}  // {vname}")
 
     code += ["}", ""]
     return "\n".join(code)
 
 
-def _emit_top_level_seq(mapping: MappingInfo, bank: ConvBankSpec) -> str:
-    return _emit_top_level_sa(mapping, bank, unroll=False)
+def _emit_top_level_seq(mapping: MappingInfo, bank: ConvBankSpec,
+                        axi_cache: dict | None = None) -> str:
+    return _emit_top_level_sa(mapping, bank, unroll=False, axi_cache=axi_cache)

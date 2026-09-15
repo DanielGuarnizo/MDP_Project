@@ -30,7 +30,7 @@ class _SACtx:
     outer_c_var: Any; outer_c_factor: int
     outer_s_var: Any; outer_s_factor: int
     outer_r_var: Any; outer_r_factor: int
-    inner_loop_specs: List      # [(vname, fac, comment)]
+    inner_loop_specs: List      # [(vname, fac, comment, dim)]
     inner_r_var: Any
     inner_r_factor: int
     inner_c_var: Any
@@ -39,9 +39,30 @@ class _SACtx:
     output_ports: int
     n_out: int
     folding_depth: int
+    # --- weight-preload hoisting (see _build_sa_ctx) ---
+    m_out_specs: List           # outer_out loops carrying M (outermost)
+    pq_out_specs: List          # outer_out loops carrying P/Q (the invariant ones)
+    hoist_weights: bool         # emit the preload above the P/Q loops?
+    hoist_prefix_specs: List    # red+inner loops that widen weight_tile when hoisted
+    hoist_tile_elems: int       # weight_tile element count if hoisted
+    hoist_budget_elems: int     # per-device cap that decided it
+    hoist_reason: str           # human-readable decision, printed by checks
 
 
-def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec) -> _SACtx:
+# Default on-chip budget for a hoisted weight_tile, in DTYPE elements.
+# Overridable per board via config.json -> bambu.device.onchip_weight_budget_elems,
+# because how many values can live in registers before the tool spills them to
+# BRAM is a property of the target device, not of the workload.
+#
+# 8192 floats (32 KB) is chosen to sit just above the largest tile that any
+# current CONV experiment needs when hoisted (ex12_u55c: 4,608) and comfortably
+# below the one that is hopeless (ex7: 128,000). It is the same order as the
+# accumulator that already scalarises cleanly on ex12_u55c (3,072 registers).
+_DEFAULT_WEIGHT_BUDGET_ELEMS = 8192
+
+
+def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
+                  weight_budget_elems: int | None = None) -> _SACtx:
     d = mapping.dims
     M = int(d["M"]); P = int(d["P"]); Q = int(d["Q"])
     C = int(d.get("C", 1)); R = int(d.get("R", 1)); S = int(d.get("S", 1))
@@ -105,6 +126,24 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec) -> _SACtx:
     outer_out_specs = [(v, f, c, dm) for v, f, c, dm in outer_loop_specs if dm in _OUTPUT_DIMS]
     outer_red_specs = [(v, f, c, dm) for v, f, c, dm in outer_loop_specs if dm not in _OUTPUT_DIMS]
 
+    # Put M-carrying output loops OUTERMOST, P/Q innermost.
+    #
+    # The Phase-1 weight preload reads gb_weight[M][C][R][S] -- it is invariant
+    # in exactly the P and Q loops. With the FF-reported order those P/Q loops
+    # sit ABOVE the M loop, so every enclosing point is also inside them and the
+    # preload cannot be hoisted out: measured, every CONV experiment re-fills the
+    # PE weight registers 4x-1000x more than the mapping calls for. Sorting M
+    # first creates a legal insertion point between the M loops and the P/Q loops.
+    #
+    # Safe because all three accumulator events (zero-init, reduction tree,
+    # writeback) happen at the innermost outer_out boundary regardless of order,
+    # and the writeback address is a composite of all M/P/Q vars
+    # (emit_kernel.py:_emit_writeback_block), not order-dependent. Each (m,p,q)
+    # output tile is still visited exactly once; only the visit order changes.
+    outer_out_specs.sort(key=lambda s: 0 if s[3] == "M" else 1)
+    _m_out_specs = [s for s in outer_out_specs if s[3] == "M"]
+    _pq_out_specs = [s for s in outer_out_specs if s[3] != "M"]
+
     inner_loop_specs: list = []
     inner_r_var = None; inner_r_factor = 1
     inner_c_var = None; inner_c_factor = 1
@@ -117,7 +156,9 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec) -> _SACtx:
             vname = f"{lvl_name}_{k}"
             if dim == "C": inner_c_var = vname; inner_c_factor = fac
             if dim == "R": inner_r_var = vname; inner_r_factor = fac
-            inner_loop_specs.append((vname, fac, f"{lvl} → {dim}:{fac}"))
+            # 4-tuple: the dim is needed to decide which loops the weight
+            # preload is invariant in (it is invariant in exactly P and Q).
+            inner_loop_specs.append((vname, fac, f"{lvl} → {dim}:{fac}", dim))
 
     sarows_til = tiling.get("SARows", {}) or {}
     C_sa = int(sarows_til.get("C", 1))
@@ -126,6 +167,33 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec) -> _SACtx:
     n_out = spec.N_out
     output_ports = bank.output_ports
     folding_depth = math.ceil(n_out / output_ports)
+
+    # ---- weight-preload hoist decision ----
+    # The preload is invariant in exactly the P/Q loops. Hoisting it above them
+    # removes the redundant re-fills, but the tile must then hold every value
+    # used across the reduction + inner loops that remain inside, so it grows by
+    # their product. Hoist only when that fits the device budget; otherwise leave
+    # the preload where it is (the refills stay, and banking gb_weight is the
+    # separate lever that makes each one cheap).
+    _non_q_facs = [f for (dm, f, _l) in spec.all_dims if dm != "Q"]
+    _tile_now = math.prod(_non_q_facs) if _non_q_facs else 1
+    hoist_prefix_specs = list(outer_red_specs) + list(inner_loop_specs)
+    _widen = math.prod(s[1] for s in hoist_prefix_specs) if hoist_prefix_specs else 1
+    hoist_tile_elems = _tile_now * _widen
+    budget = int(weight_budget_elems or _DEFAULT_WEIGHT_BUDGET_ELEMS)
+
+    if not _pq_out_specs:
+        hoist_weights = False
+        hoist_reason = "no P/Q outer loop -- preload is already not redundant"
+    elif hoist_tile_elems <= budget:
+        hoist_weights = True
+        hoist_reason = (f"hoisted: tile {_tile_now} x {_widen} = {hoist_tile_elems} "
+                        f"elems ({hoist_tile_elems*4} B) <= budget {budget}")
+    else:
+        hoist_weights = False
+        hoist_reason = (f"NOT hoisted: tile would be {_tile_now} x {_widen} = "
+                        f"{hoist_tile_elems} elems ({hoist_tile_elems*4} B) > budget "
+                        f"{budget} -- bank gb_weight instead")
 
     return _SACtx(
         M=M, P=P, Q=Q, C=C, R=R, S=S, H=H, W=W,
@@ -148,4 +216,10 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec) -> _SACtx:
         output_ports=output_ports,
         n_out=n_out,
         folding_depth=folding_depth,
+        m_out_specs=_m_out_specs, pq_out_specs=_pq_out_specs,
+        hoist_weights=hoist_weights,
+        hoist_prefix_specs=hoist_prefix_specs,
+        hoist_tile_elems=hoist_tile_elems,
+        hoist_budget_elems=budget,
+        hoist_reason=hoist_reason,
     )

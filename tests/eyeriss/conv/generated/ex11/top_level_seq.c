@@ -13,16 +13,27 @@
 #pragma HLS interface port = dram_output_p5 mode = m_axi offset = direct bundle = gmem_5
 #pragma HLS interface port = dram_output_p6 mode = m_axi offset = direct bundle = gmem_6
 #pragma HLS interface port = dram_output_p7 mode = m_axi offset = direct bundle = gmem_7
-#pragma HLS interface port = dram_output_p8 mode = m_axi offset = direct bundle = gmem_8
-#pragma HLS interface port = dram_output_p9 mode = m_axi offset = direct bundle = gmem_9
-#pragma HLS interface port = dram_output_p10 mode = m_axi offset = direct bundle = gmem_10
-#pragma HLS interface port = dram_output_p11 mode = m_axi offset = direct bundle = gmem_11
-#pragma HLS interface port = dram_output_p12 mode = m_axi offset = direct bundle = gmem_12
-#pragma HLS interface port = dram_output_p13 mode = m_axi offset = direct bundle = gmem_13
-#pragma HLS interface port = dram_output_p14 mode = m_axi offset = direct bundle = gmem_14
-#pragma HLS interface port = dram_output_p15 mode = m_axi offset = direct bundle = gmem_15
+#pragma HLS interface port = dram_output_p8 mode = m_axi offset = direct bundle = gmem_0
+#pragma HLS interface port = dram_output_p9 mode = m_axi offset = direct bundle = gmem_1
+#pragma HLS interface port = dram_output_p10 mode = m_axi offset = direct bundle = gmem_2
+#pragma HLS interface port = dram_output_p11 mode = m_axi offset = direct bundle = gmem_3
+#pragma HLS interface port = dram_output_p12 mode = m_axi offset = direct bundle = gmem_4
+#pragma HLS interface port = dram_output_p13 mode = m_axi offset = direct bundle = gmem_5
+#pragma HLS interface port = dram_output_p14 mode = m_axi offset = direct bundle = gmem_6
+#pragma HLS interface port = dram_output_p15 mode = m_axi offset = direct bundle = gmem_7
 
-// GlobalBuffer scratchpads — filled once per top_level call from AXI ports
+/* AXI cache: widens the m_axi back-end to bus_size bits and
+   caches repeated reads. Kernel-side accesses stay 32-bit. */
+#pragma HLS cache bundle = gmem_0 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_1 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_2 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_3 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_4 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_5 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_6 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_7 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+
+// Internal scratchpads — filled once per top_level call from AXI ports
 static DTYPE gb_weight[64][64][3][3];
 static DTYPE gb_input[64][58][58];
 void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0, DTYPE *dram_weight_p1, DTYPE *dram_output_p0, DTYPE *dram_output_p1, DTYPE *dram_output_p2, DTYPE *dram_output_p3, DTYPE *dram_output_p4, DTYPE *dram_output_p5, DTYPE *dram_output_p6, DTYPE *dram_output_p7, DTYPE *dram_output_p8, DTYPE *dram_output_p9, DTYPE *dram_output_p10, DTYPE *dram_output_p11, DTYPE *dram_output_p12, DTYPE *dram_output_p13, DTYPE *dram_output_p14, DTYPE *dram_output_p15)
@@ -70,18 +81,18 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0
       }
     }
 
-    // DRAM_0 = Q:2
+    // OutRegister_0 = M:16
     #pragma GCC nounroll
-    for (int dram_0 = 0; dram_0 < 2; ++dram_0) {
-      // GlobalBuffer_0 = Q:4
+    for (int outregister_0 = 0; outregister_0 < 16; ++outregister_0) {
+      // DRAM_0 = Q:2
       #pragma GCC nounroll
-      for (int globalbuffer_0 = 0; globalbuffer_0 < 4; ++globalbuffer_0) {
-        // GlobalBuffer_1 = P:56
+      for (int dram_0 = 0; dram_0 < 2; ++dram_0) {
+        // GlobalBuffer_0 = Q:4
         #pragma GCC nounroll
-        for (int globalbuffer_1 = 0; globalbuffer_1 < 56; ++globalbuffer_1) {
-          // OutRegister_0 = M:16
+        for (int globalbuffer_0 = 0; globalbuffer_0 < 4; ++globalbuffer_0) {
+          // GlobalBuffer_1 = P:56
           #pragma GCC nounroll
-          for (int outregister_0 = 0; outregister_0 < 16; ++outregister_0) {
+          for (int globalbuffer_1 = 0; globalbuffer_1 < 56; ++globalbuffer_1) {
             // Zero accumulator (nounroll — non-spatial init)
             #pragma GCC nounroll
             for (int accumulator_dim_index = 0; accumulator_dim_index < 28; ++accumulator_dim_index) accumulator[accumulator_dim_index] = 0.0f;
@@ -157,8 +168,8 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0
             dram_output_p9[output_dram_offset * 2 + 1] = accumulator[25];
             dram_output_p10[output_dram_offset * 2 + 1] = accumulator[26];
             dram_output_p11[output_dram_offset * 2 + 1] = accumulator[27];
-          }  // outregister_0
-        }  // globalbuffer_1
-      }  // globalbuffer_0
-    }  // dram_0
+          }  // globalbuffer_1
+        }  // globalbuffer_0
+      }  // dram_0
+    }  // outregister_0
 }

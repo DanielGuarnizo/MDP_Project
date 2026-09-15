@@ -51,8 +51,8 @@ run_bambu () {
       --device-name=xcu55c-2Lfsvh2892-VVD \
       -O3 -v4 \
       --generate-tb="../../../${TB}" \
-      --tb-param-size=dram_input_p0:430592 \
-      --tb-param-size=dram_input_p1:430592 \
+      --tb-param-size=dram_input_p0:431104 \
+      --tb-param-size=dram_input_p1:431104 \
       --tb-param-size=dram_weight_p0:73728 \
       --tb-param-size=dram_weight_p1:73728 \
       --tb-param-size=dram_output_p0:28672 \

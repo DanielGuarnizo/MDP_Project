@@ -14,7 +14,14 @@
 #pragma HLS interface port = dram_output_p2 mode = m_axi offset = direct bundle = gmem_2
 #pragma HLS interface port = dram_output_p3 mode = m_axi offset = direct bundle = gmem_3
 
-// GlobalBuffer scratchpads — filled once per top_level call from AXI ports
+/* AXI cache: widens the m_axi back-end to bus_size bits and
+   caches repeated reads. Kernel-side accesses stay 32-bit. */
+#pragma HLS cache bundle = gmem_0 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_1 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_2 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_3 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+
+// Internal scratchpads — filled once per top_level call from AXI ports
 static DTYPE gb_weight[4][4][3][3];
 static DTYPE gb_input[4][6][6];
 void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2, DTYPE *dram_input_p3, DTYPE *dram_weight_p0, DTYPE *dram_weight_p1, DTYPE *dram_weight_p2, DTYPE *dram_weight_p3, DTYPE *dram_output_p0, DTYPE *dram_output_p1, DTYPE *dram_output_p2, DTYPE *dram_output_p3)

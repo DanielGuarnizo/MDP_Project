@@ -223,6 +223,13 @@ def gen_xo_to_xclbin(iface: Interface, platform: str, target: str, hbm_bank: str
             # Trade-off to watch: HBM is attached to SLR0 on the U55C, so logic placed in
             # SLR1/SLR2 pays SLR-crossing latency and may lower the achieved clock.
             '  --vivado.prop run.impl_1.STEPS.ROUTE_DESIGN.TCL.POST="${SCRIPT_DIR}/post_route.tcl" \\',
+            # Post-placement diagnostics: congestion map, per-SLR utilisation and
+            # post-place timing, written BEFORE the ~4-5 h routing step. Routing is
+            # where every large build has failed (100k-330k node overlaps on an 84%
+            # empty device) and Vivado's own error message asks for exactly this
+            # report. Export HACC_STOP_AFTER_PLACE=1 to abort once they are written,
+            # turning a ~5 h build into a ~1-2 h diagnostic probe.
+            '  --vivado.prop run.impl_1.STEPS.PLACE_DESIGN.TCL.POST="${SCRIPT_DIR}/post_place.tcl" \\',
         ]
         if _use_pblock:
             hw_opts_lines.append(

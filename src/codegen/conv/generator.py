@@ -106,8 +106,21 @@ def generate_experiment(mapping: MappingInfo, config: Dict[str, Any], out_dir: P
     bank = _infer_eyeriss_port_spec(mapping, spec.N_out, physical_ports)
     folding_depth = math.ceil(spec.N_out / bank.output_ports)
 
-    seq_c = _emit_top_level_seq(mapping, bank)
-    sa_c  = _emit_top_level_sa(mapping, bank)
+    # AXI cache / bus width: widens the m_axi back-end so the design routes.
+    # Tunable per experiment via config.json -> bambu.axi_cache; see
+    # port_spec.AXI_CACHE_DEFAULTS for the rationale and defaults.
+    axi_cache = (config.get('bambu', {}) or {}).get('axi_cache')
+    # On-chip budget for a hoisted weight_tile, in DTYPE elements. A property of
+    # the TARGET BOARD (how many values stay in registers before the tool spills
+    # them to BRAM), not of the workload -- so it lives beside physical_ports in
+    # the device block and each board config carries its own value.
+    weight_budget_elems = device_cfg.get("onchip_weight_budget_elems")
+    if weight_budget_elems is not None:
+        weight_budget_elems = int(weight_budget_elems)
+
+    seq_c = _emit_top_level_seq(mapping, bank, axi_cache=axi_cache)
+    sa_c  = _emit_top_level_sa(mapping, bank, axi_cache=axi_cache,
+                               weight_budget_elems=weight_budget_elems)
 
     lvars = spec.loop_vars()
     N_M_sp = math.prod(f for d, f, _ in spec.out_dims if d == 'M') or 1
@@ -126,7 +139,7 @@ def generate_experiment(mapping: MappingInfo, config: Dict[str, Any], out_dir: P
         output_ports=bank.output_ports, folding_depth=folding_depth,
     )
     tb_sizes = conv_tb_param_sizes(
-        mapping, bank, spec,
+        mapping, bank, spec, axi_cache=axi_cache,
         output_ports=bank.output_ports, folding_depth=folding_depth,
     )
 

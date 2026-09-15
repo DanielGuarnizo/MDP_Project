@@ -1,6 +1,22 @@
 #!/bin/bash
 set -euo pipefail
 
+# --- Verilator testbench build parallelism -------------------------------
+# Bambu hardcodes `make -C ${obj_dir} -j 1` for the Verilator build
+# (PandA-bambu/src/wrapper/simulation/verilator/VerilatorWrapper.cpp:227-230 --
+# nThreadsMake is 1 unless --verilator-parallel is passed). A large SA kernel
+# makes Verilator emit ~1700 .cpp files / ~2 GB of C++, and at the measured
+# ~1 file/min that single-threaded build takes >26 h on an 80-core node.
+#
+# --verilator-parallel=N would fix the -j but is COUPLED: it also adds
+# `--threads N` to verilator itself, changing the generated simulator. We want
+# only the build parallelised, so the knob is exported here instead and picked
+# up by the `make` shim at panda-install/bin/make (or by a patched bambu).
+#
+# Override per run:  VERILATOR_BUILD_JOBS=16 ./compile_bambu.sh ...
+# Set to 1 to restore stock single-threaded behaviour.
+export VERILATOR_BUILD_JOBS="${VERILATOR_BUILD_JOBS:-$(( ($(nproc 2>/dev/null || echo 8) + 1) / 2 ))}"
+
 TOP="${1:-top_level_sa.c}"
 TB="$(dirname "$0")/testbench_common.c"
 N_MUL_DEFAULT=""
@@ -25,22 +41,22 @@ bambu "$TOP" \
   --device-name=xcu55c-2Lfsvh2892-VVD \
   -O3 -v4 \
   --generate-tb="$TB" \
-  --tb-param-size=dram_input_p0:53824 \
-  --tb-param-size=dram_input_p1:53824 \
-  --tb-param-size=dram_input_p2:53824 \
-  --tb-param-size=dram_input_p3:53824 \
-  --tb-param-size=dram_input_p4:53824 \
-  --tb-param-size=dram_input_p5:53824 \
-  --tb-param-size=dram_input_p6:53824 \
-  --tb-param-size=dram_input_p7:53824 \
-  --tb-param-size=dram_input_p8:53824 \
-  --tb-param-size=dram_input_p9:53824 \
-  --tb-param-size=dram_input_p10:53824 \
-  --tb-param-size=dram_input_p11:53824 \
-  --tb-param-size=dram_input_p12:53824 \
-  --tb-param-size=dram_input_p13:53824 \
-  --tb-param-size=dram_input_p14:53824 \
-  --tb-param-size=dram_input_p15:53824 \
+  --tb-param-size=dram_input_p0:54272 \
+  --tb-param-size=dram_input_p1:54272 \
+  --tb-param-size=dram_input_p2:54272 \
+  --tb-param-size=dram_input_p3:54272 \
+  --tb-param-size=dram_input_p4:54272 \
+  --tb-param-size=dram_input_p5:54272 \
+  --tb-param-size=dram_input_p6:54272 \
+  --tb-param-size=dram_input_p7:54272 \
+  --tb-param-size=dram_input_p8:54272 \
+  --tb-param-size=dram_input_p9:54272 \
+  --tb-param-size=dram_input_p10:54272 \
+  --tb-param-size=dram_input_p11:54272 \
+  --tb-param-size=dram_input_p12:54272 \
+  --tb-param-size=dram_input_p13:54272 \
+  --tb-param-size=dram_input_p14:54272 \
+  --tb-param-size=dram_input_p15:54272 \
   --tb-param-size=dram_weight_p0:9216 \
   --tb-param-size=dram_weight_p1:9216 \
   --tb-param-size=dram_weight_p2:9216 \
@@ -57,38 +73,38 @@ bambu "$TOP" \
   --tb-param-size=dram_weight_p13:9216 \
   --tb-param-size=dram_weight_p14:9216 \
   --tb-param-size=dram_weight_p15:9216 \
-  --tb-param-size=dram_output_p0:25088 \
-  --tb-param-size=dram_output_p1:25088 \
-  --tb-param-size=dram_output_p2:25088 \
-  --tb-param-size=dram_output_p3:25088 \
-  --tb-param-size=dram_output_p4:25088 \
-  --tb-param-size=dram_output_p5:25088 \
-  --tb-param-size=dram_output_p6:25088 \
-  --tb-param-size=dram_output_p7:25088 \
-  --tb-param-size=dram_output_p8:25088 \
-  --tb-param-size=dram_output_p9:25088 \
-  --tb-param-size=dram_output_p10:25088 \
-  --tb-param-size=dram_output_p11:25088 \
-  --tb-param-size=dram_output_p12:25088 \
-  --tb-param-size=dram_output_p13:25088 \
-  --tb-param-size=dram_output_p14:25088 \
-  --tb-param-size=dram_output_p15:25088 \
-  --tb-param-size=dram_output_p16:25088 \
-  --tb-param-size=dram_output_p17:25088 \
-  --tb-param-size=dram_output_p18:25088 \
-  --tb-param-size=dram_output_p19:25088 \
-  --tb-param-size=dram_output_p20:25088 \
-  --tb-param-size=dram_output_p21:25088 \
-  --tb-param-size=dram_output_p22:25088 \
-  --tb-param-size=dram_output_p23:25088 \
-  --tb-param-size=dram_output_p24:25088 \
-  --tb-param-size=dram_output_p25:25088 \
-  --tb-param-size=dram_output_p26:25088 \
-  --tb-param-size=dram_output_p27:25088 \
-  --tb-param-size=dram_output_p28:25088 \
-  --tb-param-size=dram_output_p29:25088 \
-  --tb-param-size=dram_output_p30:25088 \
-  --tb-param-size=dram_output_p31:25088 \
+  --tb-param-size=dram_output_p0:25600 \
+  --tb-param-size=dram_output_p1:25600 \
+  --tb-param-size=dram_output_p2:25600 \
+  --tb-param-size=dram_output_p3:25600 \
+  --tb-param-size=dram_output_p4:25600 \
+  --tb-param-size=dram_output_p5:25600 \
+  --tb-param-size=dram_output_p6:25600 \
+  --tb-param-size=dram_output_p7:25600 \
+  --tb-param-size=dram_output_p8:25600 \
+  --tb-param-size=dram_output_p9:25600 \
+  --tb-param-size=dram_output_p10:25600 \
+  --tb-param-size=dram_output_p11:25600 \
+  --tb-param-size=dram_output_p12:25600 \
+  --tb-param-size=dram_output_p13:25600 \
+  --tb-param-size=dram_output_p14:25600 \
+  --tb-param-size=dram_output_p15:25600 \
+  --tb-param-size=dram_output_p16:25600 \
+  --tb-param-size=dram_output_p17:25600 \
+  --tb-param-size=dram_output_p18:25600 \
+  --tb-param-size=dram_output_p19:25600 \
+  --tb-param-size=dram_output_p20:25600 \
+  --tb-param-size=dram_output_p21:25600 \
+  --tb-param-size=dram_output_p22:25600 \
+  --tb-param-size=dram_output_p23:25600 \
+  --tb-param-size=dram_output_p24:25600 \
+  --tb-param-size=dram_output_p25:25600 \
+  --tb-param-size=dram_output_p26:25600 \
+  --tb-param-size=dram_output_p27:25600 \
+  --tb-param-size=dram_output_p28:25600 \
+  --tb-param-size=dram_output_p29:25600 \
+  --tb-param-size=dram_output_p30:25600 \
+  --tb-param-size=dram_output_p31:25600 \
 ${FLOAT_MUL_FLAG:+$FLOAT_MUL_FLAG} \
   ${FLOAT_ADD_FLAG:+$FLOAT_ADD_FLAG} \
   --simulate

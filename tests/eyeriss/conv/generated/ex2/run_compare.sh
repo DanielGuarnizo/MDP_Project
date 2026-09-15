@@ -51,22 +51,22 @@ run_bambu () {
       --device-name=xc7z020-1clg484-VVD \
       -O3 -v4 \
       --generate-tb="../../../${TB}" \
-      --tb-param-size=dram_input_p0:400 \
-      --tb-param-size=dram_input_p1:400 \
-      --tb-param-size=dram_input_p2:400 \
-      --tb-param-size=dram_input_p3:400 \
-      --tb-param-size=dram_weight_p0:288 \
-      --tb-param-size=dram_weight_p1:288 \
-      --tb-param-size=dram_weight_p2:288 \
-      --tb-param-size=dram_weight_p3:288 \
-      --tb-param-size=dram_output_p0:256 \
-      --tb-param-size=dram_output_p1:256 \
-      --tb-param-size=dram_output_p2:256 \
-      --tb-param-size=dram_output_p3:256 \
-      --tb-param-size=dram_output_p4:256 \
-      --tb-param-size=dram_output_p5:256 \
-      --tb-param-size=dram_output_p6:256 \
-      --tb-param-size=dram_output_p7:256 \
+      --tb-param-size=dram_input_p0:1024 \
+      --tb-param-size=dram_input_p1:1024 \
+      --tb-param-size=dram_input_p2:1024 \
+      --tb-param-size=dram_input_p3:1024 \
+      --tb-param-size=dram_weight_p0:1024 \
+      --tb-param-size=dram_weight_p1:1024 \
+      --tb-param-size=dram_weight_p2:1024 \
+      --tb-param-size=dram_weight_p3:1024 \
+      --tb-param-size=dram_output_p0:1024 \
+      --tb-param-size=dram_output_p1:1024 \
+      --tb-param-size=dram_output_p2:1024 \
+      --tb-param-size=dram_output_p3:1024 \
+      --tb-param-size=dram_output_p4:1024 \
+      --tb-param-size=dram_output_p5:1024 \
+      --tb-param-size=dram_output_p6:1024 \
+      --tb-param-size=dram_output_p7:1024 \
 ${float_mul_flag:+${float_mul_flag}} \
       --simulate
   ) > "${log}" 2>&1

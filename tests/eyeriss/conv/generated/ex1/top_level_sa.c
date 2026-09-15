@@ -18,7 +18,18 @@
 #pragma HLS interface port = dram_output_p6 mode = m_axi offset = direct bundle = gmem_6
 #pragma HLS interface port = dram_output_p7 mode = m_axi offset = direct bundle = gmem_7
 
-// GlobalBuffer scratchpads — filled once per top_level call from AXI ports
+/* AXI cache: widens the m_axi back-end to bus_size bits and
+   caches repeated reads. Kernel-side accesses stay 32-bit. */
+#pragma HLS cache bundle = gmem_0 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_1 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_2 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_3 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_4 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_5 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_6 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+#pragma HLS cache bundle = gmem_7 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
+
+// Internal scratchpads — filled once per top_level call from AXI ports
 static DTYPE gb_weight[4][4][3][3];
 static DTYPE gb_input[4][6][6];
 void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2, DTYPE *dram_input_p3, DTYPE *dram_weight_p0, DTYPE *dram_weight_p1, DTYPE *dram_weight_p2, DTYPE *dram_weight_p3, DTYPE *dram_output_p0, DTYPE *dram_output_p1, DTYPE *dram_output_p2, DTYPE *dram_output_p3, DTYPE *dram_output_p4, DTYPE *dram_output_p5, DTYPE *dram_output_p6, DTYPE *dram_output_p7)
@@ -74,20 +85,41 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
       }
     }
 
+    // ---- Phase 1 (hoisted): preload ALL weights this M-tile needs ----
+    // hoisted: tile 48 x 3 = 144 elems (576 B) <= budget 8192
+    // Invariant in the P/Q loops below, so filled once here instead
+    // of once per P/Q iteration.
+    DTYPE weight_tile[3][3][4][4];
+    // WRegister → R:3
+    #pragma GCC nounroll
+    for (int wregister_0 = 0; wregister_0 < 3; ++wregister_0) {
+      #pragma GCC unroll 3
+      for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {
+        #pragma GCC unroll 4
+        for (int sarows_1 = 0; sarows_1 < 4; ++sarows_1) {
+          #pragma GCC unroll 4
+          for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
+            int global_channel_index = (sarows_1);
+            weight_tile[wregister_0][sarows_0][sarows_1][sacols_1] = gb_weight[(sacols_1)][global_channel_index][wregister_0][sarows_0];
+          }  // sacols_1 (hoisted preload)
+        }  // sarows_1 (hoisted preload)
+      }  // sarows_0 (hoisted preload)
+    }  // wregister_0 (hoisted preload)
+
     // DRAM_0 = Q:2
     #pragma GCC nounroll
     for (int dram_0 = 0; dram_0 < 2; ++dram_0) {
       // GlobalBuffer_0 = P:4
       #pragma GCC nounroll
       for (int globalbuffer_0 = 0; globalbuffer_0 < 4; ++globalbuffer_0) {
-        // Zero 96 PE accumulators (nounroll — non-spatial init)
-        #pragma GCC nounroll
+        // Zero 96 PE accumulators (fully unrolled so SRA keeps them in registers)
+        #pragma GCC unroll 3
         for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {
-          #pragma GCC nounroll
+          #pragma GCC unroll 4
           for (int sarows_1 = 0; sarows_1 < 4; ++sarows_1) {
-            #pragma GCC nounroll
+            #pragma GCC unroll 2
             for (int sacols_0 = 0; sacols_0 < 2; ++sacols_0) {
-              #pragma GCC nounroll
+              #pragma GCC unroll 4
               for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
                 accumulator[sarows_0][sarows_1][sacols_0][sacols_1] = 0.0f;
               }
@@ -98,20 +130,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
         // WRegister → R:3 (sequential)
         #pragma GCC nounroll
         for (int wregister_0 = 0; wregister_0 < 3; ++wregister_0) {
-          // ---- Phase 1: preload weights — 48 elems, no Q loop ----
-          // weight_tile[3][4][4]: level-indexed, Q absent (weight is Q-independent)
-          DTYPE weight_tile[3][4][4];
-          #pragma GCC unroll 3
-          for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {
-            #pragma GCC unroll 4
-            for (int sarows_1 = 0; sarows_1 < 4; ++sarows_1) {
-              #pragma GCC unroll 4
-              for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
-                int global_channel_index = (sarows_1);
-                weight_tile[sarows_0][sarows_1][sacols_1] = gb_weight[(sacols_1)][global_channel_index][wregister_0][sarows_0];
-              }  // sacols_1 (preload)
-            }  // sarows_1 (preload)
-          }  // sarows_0 (preload)
+          // ---- Phase 1 hoisted above the P/Q loops (weights are P/Q-invariant); weight_tile[3][3][4][4] declared there ----
 
           // ---- Phase 2a: multiply — 96 independent products ----
           // product[3][4][2][4]: GCC SROA → 96 scalar float regs
@@ -127,7 +146,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
                 for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {  // M:4
                   int global_channel_index = (sarows_1);
                   int input_col = output_col_base + sacols_0 + sarows_0;
-                  DTYPE weight_value = weight_tile[sarows_0][sarows_1][sacols_1];
+                  DTYPE weight_value = weight_tile[wregister_0][sarows_0][sarows_1][sacols_1];
                   DTYPE input_value = gb_input[global_channel_index][(globalbuffer_0 + wregister_0)][input_col];
                   product[sarows_0][sarows_1][sacols_0][sacols_1] = weight_value * input_value;
                 }  // sacols_1 (M:4)

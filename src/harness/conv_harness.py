@@ -22,7 +22,8 @@ def _get_input_ports(bank: Any) -> int:
 
 
 def conv_tb_param_sizes(mapping: MappingInfo, bank: Any, spec=None,
-                        output_ports: int = None, folding_depth: int = 1) -> dict:
+                        output_ports: int = None, folding_depth: int = 1,
+                        axi_cache: dict | None = None) -> dict:
     input_ports = _get_input_ports(bank)
     d = mapping.dims
     M, P, Q, C, R, S = d["M"], d["P"], d["Q"], d["C"], d["R"], d["S"]
@@ -52,14 +53,29 @@ def conv_tb_param_sizes(mapping: MappingInfo, bank: Any, spec=None,
 
     effective_output_ports = output_ports if output_ports is not None else n_out
 
+    # Round each buffer up to a whole number of AXI beats.
+    # WHY: with the AXI cache pragma the bus is bus_size bits wide and Bambu's
+    # MDPI testbench aligns buffers to line_size*bus_size/8 bytes
+    # (mdpi_wrapper_c_writer.cpp:278-283), taking the max over all interfaces.
+    # A buffer that is not a whole number of beats lets the final burst read
+    # past its end. Measured before padding: ex6_u55c dram_weight_p0 = 48 B and
+    # ex12_u55c dram_input_p0 = 53,824 B, neither a multiple of the 1,024 B a
+    # 16-beat/512-bit line demands. Padding is free -- these are testbench
+    # allocation sizes, and the kernel never addresses the tail.
+    from codegen.conv.port_spec import axi_bus_bytes
+    granule = axi_bus_bytes(axi_cache)
+
+    def _pad(nbytes: int) -> int:
+        return ((nbytes + granule - 1) // granule) * granule
+
     sizes = {}
     for i in range(input_ports):
-        sizes[f"dram_input_p{i}"] = in_port_elems * 4
+        sizes[f"dram_input_p{i}"] = _pad(in_port_elems * 4)
     weight_ports = getattr(bank, 'weight_ports', input_ports)
     for i in range(weight_ports):
-        sizes[f"dram_weight_p{i}"] = w_port_elems * 4
+        sizes[f"dram_weight_p{i}"] = _pad(w_port_elems * 4)
     for i in range(effective_output_ports):
-        sizes[f"dram_output_p{i}"] = out_bank_elems * folding_depth * 4
+        sizes[f"dram_output_p{i}"] = _pad(out_bank_elems * folding_depth * 4)
     return sizes
 
 

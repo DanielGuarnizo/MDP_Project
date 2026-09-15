@@ -80,7 +80,7 @@ def _compute_expected_mops(mapping: MappingInfo, spec: SADimSpec) -> Dict[str, A
     # (mac / N_PE) * (N_PE / sa_q_fac) = mac / sa_q_fac.
     onchip_wt_rtl = mac // sa_q_fac
 
-    return {
+    exp = {
         'mac': mac,
         'out': out,
         'wt_rtl': wt_rtl,
@@ -90,6 +90,97 @@ def _compute_expected_mops(mapping: MappingInfo, spec: SADimSpec) -> Dict[str, A
         'sa_q_fac': sa_q_fac,
         'onchip_wt_rtl': onchip_wt_rtl,
     }
+    exp['ff'] = _ff_expectations(mapping, sa_q_fac)
+    return exp
+
+
+# FactorFlow level/field that each injected counter must be compared against.
+# Established by reading FF's own MOP propagation (FactorFlow/model.py:24-52):
+# FF computes TOTAL MOPs across all spatial instances, and a level's writes are
+# the reads of the level above it (`w_writes = last_w_reads`, model.py:39).
+_COUNTER_TO_FF = {
+    # One weight is read from the PE's own register per MAC, so WRegister.W_R is
+    # FF's MAC count. Verified == M*P*Q*C*R*S on all 21 CONV experiments.
+    #
+    # Do NOT use OutRegister.Out_W here: FF adds the level-above refills into it
+    # (`out_writes += last_out_reads`, FactorFlow/model.py:45), so on the
+    # GlobalBuffer architectures it over-counts -- ex12 reports 119,218,176
+    # against 115,605,504 real MACs, which shows up as a spurious 0.97x gap.
+    'mac':       ('WRegister',   'W_R'),
+    'out':       ('DRAM',        'Out_W'),   # writeback to off-chip
+    'wt_rtl':    ('DRAM',        'W_R'),     # off-chip weight reads
+    'in_rtl':    ('DRAM',        'In_R'),    # off-chip input reads
+    'onchip_wt': ('WRegister',   'W_W'),     # PE weight-register fills
+}
+
+
+def _ff_expectations(mapping: MappingInfo, sa_q_fac: int) -> Dict[str, Any]:
+    """FactorFlow's own predicted traffic, plus the unit conversion needed to
+    compare it against the counters injected into the generated C.
+
+    THE UNIT PROBLEM (this is the whole reason this function exists).
+    FF counts TOTAL memory operations across every spatial instance, so
+    `WRegister W_W` is one fill per (PE, weight). The generated kernel does not
+    have a per-PE weight array: `weight_tile` holds N_PE / sa_q_fac entries
+    because the Q-fanout lanes all read the same weight
+    (emit_kernel.py:85,107-109). So `__onchip_wt_count` counts fills of the
+    SHARED array and must be multiplied by `sa_q_fac` to reach FF's unit.
+
+    Getting this wrong is not academic: compared raw, ex6_u55c reports 288 vs
+    FF's 288 and looks perfectly faithful, when converted it is 1,728 vs 288 --
+    a 6x gap, exactly its DRAM P:6 loop. The apparent match was a coincidence
+    between two different denominators.
+
+    Cross-check that validates both the parse and the unit, verified to hold on
+    all 21 CONV experiments:
+
+        FF WRegister W_W  ==  FF DRAM W_R * sa_q_fac
+
+    i.e. FF models each PE's weight register as filled exactly ONCE per distinct
+    weight delivered from DRAM, with zero temporal re-fetch. Any gap we measure
+    against it is therefore pure codegen redundancy.
+
+    The other four counters are DRAM/OutRegister totals with no spatial sharing,
+    so they compare directly with no conversion.
+    """
+    ff_mops = getattr(mapping, 'ff_mops', None) or {}
+    out: Dict[str, Any] = {
+        'available': bool(ff_mops),
+        'sa_q_fac': sa_q_fac,
+        'levels': sorted(ff_mops),
+        'predicted': {},
+        'consistent': None,
+    }
+    if not ff_mops:
+        return out
+
+    for key, (lvl, fld) in _COUNTER_TO_FF.items():
+        # A missing level means the ARCHITECTURE lacks it (GlobalBuffer is
+        # absent on alveo-u55c-conv); a bypassed operand is present as 0.
+        val = ff_mops.get(lvl, {}).get(fld)
+        if val is not None:
+            out['predicted'][key] = val
+
+    dram_w = ff_mops.get('DRAM', {}).get('W_R')
+    wreg_w = ff_mops.get('WRegister', {}).get('W_W')
+    if dram_w is not None and wreg_w is not None:
+        out['consistent'] = (dram_w * sa_q_fac == wreg_w)
+    return out
+
+
+def _ff_gap(measured: int, key: str, expected: Dict[str, Any]) -> "tuple[int, float] | None":
+    """Return (ff_value, gap) for one counter, converting into FF's unit.
+
+    Only `onchip_wt` needs conversion: multiply by sa_q_fac to turn fills of the
+    shared `weight_tile` into per-PE register fills. See _ff_expectations.
+    """
+    ff = expected.get('ff') or {}
+    ref = (ff.get('predicted') or {}).get(key)
+    if not ref:
+        return None
+    if key == 'onchip_wt':
+        measured = measured * int(ff.get('sa_q_fac') or 1)
+    return ref, measured / ref
 
 
 # =========================
@@ -257,10 +348,18 @@ def _mop_runtime_check(out_dir: Path, name: str, sa_c: str,
             errors.append(
                 f"in_rtl: got {actual_in}, expected {expected['in_rtl']}"
             )
+        # onchip_wt is deliberately NOT a hard failure. `onchip_wt_rtl` is
+        # derived from how the generator currently emits the loop nest
+        # (mac // sa_q_fac), so asserting it would only pin the present
+        # behaviour in place and would fail the moment the preload is hoisted
+        # -- the very change we are working towards. The FF-fidelity gap below
+        # is the meaningful number; this stays as a drift warning.
         if actual_onchip_wt != expected['onchip_wt_rtl']:
-            errors.append(
-                f"onchip_wt: got {actual_onchip_wt}, "
-                f"expected {expected['onchip_wt_rtl']}"
+            print(
+                f"[mop_check] {name}: NOTE onchip_wt={actual_onchip_wt} "
+                f"differs from the current-codegen model "
+                f"{expected['onchip_wt_rtl']} (mac // sa_q_fac) -- expected if "
+                f"the Phase-1 preload was moved."
             )
 
         if errors:
@@ -282,6 +381,80 @@ def _mop_runtime_check(out_dir: Path, name: str, sa_c: str,
             + ("  <-- Phase-1 preload is inside the P/Q loops"
                if onchip_gap > 1.5 else "")
         )
+
+        _report_ff_fidelity(
+            name,
+            {'mac': actual_mac, 'out': actual_out, 'wt_rtl': actual_wt,
+             'in_rtl': actual_in, 'onchip_wt': actual_onchip_wt},
+            expected,
+        )
+
+
+def _report_ff_fidelity(name: str, measured: Dict[str, int],
+                        expected: Dict[str, Any]) -> None:
+    """Print how faithfully the generated C realises the mapping FactorFlow chose.
+
+    `gap = measured / FF_predicted`, each counter converted into FF's unit first
+    (see _ff_expectations). 1.00x means the generated kernel moves exactly the
+    data FF's model says the mapping requires.
+
+    This never raises. Per the approved plan the gap is a reported number, not a
+    gate: some mappings cannot be made exact within the on-chip register budget,
+    and blocking on them would stop the pipeline generating anything at all.
+    """
+    ff = expected.get('ff') or {}
+    if not ff.get('available'):
+        print(f"  ff-fidelity: SKIP ({name}: no MOP table in FF_output.txt)")
+        return
+    if ff.get('consistent') is False:
+        # FF WRegister W_W should equal DRAM W_R * sa_q_fac on every mapping.
+        # If it does not, our unit conversion is not valid for this mapping and
+        # any gap printed from it would be meaningless.
+        print(f"  ff-fidelity: SKIP ({name}: FF W_W != DRAM W_R * sa_q_fac, "
+              f"unit conversion unverified)")
+        return
+
+    rows = []
+    for key in ('mac', 'out', 'wt_rtl', 'in_rtl', 'onchip_wt'):
+        if key not in measured:
+            continue
+        got = _ff_gap(measured[key], key, expected)
+        if got is None:
+            continue
+        ref, gap = got
+        lvl, fld = _COUNTER_TO_FF[key]
+        rows.append((key, f"{lvl}.{fld}", measured[key], ref, gap))
+
+    if not rows:
+        print(f"  ff-fidelity: SKIP ({name}: no comparable FF fields)")
+        return
+
+    # A gap > 1 means the kernel moves MORE data than the mapping calls for --
+    # codegen redundancy, the defect we are hunting. A gap < 1 means it moves
+    # LESS: the generated code is better than FF's model (e.g. it stages a
+    # tensor on-chip once where FF models a re-read). Both are divergences from
+    # the mapping and both are worth seeing, but only the first is a bug.
+    worst = max(r[4] for r in rows)
+    best = min(r[4] for r in rows)
+    if worst <= 1.001 and best >= 0.999:
+        verdict = "EXACT"
+    elif worst <= 1.001:
+        verdict = f"{1/best:.0f}x BETTER-THAN-FF (no redundancy)"
+    else:
+        verdict = f"{worst:.0f}x WORST-GAP"
+    print(f"  ff-fidelity [{name}]: {verdict}   (gap = measured / FF, in FF's units)")
+    for key, field, meas, ref, gap in rows:
+        if gap > 1.001:
+            flag = "  <-- MORE than mapping" if gap >= 2 else "  <- more than mapping"
+        elif gap < 0.999:
+            flag = "  (better than FF's model)"
+        else:
+            flag = ""
+        note = ""
+        if key == 'onchip_wt':
+            note = f"  [x sa_q_fac={ff.get('sa_q_fac')} to reach FF's per-PE unit]"
+        print(f"    {key:<11s} {field:<18s} measured={meas:<14,d} "
+              f"FF={ref:<14,d} gap={gap:>8.2f}x{flag}{note}")
 
 
 # =========================
