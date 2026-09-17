@@ -111,6 +111,11 @@ _COUNTER_TO_FF = {
     'wt_rtl':    ('DRAM',        'W_R'),     # off-chip weight reads
     'in_rtl':    ('DRAM',        'In_R'),    # off-chip input reads
     'onchip_wt': ('WRegister',   'W_W'),     # PE weight-register fills
+    # PE input-register fills -- the exact analogue of onchip_wt. Our counter
+    # increments once per PE per iteration (the read sits inside the full SA
+    # unroll), which is already FF's total-across-instances unit, so unlike
+    # onchip_wt it needs no sa_q_fac conversion.
+    'onchip_in': ('InRegister',  'In_W'),
 }
 
 
@@ -217,6 +222,7 @@ def _inject_mop_counters(sa_c: str) -> str:
         'static long long __out_write_count = 0;\n'
         'static long long __in_read_count = 0;\n'
         'static long long __onchip_wt_count = 0;\n'
+        'static long long __onchip_in_count = 0;\n'
     )
     text = text.replace('void top_level(', counters + 'void top_level(', 1)
 
@@ -239,6 +245,32 @@ def _inject_mop_counters(sa_c: str) -> str:
     #     double-count against __wt_read_count.
     # LHS brackets use `*` not `+`: the emitter permits an unsubscripted
     # `weight_tile` if every SA dim lands on Q.
+    # ---- 6th counter: on-chip gb_input -> compute reads (Phase 2a) ----
+    # Mirrors the weight counter. The input index depends on C, P, Q and S but
+    # NEVER on M (emit_kernel.py:285), while the read sits inside the fully
+    # unrolled M lane loop -- so each distinct input is re-read once per M lane.
+    # This is the exact symmetric twin of the weight-preload defect: the
+    # generator already excludes Q from `weight_tile` because weights are
+    # Q-independent, but has no `input_tile` excluding M.
+    #
+    # Anchored on the `DTYPE input_value = gb_input[...]` statement, which only
+    # the SA compute body emits. Deliberately NOT matching the AXI fill
+    # (`gb_input[_gc][_gr][_gw] = ...`, counted by __in_read_count) nor the
+    # file-scope `static DTYPE gb_input[...]` declaration.
+    def _add_onchip_in(m):
+        ind = m.group(1)
+        return ind + '++__onchip_in_count;\n' + ind + m.group(2)
+
+    # Anchored on the Phase-1b preload statement `input_tile[...] = gb_input[...]`,
+    # exactly mirroring the weight anchor. Must NOT match the AXI fill
+    # (`gb_input[_gc][_gr][_gw] = ...`, counted by __in_read_count) nor the
+    # file-scope `static DTYPE gb_input[...]` declaration. LHS uses * not + so an
+    # unsubscripted input_tile would still match.
+    text = re.sub(
+        r'([ \t]+)(input_tile(?:\[[^\]]*\])* = gb_input(?:\[[^\]]*\])+;)',
+        _add_onchip_in, text,
+    )
+
     def _add_onchip_wt(m):
         ind = m.group(1)
         return ind + '++__onchip_wt_count;\n' + ind + m.group(2)
@@ -276,9 +308,9 @@ def _inject_mop_counters(sa_c: str) -> str:
     # The \\n in the format string is a literal backslash-n (C escape for newline).
     printf_stmt = (
         '    printf("[mop_counters] mac=%lld out=%lld wt=%lld in=%lld'
-        ' onchip_wt=%lld\\n",'
+        ' onchip_wt=%lld onchip_in=%lld\\n",'
         ' __mac_count, __out_write_count, __wt_read_count, __in_read_count,'
-        ' __onchip_wt_count);'
+        ' __onchip_wt_count, __onchip_in_count);'
     )
     last_brace = text.rfind('\n}')
     if last_brace != -1:
@@ -321,7 +353,7 @@ def _mop_runtime_check(out_dir: Path, name: str, sa_c: str,
         # it would silently keep passing while ignoring onchip_wt entirely.
         m = re.search(
             r'\[mop_counters\] mac=(\d+) out=(\d+) wt=(\d+) in=(\d+)'
-            r' onchip_wt=(\d+)', r.stdout
+            r' onchip_wt=(\d+) onchip_in=(\d+)', r.stdout
         )
         if not m:
             raise RuntimeError(
@@ -334,6 +366,7 @@ def _mop_runtime_check(out_dir: Path, name: str, sa_c: str,
         actual_wt  = int(m.group(3))
         actual_in  = int(m.group(4))
         actual_onchip_wt = int(m.group(5))
+        actual_onchip_in = int(m.group(6))
 
         errors = []
         if actual_mac != expected['mac']:
@@ -385,7 +418,8 @@ def _mop_runtime_check(out_dir: Path, name: str, sa_c: str,
         _report_ff_fidelity(
             name,
             {'mac': actual_mac, 'out': actual_out, 'wt_rtl': actual_wt,
-             'in_rtl': actual_in, 'onchip_wt': actual_onchip_wt},
+             'in_rtl': actual_in, 'onchip_wt': actual_onchip_wt,
+             'onchip_in': actual_onchip_in},
             expected,
         )
 
@@ -415,7 +449,7 @@ def _report_ff_fidelity(name: str, measured: Dict[str, int],
         return
 
     rows = []
-    for key in ('mac', 'out', 'wt_rtl', 'in_rtl', 'onchip_wt'):
+    for key in ('mac', 'out', 'wt_rtl', 'in_rtl', 'onchip_wt', 'onchip_in'):
         if key not in measured:
             continue
         got = _ff_gap(measured[key], key, expected)

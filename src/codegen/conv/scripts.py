@@ -31,6 +31,31 @@ def _emit_compile_bambu_sh(bambu_cfg: Dict[str, Any], tb_sizes: Dict[str, int], 
     extra_args = bambu_cfg.get("extra_args", []) or []
     device_name = (bambu_cfg.get("device") or {}).get("name", None)
 
+    # --- Memory ports per on-chip array (Bambu --channels-number) -----------
+    # THE lever on compute parallelism. Bambu gives every internal array
+    # `channels_number` ports (allocation.cpp:2861,2904,2925); the scheduler can
+    # then issue that many loads per cycle, and the module binder allocates one
+    # FU per concurrently-live operation. With the default of 2 the multiplies
+    # serialise behind operand fetch and collapse onto a handful of units.
+    #
+    # Measured on ex6_u55c (N_PE=96, 1,728 MACs), N_mul=96:
+    #     channels  2 ->  21 multipliers, 1313 cycles
+    #     channels  4 ->  32 multipliers, 1181 cycles
+    #     channels  8 ->  64 multipliers, 1121 cycles
+    #     channels 16 ->  96 multipliers, 1100 cycles   <- saturates at N_PE
+    #     channels 32 ->  96 multipliers, 1081 cycles
+    # Multipliers rise ~1:1 with ports until they equal N_PE, then stop -- the
+    # design runs out of parallel work, not ports.
+    #
+    # Left UNSET by default (Bambu then uses 2). Raising it multiplies BRAM
+    # ports and area, and board routing already fails at 17% LUT, so this is an
+    # explicit per-experiment opt-in via config.json -> bambu.channels_number
+    # until the routing budget is settled.
+    channels_number = bambu_cfg.get("channels_number")
+    channels_flag = ""
+    if channels_number:
+        channels_flag = f"  --channels-number={int(channels_number)} \\\n"
+
     float_mul_default, other_args = _extract_float_mul(extra_args)
     n_pe_str = str(n_pe) if n_pe else ""
 
@@ -70,13 +95,34 @@ N_MUL="${{2:-$N_MUL_DEFAULT}}"
 N_ADD_DEFAULT="{n_pe_str}"
 N_ADD="${{3:-$N_ADD_DEFAULT}}"
 
-FLOAT_MUL_FLAG=""
+# --- Bambu function resource constraints (-C) ----------------------------
+# CRITICAL: -C must be ONE flag with a COMMA-SEPARATED list. Bambu's option
+# handler calls setOption (PandA-bambu/src/BambuParameter.cpp:1229-1239), which
+# OVERWRITES rather than appends -- so passing
+#     -C=__float_mule8m23b_127nih=N  -C=__float_adde8m23b_127nih=M
+# as two flags silently discards the FIRST one. Every run of this project did
+# that, so only the ADDER was ever constrained; the multiplier was left
+# unconstrained and therefore eligible for function proxying and aggressive
+# sharing (fun_dominator_allocation.cpp:373-376). Measured consequence on
+# ex12_u55c: 1536 adder instances vs 67 multiplier instances for a mapping that
+# claims 3072 PEs.
+#
+# Verify after every run -- this must print ONE LINE PER FUNCTION:
+#     grep "Constraining function" <bambu log>
+CONSTRAINTS=""
 if [[ -n "$N_MUL" ]]; then
-  FLOAT_MUL_FLAG="-C=__float_mule8m23b_127nih=$N_MUL"
+  CONSTRAINTS="__float_mule8m23b_127nih=$N_MUL"
 fi
-FLOAT_ADD_FLAG=""
 if [[ -n "$N_ADD" ]]; then
-  FLOAT_ADD_FLAG="-C=__float_adde8m23b_127nih=$N_ADD"
+  if [[ -n "$CONSTRAINTS" ]]; then
+    CONSTRAINTS="${{CONSTRAINTS}},__float_adde8m23b_127nih=$N_ADD"
+  else
+    CONSTRAINTS="__float_adde8m23b_127nih=$N_ADD"
+  fi
+fi
+CONSTRAINT_FLAG=""
+if [[ -n "$CONSTRAINTS" ]]; then
+  CONSTRAINT_FLAG="-C=$CONSTRAINTS"
 fi
 
 bambu "$TOP" \\
@@ -86,8 +132,7 @@ bambu "$TOP" \\
   --clock-period={clock} \\
 {device_flag}  -O{opt} -v{v} \\
   --generate-tb="$TB" \\
-{tb_flags}{other_flags}${{FLOAT_MUL_FLAG:+$FLOAT_MUL_FLAG}} \\
-  ${{FLOAT_ADD_FLAG:+$FLOAT_ADD_FLAG}} \\
+{tb_flags}{channels_flag}{other_flags}${{CONSTRAINT_FLAG:+$CONSTRAINT_FLAG}} \\
   --simulate
 """
 
@@ -154,6 +199,10 @@ run_bambu () {{
   local outdir="${{BAMBU_OUT_ROOT}}/${{tag}}/${{nmul_tag}}"
   local log="${{outdir}}/bambu_${{tag}}_${{nmul_tag}}.log"
 
+  # NOTE: exactly ONE -C flag. Bambu's handler overwrites rather than appends
+  # (BambuParameter.cpp:1229-1239), so a second -C would silently discard this
+  # one. To constrain more functions, extend this into a comma-separated list
+  # ("-C=fnA=N,fnB=M") -- never add a second flag. See _emit_compile_bambu_sh.
   local float_mul_flag=""
   if [[ -n "$N_MUL" ]]; then
     float_mul_flag="-C=__float_mule8m23b_127nih=$N_MUL"

@@ -194,6 +194,11 @@ def _emit_sa_compute_body(ctx: _SACtx, r_var: str, indent: str,
     m_sa_pairs  = [(v, f) for v, (dm, f, _) in zip(lvars, spec.all_dims) if dm == 'M']
     q_sa_pairs  = [(v, f) for v, (dm, f, _) in zip(lvars, spec.all_dims) if dm == 'Q']
     non_q_pairs = [(v, f) for v, (dm, f, _) in zip(lvars, spec.all_dims) if dm != 'Q']
+    # Inputs are indexed by (C, P, Q, S) and never by M, so the gb_input read is
+    # invariant across the M lanes -- the exact mirror of weights being
+    # Q-invariant. Without an input_tile, each distinct input is re-read once per
+    # M lane: N_M_sp-fold redundancy inside the innermost unrolled nest.
+    non_m_pairs = [(v, f) for v, (dm, f, _) in zip(lvars, spec.all_dims) if dm != 'M']
 
     C_sa_total = math.prod(f for _, f in c_sa_pairs) if c_sa_pairs else 1
     N_M_sp     = math.prod(f for _, f in m_sa_pairs) if m_sa_pairs else 1
@@ -266,23 +271,52 @@ def _emit_sa_compute_body(ctx: _SACtx, r_var: str, indent: str,
             pre = pre[:-2]; lines.append(f"{pre}}}  // {v} (preload)")
     lines.append("")
 
+    # ---- Phase 1b: preload inputs into input_tile[] (no M loop) ----
+    # gb_input is indexed by (C, P, Q, S) only, so one read serves all N_M_sp
+    # M lanes. Reading it inside the M loop (as Phase 2a used to) costs N_M_sp
+    # redundant BRAM reads per distinct input -- 3072 reads per iteration where
+    # 384 suffice on ex12_u55c, which measured as ~12.5 reads/cycle and matched
+    # that design's 245 cycles/iteration exactly.
+    #
+    # Symmetric to weight_tile, which already excludes Q for the same reason.
+    # Cost is N_PE / N_M_sp elements (384 for ex12_u55c, 42 for eyeriss ex12).
+    in_shape   = "".join(f"[{f}]" for _, f in non_m_pairs)
+    in_idx_str = "".join(f"[{v}]" for v, _ in non_m_pairs)
+    n_in_elems = math.prod(f for _, f in non_m_pairs) if non_m_pairs else 1
+    p_row = f"({ctx.outer_p_var} + {r_var})" if ctx.outer_p_var else r_var
+
+    lines += [
+        f"{indent}int output_col_base = {ctx.outer_q_var} * {N_Q_sp};" if ctx.outer_q_var else f"{indent}int output_col_base = 0;",
+        f"{indent}// ---- Phase 1b: preload inputs — {n_in_elems} elems, no M loop ----",
+        f"{indent}// input_tile{in_shape}: M absent (input is M-independent)",
+        f"{indent}DTYPE input_tile{in_shape};",
+    ]
+    pre = indent
+    for v, f in non_m_pairs:
+        lines += [f"{pre}#pragma GCC unroll {f}", f"{pre}for (int {v} = 0; {v} < {f}; ++{v}) {{"]
+        pre += "  "
+    lines += [
+        f"{pre}int global_channel_index = {c_global_expr};",
+        f"{pre}int input_col = output_col_base + {q_flat} + {s_total_expr};",
+        f"{pre}input_tile{in_idx_str} = gb_input[global_channel_index][{p_row}][input_col];",
+    ]
+    for v, _ in reversed(non_m_pairs):
+        pre = pre[:-2]; lines.append(f"{pre}}}  // {v} (input preload)")
+    lines.append("")
+
     # ---- Phase 2a: multiply — N_PE independent products ----
     lines += [
         f"{indent}// ---- Phase 2a: multiply — {spec.N_PE} independent products ----",
         f"{indent}// product{p_shape}: GCC SROA → {spec.N_PE} scalar float regs",
         f"{indent}DTYPE product{p_shape};",
-        f"{indent}int output_col_base = {ctx.outer_q_var} * {N_Q_sp};" if ctx.outer_q_var else f"{indent}int output_col_base = 0;",
     ]
     p2a = indent
     for v, (dm, f, _) in zip(lvars, spec.all_dims):
         lines += [f"{p2a}#pragma GCC unroll {f}", f"{p2a}for (int {v} = 0; {v} < {f}; ++{v}) {{  // {dm}:{f}"]
         p2a += "  "
-    p_row = f"({ctx.outer_p_var} + {r_var})" if ctx.outer_p_var else r_var
     lines += [
-        f"{p2a}int global_channel_index = {c_global_expr};",
-        f"{p2a}int input_col = output_col_base + {q_flat} + {s_total_expr};",
         f"{p2a}DTYPE weight_value = weight_tile{w_idx_str};",
-        f"{p2a}DTYPE input_value = gb_input[global_channel_index][{p_row}][input_col];",
+        f"{p2a}DTYPE input_value = input_tile{in_idx_str};",
     ]
     lines.append(f"{p2a}product{p_idx_str} = weight_value * input_value;")
     for v, (dm, f, _) in reversed(list(zip(lvars, spec.all_dims))):
