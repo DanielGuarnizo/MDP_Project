@@ -33,6 +33,10 @@ run_bambu () {
   local outdir="${BAMBU_OUT_ROOT}/${tag}/${nmul_tag}"
   local log="${outdir}/bambu_${tag}_${nmul_tag}.log"
 
+  # NOTE: exactly ONE -C flag. Bambu's handler overwrites rather than appends
+  # (BambuParameter.cpp:1229-1239), so a second -C would silently discard this
+  # one. To constrain more functions, extend this into a comma-separated list
+  # ("-C=fnA=N,fnB=M") -- never add a second flag. See _emit_compile_bambu_sh.
   local float_mul_flag=""
   if [[ -n "$N_MUL" ]]; then
     float_mul_flag="-C=__float_mule8m23b_127nih=$N_MUL"

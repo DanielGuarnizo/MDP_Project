@@ -171,10 +171,26 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0
                 for (int wregister_1 = 0; wregister_1 < 3; ++wregister_1) {
                   // ---- Phase 1 hoisted above the P/Q loops (weights are P/Q-invariant); weight_tile[4][8][3][3][2][2][2] declared there ----
 
+                  int output_col_base = (dram_0 * 4 + globalbuffer_0) * 7;
+                  // ---- Phase 1b: preload inputs — 42 elems, no M loop ----
+                  // input_tile[3][2][7]: M absent (input is M-independent)
+                  DTYPE input_tile[3][2][7];
+                  #pragma GCC unroll 3
+                  for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {
+                    #pragma GCC unroll 2
+                    for (int sarows_1 = 0; sarows_1 < 2; ++sarows_1) {
+                      #pragma GCC unroll 7
+                      for (int sacols_0 = 0; sacols_0 < 7; ++sacols_0) {
+                        int global_channel_index = (dram_1 * 16 + wregister_0 * 2 + (sarows_1));
+                        int input_col = output_col_base + sacols_0 + sarows_0;
+                        input_tile[sarows_0][sarows_1][sacols_0] = gb_input[global_channel_index][(globalbuffer_1 + wregister_1)][input_col];
+                      }  // sacols_0 (input preload)
+                    }  // sarows_1 (input preload)
+                  }  // sarows_0 (input preload)
+
                   // ---- Phase 2a: multiply — 168 independent products ----
                   // product[3][2][2][7][2]: GCC SROA → 168 scalar float regs
                   DTYPE product[3][2][2][7][2];
-                  int output_col_base = (dram_0 * 4 + globalbuffer_0) * 7;
                   #pragma GCC unroll 3
                   for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {  // S:3
                     #pragma GCC unroll 2
@@ -185,10 +201,8 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0
                         for (int sacols_0 = 0; sacols_0 < 7; ++sacols_0) {  // Q:7
                           #pragma GCC unroll 2
                           for (int sacols_1 = 0; sacols_1 < 2; ++sacols_1) {  // M:2
-                            int global_channel_index = (dram_1 * 16 + wregister_0 * 2 + (sarows_1));
-                            int input_col = output_col_base + sacols_0 + sarows_0;
                             DTYPE weight_value = weight_tile[dram_1][wregister_0][wregister_1][sarows_0][sarows_1][sarows_2][sacols_1];
-                            DTYPE input_value = gb_input[global_channel_index][(globalbuffer_1 + wregister_1)][input_col];
+                            DTYPE input_value = input_tile[sarows_0][sarows_1][sacols_0];
                             product[sarows_0][sarows_1][sarows_2][sacols_0][sacols_1] = weight_value * input_value;
                           }  // sacols_1 (M:2)
                         }  // sacols_0 (Q:7)

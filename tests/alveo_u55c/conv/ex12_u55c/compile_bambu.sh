@@ -21,16 +21,37 @@ TOP="${1:-top_level_sa.c}"
 TB="$(dirname "$0")/testbench_common.c"
 N_MUL_DEFAULT=""
 N_MUL="${2:-$N_MUL_DEFAULT}"
-N_ADD_DEFAULT="3072"
+N_ADD_DEFAULT="4096"
 N_ADD="${3:-$N_ADD_DEFAULT}"
 
-FLOAT_MUL_FLAG=""
+# --- Bambu function resource constraints (-C) ----------------------------
+# CRITICAL: -C must be ONE flag with a COMMA-SEPARATED list. Bambu's option
+# handler calls setOption (PandA-bambu/src/BambuParameter.cpp:1229-1239), which
+# OVERWRITES rather than appends -- so passing
+#     -C=__float_mule8m23b_127nih=N  -C=__float_adde8m23b_127nih=M
+# as two flags silently discards the FIRST one. Every run of this project did
+# that, so only the ADDER was ever constrained; the multiplier was left
+# unconstrained and therefore eligible for function proxying and aggressive
+# sharing (fun_dominator_allocation.cpp:373-376). Measured consequence on
+# ex12_u55c: 1536 adder instances vs 67 multiplier instances for a mapping that
+# claims 3072 PEs.
+#
+# Verify after every run -- this must print ONE LINE PER FUNCTION:
+#     grep "Constraining function" <bambu log>
+CONSTRAINTS=""
 if [[ -n "$N_MUL" ]]; then
-  FLOAT_MUL_FLAG="-C=__float_mule8m23b_127nih=$N_MUL"
+  CONSTRAINTS="__float_mule8m23b_127nih=$N_MUL"
 fi
-FLOAT_ADD_FLAG=""
 if [[ -n "$N_ADD" ]]; then
-  FLOAT_ADD_FLAG="-C=__float_adde8m23b_127nih=$N_ADD"
+  if [[ -n "$CONSTRAINTS" ]]; then
+    CONSTRAINTS="${CONSTRAINTS},__float_adde8m23b_127nih=$N_ADD"
+  else
+    CONSTRAINTS="__float_adde8m23b_127nih=$N_ADD"
+  fi
+fi
+CONSTRAINT_FLAG=""
+if [[ -n "$CONSTRAINTS" ]]; then
+  CONSTRAINT_FLAG="-C=$CONSTRAINTS"
 fi
 
 bambu "$TOP" \
@@ -105,6 +126,5 @@ bambu "$TOP" \
   --tb-param-size=dram_output_p29:25600 \
   --tb-param-size=dram_output_p30:25600 \
   --tb-param-size=dram_output_p31:25600 \
-${FLOAT_MUL_FLAG:+$FLOAT_MUL_FLAG} \
-  ${FLOAT_ADD_FLAG:+$FLOAT_ADD_FLAG} \
+${CONSTRAINT_FLAG:+$CONSTRAINT_FLAG} \
   --simulate

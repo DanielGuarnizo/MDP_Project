@@ -398,17 +398,18 @@ int main() {
       for (int p = 0; p < 56; ++p)
         for (int q = 0; q < 56; ++q) {
 
-          int local_filter_index = m % 8;
-          int sacols_1 = local_filter_index;
+          int local_filter_index = m % 32;
+          int sarows_1 = local_filter_index / 8;
+          int sacols_1 = local_filter_index % 8;
           int local_col_index = q % 8;
           int sacols_0 = local_col_index;
-          int output_bank_index = sacols_0*8 + sacols_1;
-          int output_filter_tile = m / 8;
+          int output_bank_index = sarows_1*64 + sacols_0*8 + sacols_1;
+          int output_filter_tile = m / 32;
           int output_col_tile = q / 8;
           int output_row_tile = p;
           int output_dram_offset = (output_filter_tile * 56 + output_row_tile) * 7 + output_col_tile;
                     int output_port_index = output_bank_index % 32;
-          int safe_dram_offset = output_dram_offset * 2 + output_bank_index / 32;
+          int safe_dram_offset = output_dram_offset * 8 + output_bank_index / 32;
 
           int out_idx = m*56*56 + p*56 + q;
           switch(output_port_index) {

@@ -145,10 +145,26 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
                       }  // sarows_1 (preload)
                     }  // sarows_0 (preload)
 
+                    int output_col_base = (dram_0 * 10 + globalbuffer_1) * 2;
+                    // ---- Phase 1b: preload inputs — 20 elems, no M loop ----
+                    // input_tile[2][5][2]: M absent (input is M-independent)
+                    DTYPE input_tile[2][5][2];
+                    #pragma GCC unroll 2
+                    for (int sarows_0 = 0; sarows_0 < 2; ++sarows_0) {
+                      #pragma GCC unroll 5
+                      for (int sarows_1 = 0; sarows_1 < 5; ++sarows_1) {
+                        #pragma GCC unroll 2
+                        for (int sacols_0 = 0; sacols_0 < 2; ++sacols_0) {
+                          int global_channel_index = (dram_2 * 5 + sarows_1);
+                          int input_col = output_col_base + sacols_0 + (globalbuffer_0 * 2 + (sarows_0));
+                          input_tile[sarows_0][sarows_1][sacols_0] = gb_input[global_channel_index][(globalbuffer_2 + wregister_0)][input_col];
+                        }  // sacols_0 (input preload)
+                      }  // sarows_1 (input preload)
+                    }  // sarows_0 (input preload)
+
                     // ---- Phase 2a: multiply — 100 independent products ----
                     // product[2][5][2][5]: GCC SROA → 100 scalar float regs
                     DTYPE product[2][5][2][5];
-                    int output_col_base = (dram_0 * 10 + globalbuffer_1) * 2;
                     #pragma GCC unroll 2
                     for (int sarows_0 = 0; sarows_0 < 2; ++sarows_0) {  // S:2
                       #pragma GCC unroll 5
@@ -157,10 +173,8 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
                         for (int sacols_0 = 0; sacols_0 < 2; ++sacols_0) {  // Q:2
                           #pragma GCC unroll 5
                           for (int sacols_1 = 0; sacols_1 < 5; ++sacols_1) {  // M:5
-                            int global_channel_index = (dram_2 * 5 + sarows_1);
-                            int input_col = output_col_base + sacols_0 + (globalbuffer_0 * 2 + (sarows_0));
                             DTYPE weight_value = weight_tile[sarows_0][sarows_1][sacols_1];
-                            DTYPE input_value = gb_input[global_channel_index][(globalbuffer_2 + wregister_0)][input_col];
+                            DTYPE input_value = input_tile[sarows_0][sarows_1][sacols_0];
                             product[sarows_0][sarows_1][sacols_0][sacols_1] = weight_value * input_value;
                           }  // sacols_1 (M:5)
                         }  // sacols_0 (Q:2)
