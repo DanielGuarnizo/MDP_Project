@@ -166,10 +166,28 @@ def _ff_expectations(mapping: MappingInfo, sa_q_fac: int) -> Dict[str, Any]:
         if val is not None:
             out['predicted'][key] = val
 
-    dram_w = ff_mops.get('DRAM', {}).get('W_R')
+    # Validation identity: a level's weight FILLS equal the weight READS of the
+    # nearest ENCLOSING level that stores weights, times the Q-fanout (each
+    # Q lane needs its own register copy).
+    #
+    # Must walk the hierarchy, NOT hardcode DRAM: once an on-chip buffer level
+    # exists (BRAM on alveo-u55c-conv), weights flow DRAM -> BRAM -> WRegister
+    # and the feeding level is BRAM. Measured on ex6_u55c under the BRAM-bearing
+    # architecture: BRAM.W_R 96 * 6 = 576 = WRegister.W_W, while DRAM.W_R 48 * 6
+    # = 288 -- the old DRAM-based identity is simply wrong there. It survived on
+    # ex12_u55c only because that mapping happens to give BRAM.W_R == DRAM.W_R.
+    levels = list(getattr(mapping, 'spatial_levels', []) or [])
     wreg_w = ff_mops.get('WRegister', {}).get('W_W')
-    if dram_w is not None and wreg_w is not None:
-        out['consistent'] = (dram_w * sa_q_fac == wreg_w)
+    feeder, feeder_w = None, None
+    if 'WRegister' in levels:
+        for lvl in reversed(levels[:levels.index('WRegister')]):
+            w = ff_mops.get(lvl, {}).get('W_R')
+            if w:                      # nonzero => this level actually stores weights
+                feeder, feeder_w = lvl, w
+                break
+    if feeder_w is not None and wreg_w is not None:
+        out['consistent'] = (feeder_w * sa_q_fac == wreg_w)
+        out['feeder_level'] = feeder
     return out
 
 

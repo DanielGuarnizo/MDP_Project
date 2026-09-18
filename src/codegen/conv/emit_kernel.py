@@ -157,7 +157,7 @@ def _emit_hoisted_weight_preload(ctx: _SACtx, indent: str) -> List[str]:
         f"{indent}DTYPE weight_tile{w_shape};",
     ]
     pre = indent
-    for vname, fac, cmt, _dim in prefix:
+    for vname, fac, cmt, _dim, _lv in prefix:
         lines += [f"{pre}// {cmt}", f"{pre}#pragma GCC nounroll",
                   f"{pre}for (int {vname} = 0; {vname} < {fac}; ++{vname}) {{"]
         pre += "  "
@@ -171,7 +171,7 @@ def _emit_hoisted_weight_preload(ctx: _SACtx, indent: str) -> List[str]:
     ]
     for v, _ in reversed(non_q_pairs):
         pre = pre[:-2]; lines.append(f"{pre}}}  // {v} (hoisted preload)")
-    for vname, _f, _c, _d in reversed(prefix):
+    for vname, _f, _c, _d, _lv in reversed(prefix):
         pre = pre[:-2]; lines.append(f"{pre}}}  // {vname} (hoisted preload)")
     lines.append("")
     return lines
@@ -573,7 +573,7 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
     _first_group = ctx.m_out_specs if hoist else ctx.outer_out_specs
     _second_group = ctx.pq_out_specs if hoist else []
 
-    for vname, fac, cmt, _dim in _first_group:
+    for vname, fac, cmt, _dim, _lv in _first_group:
         code += [f"{indent}// {cmt}", f"{indent}#pragma GCC nounroll",
                  f"{indent}for (int {vname} = 0; {vname} < {fac}; ++{vname}) {{"]
         indent += "  "
@@ -581,7 +581,7 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
     if hoist:
         code.extend(_emit_hoisted_weight_preload(ctx, indent))
 
-    for vname, fac, cmt, _dim in _second_group:
+    for vname, fac, cmt, _dim, _lv in _second_group:
         code += [f"{indent}// {cmt}", f"{indent}#pragma GCC nounroll",
                  f"{indent}for (int {vname} = 0; {vname} < {fac}; ++{vname}) {{"]
         indent += "  "
@@ -589,12 +589,12 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
     code.extend(_emit_acc_init(ctx, unroll, indent))
     code.append("")
 
-    for vname, fac, cmt, _dim in ctx.outer_red_specs:
+    for vname, fac, cmt, _dim, _lv in ctx.outer_red_specs:
         code += [f"{indent}// {cmt}", f"{indent}#pragma GCC nounroll",
                  f"{indent}for (int {vname} = 0; {vname} < {fac}; ++{vname}) {{"]
         indent += "  "
 
-    for vname, fac, cmt, _dim in ctx.inner_loop_specs:
+    for vname, fac, cmt, _dim, _lv in ctx.inner_loop_specs:
         code += [f"{indent}// {cmt} (sequential)", f"{indent}#pragma GCC nounroll",
                  f"{indent}for (int {vname} = 0; {vname} < {fac}; ++{vname}) {{"]
         indent += "  "
@@ -606,11 +606,11 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
     code.extend(_emit_sa_compute_body(ctx, r_var, indent, hoisted=hoist) if unroll
                 else _emit_seq_compute_body(ctx, r_var, indent))
 
-    for vname, _fac, _cmt, _dim in reversed(ctx.inner_loop_specs):
+    for vname, _fac, _cmt, _dim, _lv in reversed(ctx.inner_loop_specs):
         indent = indent[:-2]; code.append(f"{indent}}}  // {vname}")
     code.append("")
 
-    for vname, _fac, _cmt, _dim in reversed(ctx.outer_red_specs):
+    for vname, _fac, _cmt, _dim, _lv in reversed(ctx.outer_red_specs):
         indent = indent[:-2]; code.append(f"{indent}}}  // {vname}")
     if ctx.outer_red_specs:
         code.append("")
@@ -620,9 +620,9 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
 
     code.extend(_emit_writeback_block(ctx, unroll, indent))
 
-    for vname, _fac, _cmt, _dim in reversed(_second_group):
+    for vname, _fac, _cmt, _dim, _lv in reversed(_second_group):
         indent = indent[:-2]; code.append(f"{indent}}}  // {vname}")
-    for vname, _fac, _cmt, _dim in reversed(_first_group):
+    for vname, _fac, _cmt, _dim, _lv in reversed(_first_group):
         indent = indent[:-2]; code.append(f"{indent}}}  // {vname}")
 
     code += ["}", ""]

@@ -118,111 +118,115 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
       }  // sarows_0 (hoisted preload)
     }  // wregister_0 (hoisted preload)
 
-    // DRAM_0 = P:6
+    // DRAM_0 = P:2
     #pragma GCC nounroll
-    for (int dram_0 = 0; dram_0 < 6; ++dram_0) {
-      // Zero 96 PE accumulators (fully unrolled so SRA keeps them in registers)
-      #pragma GCC unroll 4
-      for (int sarows_0 = 0; sarows_0 < 4; ++sarows_0) {
-        #pragma GCC unroll 6
-        for (int sacols_0 = 0; sacols_0 < 6; ++sacols_0) {
-          #pragma GCC unroll 4
-          for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
-            accumulator[sarows_0][sacols_0][sacols_1] = 0.0f;
-          }
-        }
-      }
-
-      // WRegister → R:3 (sequential)
+    for (int dram_0 = 0; dram_0 < 2; ++dram_0) {
+      // BRAM_0 = P:3
       #pragma GCC nounroll
-      for (int wregister_0 = 0; wregister_0 < 3; ++wregister_0) {
-        // ---- Phase 1 hoisted above the P/Q loops (weights are P/Q-invariant); weight_tile[3][4][4] declared there ----
-
-        int output_col_base = 0;
-        // ---- Phase 1b: preload inputs — 24 elems, no M loop ----
-        // input_tile[4][6]: M absent (input is M-independent)
-        DTYPE input_tile[4][6];
-        #pragma GCC unroll 4
-        for (int sarows_0 = 0; sarows_0 < 4; ++sarows_0) {
-          #pragma GCC unroll 6
-          for (int sacols_0 = 0; sacols_0 < 6; ++sacols_0) {
-            int global_channel_index = (sarows_0);
-            int input_col = output_col_base + sacols_0 + 0;
-            input_tile[sarows_0][sacols_0] = gb_input[global_channel_index][(dram_0 + wregister_0)][input_col];
-          }  // sacols_0 (input preload)
-        }  // sarows_0 (input preload)
-
-        // ---- Phase 2a: multiply — 96 independent products ----
-        // product[4][6][4]: GCC SROA → 96 scalar float regs
-        DTYPE product[4][6][4];
-        #pragma GCC unroll 4
-        for (int sarows_0 = 0; sarows_0 < 4; ++sarows_0) {  // C:4
-          #pragma GCC unroll 6
-          for (int sacols_0 = 0; sacols_0 < 6; ++sacols_0) {  // Q:6
-            #pragma GCC unroll 4
-            for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {  // M:4
-              DTYPE weight_value = weight_tile[wregister_0][sarows_0][sacols_1];
-              DTYPE input_value = input_tile[sarows_0][sacols_0];
-              product[sarows_0][sacols_0][sacols_1] = weight_value * input_value;
-            }  // sacols_1 (M:4)
-          }  // sacols_0 (Q:6)
-        }  // sarows_0 (C:4)
-
-        // ---- Phase 2b: accumulate — 96 independent, no RAW chain ----
+      for (int bram_0 = 0; bram_0 < 3; ++bram_0) {
+        // Zero 96 PE accumulators (fully unrolled so SRA keeps them in registers)
         #pragma GCC unroll 4
         for (int sarows_0 = 0; sarows_0 < 4; ++sarows_0) {
           #pragma GCC unroll 6
           for (int sacols_0 = 0; sacols_0 < 6; ++sacols_0) {
             #pragma GCC unroll 4
             for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
-              accumulator[sarows_0][sacols_0][sacols_1] += product[sarows_0][sacols_0][sacols_1];
-            }  // sacols_1
-          }  // sacols_0
-        }  // sarows_0
+              accumulator[sarows_0][sacols_0][sacols_1] = 0.0f;
+            }
+          }
+        }
 
-      }  // wregister_0
+        // WRegister → R:3 (sequential)
+        #pragma GCC nounroll
+        for (int wregister_0 = 0; wregister_0 < 3; ++wregister_0) {
+          // ---- Phase 1 hoisted above the P/Q loops (weights are P/Q-invariant); weight_tile[3][4][4] declared there ----
 
-      // ---- reduction: 96 acc → 24 outputs (4 inputs each) ----
-      DTYPE reduced_output[6][4];
-      #pragma GCC unroll 6
-      for (int sacols_0 = 0; sacols_0 < 6; ++sacols_0) {
-        #pragma GCC unroll 4
-        for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
-          DTYPE partial_sum_0_0 = accumulator[0][sacols_0][sacols_1] + accumulator[1][sacols_0][sacols_1];
-          DTYPE partial_sum_0_1 = accumulator[2][sacols_0][sacols_1] + accumulator[3][sacols_0][sacols_1];
-          DTYPE partial_sum_1_0 = partial_sum_0_0 + partial_sum_0_1;
-          reduced_output[sacols_0][sacols_1] = partial_sum_1_0;
-        }  // sacols_1 (reduction)
-      }  // sacols_0 (reduction)
+          int output_col_base = 0;
+          // ---- Phase 1b: preload inputs — 24 elems, no M loop ----
+          // input_tile[4][6]: M absent (input is M-independent)
+          DTYPE input_tile[4][6];
+          #pragma GCC unroll 4
+          for (int sarows_0 = 0; sarows_0 < 4; ++sarows_0) {
+            #pragma GCC unroll 6
+            for (int sacols_0 = 0; sacols_0 < 6; ++sacols_0) {
+              int global_channel_index = (sarows_0);
+              int input_col = output_col_base + sacols_0 + 0;
+              input_tile[sarows_0][sacols_0] = gb_input[global_channel_index][((dram_0 * 3 + bram_0) + wregister_0)][input_col];
+            }  // sacols_0 (input preload)
+          }  // sarows_0 (input preload)
 
-      // OutRegister: write 24 outputs to 24 port(s), folding=1
-      int output_filter_tile = 0;
-      int output_row_tile = dram_0;
-      int output_col_tile = 0;
-      int output_dram_offset = (output_filter_tile * Ptiles + output_row_tile) * Qtiles + output_col_tile;
-      dram_output_p0[output_dram_offset] = reduced_output[0][0];
-      dram_output_p1[output_dram_offset] = reduced_output[0][1];
-      dram_output_p2[output_dram_offset] = reduced_output[0][2];
-      dram_output_p3[output_dram_offset] = reduced_output[0][3];
-      dram_output_p4[output_dram_offset] = reduced_output[1][0];
-      dram_output_p5[output_dram_offset] = reduced_output[1][1];
-      dram_output_p6[output_dram_offset] = reduced_output[1][2];
-      dram_output_p7[output_dram_offset] = reduced_output[1][3];
-      dram_output_p8[output_dram_offset] = reduced_output[2][0];
-      dram_output_p9[output_dram_offset] = reduced_output[2][1];
-      dram_output_p10[output_dram_offset] = reduced_output[2][2];
-      dram_output_p11[output_dram_offset] = reduced_output[2][3];
-      dram_output_p12[output_dram_offset] = reduced_output[3][0];
-      dram_output_p13[output_dram_offset] = reduced_output[3][1];
-      dram_output_p14[output_dram_offset] = reduced_output[3][2];
-      dram_output_p15[output_dram_offset] = reduced_output[3][3];
-      dram_output_p16[output_dram_offset] = reduced_output[4][0];
-      dram_output_p17[output_dram_offset] = reduced_output[4][1];
-      dram_output_p18[output_dram_offset] = reduced_output[4][2];
-      dram_output_p19[output_dram_offset] = reduced_output[4][3];
-      dram_output_p20[output_dram_offset] = reduced_output[5][0];
-      dram_output_p21[output_dram_offset] = reduced_output[5][1];
-      dram_output_p22[output_dram_offset] = reduced_output[5][2];
-      dram_output_p23[output_dram_offset] = reduced_output[5][3];
+          // ---- Phase 2a: multiply — 96 independent products ----
+          // product[4][6][4]: GCC SROA → 96 scalar float regs
+          DTYPE product[4][6][4];
+          #pragma GCC unroll 4
+          for (int sarows_0 = 0; sarows_0 < 4; ++sarows_0) {  // C:4
+            #pragma GCC unroll 6
+            for (int sacols_0 = 0; sacols_0 < 6; ++sacols_0) {  // Q:6
+              #pragma GCC unroll 4
+              for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {  // M:4
+                DTYPE weight_value = weight_tile[wregister_0][sarows_0][sacols_1];
+                DTYPE input_value = input_tile[sarows_0][sacols_0];
+                product[sarows_0][sacols_0][sacols_1] = weight_value * input_value;
+              }  // sacols_1 (M:4)
+            }  // sacols_0 (Q:6)
+          }  // sarows_0 (C:4)
+
+          // ---- Phase 2b: accumulate — 96 independent, no RAW chain ----
+          #pragma GCC unroll 4
+          for (int sarows_0 = 0; sarows_0 < 4; ++sarows_0) {
+            #pragma GCC unroll 6
+            for (int sacols_0 = 0; sacols_0 < 6; ++sacols_0) {
+              #pragma GCC unroll 4
+              for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
+                accumulator[sarows_0][sacols_0][sacols_1] += product[sarows_0][sacols_0][sacols_1];
+              }  // sacols_1
+            }  // sacols_0
+          }  // sarows_0
+
+        }  // wregister_0
+
+        // ---- reduction: 96 acc → 24 outputs (4 inputs each) ----
+        DTYPE reduced_output[6][4];
+        #pragma GCC unroll 6
+        for (int sacols_0 = 0; sacols_0 < 6; ++sacols_0) {
+          #pragma GCC unroll 4
+          for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
+            DTYPE partial_sum_0_0 = accumulator[0][sacols_0][sacols_1] + accumulator[1][sacols_0][sacols_1];
+            DTYPE partial_sum_0_1 = accumulator[2][sacols_0][sacols_1] + accumulator[3][sacols_0][sacols_1];
+            DTYPE partial_sum_1_0 = partial_sum_0_0 + partial_sum_0_1;
+            reduced_output[sacols_0][sacols_1] = partial_sum_1_0;
+          }  // sacols_1 (reduction)
+        }  // sacols_0 (reduction)
+
+        // OutRegister: write 24 outputs to 24 port(s), folding=1
+        int output_filter_tile = 0;
+        int output_row_tile = (dram_0 * 3 + bram_0);
+        int output_col_tile = 0;
+        int output_dram_offset = (output_filter_tile * Ptiles + output_row_tile) * Qtiles + output_col_tile;
+        dram_output_p0[output_dram_offset] = reduced_output[0][0];
+        dram_output_p1[output_dram_offset] = reduced_output[0][1];
+        dram_output_p2[output_dram_offset] = reduced_output[0][2];
+        dram_output_p3[output_dram_offset] = reduced_output[0][3];
+        dram_output_p4[output_dram_offset] = reduced_output[1][0];
+        dram_output_p5[output_dram_offset] = reduced_output[1][1];
+        dram_output_p6[output_dram_offset] = reduced_output[1][2];
+        dram_output_p7[output_dram_offset] = reduced_output[1][3];
+        dram_output_p8[output_dram_offset] = reduced_output[2][0];
+        dram_output_p9[output_dram_offset] = reduced_output[2][1];
+        dram_output_p10[output_dram_offset] = reduced_output[2][2];
+        dram_output_p11[output_dram_offset] = reduced_output[2][3];
+        dram_output_p12[output_dram_offset] = reduced_output[3][0];
+        dram_output_p13[output_dram_offset] = reduced_output[3][1];
+        dram_output_p14[output_dram_offset] = reduced_output[3][2];
+        dram_output_p15[output_dram_offset] = reduced_output[3][3];
+        dram_output_p16[output_dram_offset] = reduced_output[4][0];
+        dram_output_p17[output_dram_offset] = reduced_output[4][1];
+        dram_output_p18[output_dram_offset] = reduced_output[4][2];
+        dram_output_p19[output_dram_offset] = reduced_output[4][3];
+        dram_output_p20[output_dram_offset] = reduced_output[5][0];
+        dram_output_p21[output_dram_offset] = reduced_output[5][1];
+        dram_output_p22[output_dram_offset] = reduced_output[5][2];
+        dram_output_p23[output_dram_offset] = reduced_output[5][3];
+      }  // bram_0
     }  // dram_0
 }

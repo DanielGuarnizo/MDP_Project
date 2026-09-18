@@ -92,7 +92,10 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
             fac = int(fac)
             k = level_ctr.get(abbr, 0); level_ctr[abbr] = k + 1
             vname = f"{abbr}_{k}"
-            outer_loop_specs.append((vname, fac, f"{lvl}_{k} = {dim}:{fac}", dim))
+            # 5-tuple: the owning LEVEL is needed to find the on-chip buffer
+            # boundary (the innermost outer_mem level). Everything below it is
+            # what one buffer tile must hold.
+            outer_loop_specs.append((vname, fac, f"{lvl}_{k} = {dim}:{fac}", dim, lvl))
             if dim == "Q": outer_q_terms.append((vname, fac))
             if dim == "P": outer_p_terms.append((vname, fac))
             if dim == "M": outer_m_terms.append((vname, fac))
@@ -106,7 +109,7 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
         if dim in _OUTPUT_DIMS:
             k = level_ctr.get("outregister", 0); level_ctr["outregister"] = k + 1
             vname = f"outregister_{k}"
-            outer_loop_specs.append((vname, fac, f"OutRegister_{k} = {dim}:{fac}", dim))
+            outer_loop_specs.append((vname, fac, f"OutRegister_{k} = {dim}:{fac}", dim, "OutRegister"))
             if dim == "Q": outer_q_terms.append((vname, fac))
             if dim == "P": outer_p_terms.append((vname, fac))
             if dim == "M": outer_m_terms.append((vname, fac))
@@ -123,8 +126,8 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
         outer_m_var = "m_tile"
         outer_loop_specs.insert(0, ("m_tile", M_tiles, "M tile (synthetic outer loop)", "M"))
 
-    outer_out_specs = [(v, f, c, dm) for v, f, c, dm in outer_loop_specs if dm in _OUTPUT_DIMS]
-    outer_red_specs = [(v, f, c, dm) for v, f, c, dm in outer_loop_specs if dm not in _OUTPUT_DIMS]
+    outer_out_specs = [(v, f, c, dm, lv) for v, f, c, dm, lv in outer_loop_specs if dm in _OUTPUT_DIMS]
+    outer_red_specs = [(v, f, c, dm, lv) for v, f, c, dm, lv in outer_loop_specs if dm not in _OUTPUT_DIMS]
 
     # Put M-carrying output loops OUTERMOST, P/Q innermost.
     #
@@ -158,7 +161,7 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
             if dim == "R": inner_r_var = vname; inner_r_factor = fac
             # 4-tuple: the dim is needed to decide which loops the weight
             # preload is invariant in (it is invariant in exactly P and Q).
-            inner_loop_specs.append((vname, fac, f"{lvl} → {dim}:{fac}", dim))
+            inner_loop_specs.append((vname, fac, f"{lvl} → {dim}:{fac}", dim, lvl))
 
     sarows_til = tiling.get("SARows", {}) or {}
     C_sa = int(sarows_til.get("C", 1))
