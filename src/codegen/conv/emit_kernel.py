@@ -12,7 +12,12 @@ from codegen.conv.ctx import _SACtx, _build_sa_ctx
 
 def _emit_acc_decl(ctx: _SACtx, unroll: bool) -> List[str]:
     spec = ctx.spec
-    shape_str = "".join(f"[{f}]" for _, f, _ in spec.all_dims)
+    # Output loops that FF places INSIDE the innermost reduction run become
+    # extra accumulator dimensions: each of their iterations produces a distinct
+    # output, but all of them must survive the reduction loops enclosing them.
+    # ex12_u55c: OutRegister M:2 sits inside WRegister C:4,R:3.
+    extra_shape = "".join(f"[{sp[1]}]" for sp in ctx.acc_extra_specs)
+    shape_str = extra_shape + "".join(f"[{f}]" for _, f, _ in spec.all_dims)
     if unroll:
         lines = [f"    {c}" for c in spec.loop_var_comments()]
         lines.append(f"    // {spec.N_PE} PE accumulators: accumulator{shape_str}")
@@ -20,7 +25,7 @@ def _emit_acc_decl(ctx: _SACtx, unroll: bool) -> List[str]:
     else:
         lines = [
             f"    // Accumulator: flat 1D at function scope → GCC SROA → {spec.N_out} scalar regs",
-            f"    DTYPE accumulator[{spec.N_out}];",
+            f"    DTYPE accumulator{extra_shape}[{spec.N_out}];",
         ]
     return lines
 
@@ -37,19 +42,37 @@ def _emit_acc_init(ctx: _SACtx, unroll: bool, indent: str) -> List[str]:
         # because GCC happened to fully unroll the nounroll loop anyway.
         lines.append(f"{indent}// Zero {spec.N_PE} PE accumulators (fully unrolled so SRA keeps them in registers)")
         cur = indent
+        for sp in ctx.acc_extra_specs:
+            lines += [f"{cur}#pragma GCC unroll {sp[1]}",
+                      f"{cur}for (int {sp[0]} = 0; {sp[0]} < {sp[1]}; ++{sp[0]}) {{"]
+            cur += "  "
         for var, (_, fac, _) in zip(lvars, spec.all_dims):
             lines += [f"{cur}#pragma GCC unroll {fac}",
                       f"{cur}for (int {var} = 0; {var} < {fac}; ++{var}) {{"]
             cur += "  "
-        lines.append(f"{cur}accumulator{''.join(f'[{v}]' for v in lvars)} = 0.0f;")
-        for _ in spec.all_dims:
+        _ex = "".join(f"[{sp[0]}]" for sp in ctx.acc_extra_specs)
+        lines.append(f"{cur}accumulator{_ex}{''.join(f'[{v}]' for v in lvars)} = 0.0f;")
+        for _ in range(len(spec.all_dims) + len(ctx.acc_extra_specs)):
             cur = cur[:-2]; lines.append(f"{cur}}}")
     else:
+        # Sequential path. The accumulator must span the same acc_extra loops as
+        # the unrolled one: FF places those output loops INSIDE the reduction
+        # run, so without their own slots each iteration would overwrite the
+        # previous one's partial sums (observed: 21 golden mismatches).
+        lines.append(f"{indent}// Zero accumulator (nounroll — non-spatial init)")
+        cur = indent
+        for sp in ctx.acc_extra_specs:
+            lines += [f"{cur}#pragma GCC nounroll",
+                      f"{cur}for (int {sp[0]} = 0; {sp[0]} < {sp[1]}; ++{sp[0]}) {{"]
+            cur += "  "
+        _ex = "".join(f"[{sp[0]}]" for sp in ctx.acc_extra_specs)
         lines += [
-            f"{indent}// Zero accumulator (nounroll — non-spatial init)",
-            f"{indent}#pragma GCC nounroll",
-            f"{indent}for (int accumulator_dim_index = 0; accumulator_dim_index < {spec.N_out}; ++accumulator_dim_index) accumulator[accumulator_dim_index] = 0.0f;",
+            f"{cur}#pragma GCC nounroll",
+            f"{cur}for (int accumulator_dim_index = 0; accumulator_dim_index < {spec.N_out}; "
+            f"++accumulator_dim_index) accumulator{_ex}[accumulator_dim_index] = 0.0f;",
         ]
+        for _ in ctx.acc_extra_specs:
+            cur = cur[:-2]; lines.append(f"{cur}}}")
     return lines
 
 
@@ -74,7 +97,7 @@ def _emit_weight_port_switch(port_var: str, weight_ports: int, index_expr: str,
 
 
 def _weight_addr_exprs(ctx: _SACtx):
-    """The four `gb_weight[M][C][R][S]` subscript expressions, plus the SA lane
+    """The four `{ctx.buf_prefix}_weight[M][C][R][S]` subscript expressions, plus the SA lane
     pairs the weight tile is indexed by.
 
     Single source of truth, shared by the in-place Phase-1 preload inside
@@ -128,7 +151,7 @@ def _weight_addr_exprs(ctx: _SACtx):
 def _emit_hoisted_weight_preload(ctx: _SACtx, indent: str) -> List[str]:
     """Emit the Phase-1 weight preload ABOVE the P/Q loops.
 
-    gb_weight is indexed by (M,C,R,S) only, so the preload is invariant in the
+    The weight scratchpad is indexed by (M,C,R,S) only, so the preload is invariant in the
     P and Q loops. Emitted in place it therefore re-reads every weight once per
     P/Q iteration -- measured 4x to 1000x more PE-register fills than the FF
     mapping calls for, on every CONV experiment.
@@ -167,7 +190,7 @@ def _emit_hoisted_weight_preload(ctx: _SACtx, indent: str) -> List[str]:
         pre += "  "
     lines += [
         f"{pre}int global_channel_index = {c_expr};",
-        f"{pre}weight_tile{w_idx} = gb_weight[{m_expr}][global_channel_index][{r_expr}][{s_expr}];",
+        f"{pre}weight_tile{w_idx} = {ctx.buf_prefix}_weight[{m_expr}][global_channel_index][{r_expr}][{s_expr}];",
     ]
     for v, _ in reversed(non_q_pairs):
         pre = pre[:-2]; lines.append(f"{pre}}}  // {v} (hoisted preload)")
@@ -194,7 +217,7 @@ def _emit_sa_compute_body(ctx: _SACtx, r_var: str, indent: str,
     m_sa_pairs  = [(v, f) for v, (dm, f, _) in zip(lvars, spec.all_dims) if dm == 'M']
     q_sa_pairs  = [(v, f) for v, (dm, f, _) in zip(lvars, spec.all_dims) if dm == 'Q']
     non_q_pairs = [(v, f) for v, (dm, f, _) in zip(lvars, spec.all_dims) if dm != 'Q']
-    # Inputs are indexed by (C, P, Q, S) and never by M, so the gb_input read is
+    # Inputs are indexed by (C, P, Q, S) and never by M, so the input-scratchpad read is
     # invariant across the M lanes -- the exact mirror of weights being
     # Q-invariant. Without an input_tile, each distinct input is re-read once per
     # M lane: N_M_sp-fold redundancy inside the innermost unrolled nest.
@@ -247,7 +270,7 @@ def _emit_sa_compute_body(ctx: _SACtx, r_var: str, indent: str,
         r_total_parts.append(ctx.inner_r_var)
     r_total_expr = " + ".join(r_total_parts) if r_total_parts else "0"
 
-    # ---- Phase 1: preload weights into weight_tile[] from gb_weight (no Q loop) ----
+    # ---- Phase 1: preload weights into weight_tile[] from the scratchpad (no Q loop) ----
     if hoisted:
         lines.append(
             f"{indent}// ---- Phase 1 hoisted above the P/Q loops "
@@ -265,14 +288,14 @@ def _emit_sa_compute_body(ctx: _SACtx, r_var: str, indent: str,
             pre += "  "
         lines += [
             f"{pre}int global_channel_index = {c_global_expr};",
-            f"{pre}weight_tile{w_idx_str} = gb_weight[{m_total_expr}][global_channel_index][{r_total_expr}][{s_total_expr}];",
+            f"{pre}weight_tile{w_idx_str} = {ctx.buf_prefix}_weight[{m_total_expr}][global_channel_index][{r_total_expr}][{s_total_expr}];",
         ]
         for v, _ in reversed(non_q_pairs):
             pre = pre[:-2]; lines.append(f"{pre}}}  // {v} (preload)")
     lines.append("")
 
     # ---- Phase 1b: preload inputs into input_tile[] (no M loop) ----
-    # gb_input is indexed by (C, P, Q, S) only, so one read serves all N_M_sp
+    # The input scratchpad is indexed by (C, P, Q, S) only, so one read serves all N_M_sp
     # M lanes. Reading it inside the M loop (as Phase 2a used to) costs N_M_sp
     # redundant BRAM reads per distinct input -- 3072 reads per iteration where
     # 384 suffice on ex12_u55c, which measured as ~12.5 reads/cycle and matched
@@ -298,7 +321,7 @@ def _emit_sa_compute_body(ctx: _SACtx, r_var: str, indent: str,
     lines += [
         f"{pre}int global_channel_index = {c_global_expr};",
         f"{pre}int input_col = output_col_base + {q_flat} + {s_total_expr};",
-        f"{pre}input_tile{in_idx_str} = gb_input[global_channel_index][{p_row}][input_col];",
+        f"{pre}input_tile{in_idx_str} = {ctx.buf_prefix}_input[global_channel_index][{p_row}][input_col];",
     ]
     for v, _ in reversed(non_m_pairs):
         pre = pre[:-2]; lines.append(f"{pre}}}  // {v} (input preload)")
@@ -329,7 +352,8 @@ def _emit_sa_compute_body(ctx: _SACtx, r_var: str, indent: str,
     for v, (dm, f, _) in zip(lvars, spec.all_dims):
         lines += [f"{p2b}#pragma GCC unroll {f}", f"{p2b}for (int {v} = 0; {v} < {f}; ++{v}) {{"]
         p2b += "  "
-    lines.append(f"{p2b}accumulator{p_idx_str} += product{p_idx_str};")
+    _ex = "".join(f"[{sp[0]}]" for sp in ctx.acc_extra_specs)
+    lines.append(f"{p2b}accumulator{_ex}{p_idx_str} += product{p_idx_str};")
     for v, (dm, f, _) in reversed(list(zip(lvars, spec.all_dims))):
         p2b = p2b[:-2]; lines.append(f"{p2b}}}  // {v}")
     lines.append("")
@@ -385,9 +409,9 @@ def _emit_seq_compute_body(ctx: _SACtx, r_var: str, indent: str) -> List[str]:
                   f"{seq}for (int {var} = 0; {var} < {fac}; ++{var}) {{  // {dim}:{fac}"]
         seq += "  "
     lines += [
-        f"{seq}DTYPE weight_value = gb_weight[{m_total}][global_channel_index][{r_var}][{s_seq_expr}];",
-        f"{seq}DTYPE input_value = gb_input[global_channel_index][{p_row}][output_col_base + {q_flat} + {s_seq_expr}];",
-        f"{seq}accumulator[{bank_expr}] += weight_value * input_value;",
+        f"{seq}DTYPE weight_value = {ctx.buf_prefix}_weight[{m_total}][global_channel_index][{r_var}][{s_seq_expr}];",
+        f"{seq}DTYPE input_value = {ctx.buf_prefix}_input[global_channel_index][{p_row}][output_col_base + {q_flat} + {s_seq_expr}];",
+        f"{seq}accumulator{''.join(f'[{sp[0]}]' for sp in ctx.acc_extra_specs)}[{bank_expr}] += weight_value * input_value;",
     ]
     for (var, fac), (dim, _, _) in reversed(list(zip(out_loop_vars_f, spec.out_dims))):
         seq = seq[:-2]; lines.append(f"{seq}}}  // {var} ({dim}:{fac})")
@@ -417,7 +441,8 @@ def _emit_reduction_tree_block(ctx: _SACtx, indent: str) -> List[str]:
         idx = ["?"] * len(spec.all_dims)
         for k, i in enumerate(red_positions): idx[i] = str(combo[k])
         for k, i in enumerate(out_positions): idx[i] = out_vars[k]
-        values.append(f"accumulator{''.join(f'[{x}]' for x in idx)}")
+        _ex = "".join(f"[{sp[0]}]" for sp in ctx.acc_extra_specs)
+        values.append(f"accumulator{_ex}{''.join(f'[{x}]' for x in idx)}")
 
     stmts, final = _scalar_tree(values)
     for s in stmts:
@@ -461,7 +486,8 @@ def _emit_writeback_block(ctx: _SACtx, unroll: bool, indent: str) -> List[str]:
         port        = bank % output_ports
         fold_offset = bank // output_ports
 
-        val  = f"reduced_output{''.join(f'[{idx}]' for idx in combo)}" if unroll else f"accumulator[{bank}]"
+        _ex = "".join(f"[{sp[0]}]" for sp in ctx.acc_extra_specs)
+        val  = f"reduced_output{''.join(f'[{idx}]' for idx in combo)}" if unroll else f"accumulator{_ex}[{bank}]"
         addr = "output_dram_offset" if folding_depth == 1 \
                else f"output_dram_offset * {folding_depth} + {fold_offset}"
 
@@ -479,13 +505,14 @@ def _emit_gb_static_decls(ctx: _SACtx) -> str:
     """
     return (
         f"// Internal scratchpads — filled once per top_level call from AXI ports\n"
-        f"static DTYPE gb_weight[{ctx.M}][{ctx.C}][{ctx.R}][{ctx.S}];\n"
-        f"static DTYPE gb_input[{ctx.C}][{ctx.H}][{ctx.W}];"
+        f"static DTYPE {ctx.buf_prefix}_weight[{ctx.M}][{ctx.C}][{ctx.R}][{ctx.S}];\n"
+        f"static DTYPE {ctx.buf_prefix}_input[{ctx.C}][{ctx.H}][{ctx.W}];"
+        + ("\n" + "\n".join(_emit_buf_output_decl(ctx)) if ctx.gb_out_specs else "")
     )
 
 
 def _emit_weight_gb_preload(ctx: _SACtx, indent: str) -> List[str]:
-    """Fill gb_weight from AXI weight ports — exactly wt_ideal = M*C*R*S reads."""
+    """Fill the on-chip weight scratchpad from AXI weight ports — exactly wt_ideal = M*C*R*S reads."""
     ip = ctx.input_ports
     lines = [
         f"{indent}// ---- GlobalBuffer weight preload: wt_ideal = {ctx.M}*{ctx.C}*{ctx.R}*{ctx.S} AXI reads ----",
@@ -498,7 +525,7 @@ def _emit_weight_gb_preload(ctx: _SACtx, indent: str) -> List[str]:
         f"{indent}        int _wa = (_gm * (({ctx.C} + {ip} - 1) / {ip}) + _cb) * ({ctx.R} * {ctx.S}) + _gr * {ctx.S} + _gs;",
     ]
     lines += _emit_weight_port_switch("weight_port_index", ip, "_wa",
-                                       "gb_weight[_gm][_gc][_gr][_gs]", f"{indent}        ")
+                                       f"{ctx.buf_prefix}_weight[_gm][_gc][_gr][_gs]", f"{indent}        ")
     lines += [
         f"{indent}      }}",
         f"{indent}    }}",
@@ -510,7 +537,7 @@ def _emit_weight_gb_preload(ctx: _SACtx, indent: str) -> List[str]:
 
 
 def _emit_input_gb_preload(ctx: _SACtx, indent: str) -> List[str]:
-    """Fill gb_input from AXI input ports — exactly in_ideal = C*H*W AXI reads."""
+    """Fill the on-chip input scratchpad from AXI input ports — exactly in_ideal = C*H*W AXI reads."""
     ip = ctx.input_ports
     lines = [
         f"{indent}// ---- GlobalBuffer input preload: in_ideal = {ctx.C}*{ctx.H}*{ctx.W} AXI reads ----",
@@ -522,7 +549,7 @@ def _emit_input_gb_preload(ctx: _SACtx, indent: str) -> List[str]:
         f"{indent}      int _ia = _cb * ({ctx.H} * {ctx.W}) + _gr * {ctx.W} + _gw;",
     ]
     lines += _emit_input_port_switch("input_port_index", ip, "_ia",
-                                      "gb_input[_gc][_gr][_gw]", "", f"{indent}      ")
+                                      f"{ctx.buf_prefix}_input[_gc][_gr][_gw]", "", f"{indent}      ")
     lines += [
         f"{indent}    }}",
         f"{indent}  }}",
@@ -531,6 +558,133 @@ def _emit_input_gb_preload(ctx: _SACtx, indent: str) -> List[str]:
     ]
     return lines
 
+
+def _emit_buf_output_decl(ctx: _SACtx) -> List[str]:
+    """Module-scope partial-sum buffer, sized from FF's mapping.
+
+    Needed because FactorFlow's loop order places reduction dims OUTSIDE output
+    dims. For ex12_u55c the nest is
+
+        DRAM[P:4,Q:7] -> BRAM[S:3,P:14] -> WRegister[C:4,R:3] -> OutRegister[M:2]
+
+    so the reduction over S:3 encloses the P:14 and M:2 output loops: partial
+    sums for every output inside it must survive the whole S loop. FF models
+    exactly this as buffer-level output traffic
+    (BRAM Out_R = Out_W = 602,112 = 200,704 x 3 passes).
+
+    The generator previously sidestepped it by emitting reduction dims innermost
+    -- correct, but a different dataflow from the one FF chose.
+
+    Size = (output loops inside the outermost reduction) x (SA output lanes):
+    7,168 elements / 28 KB for ex12_u55c, 24 for ex6_u55c.
+    """
+    if not ctx.gb_out_specs:
+        return []
+    shape = "".join(f"[{s[1]}]" for s in ctx.gb_out_specs) + \
+            "".join(f"[{f}]" for _, f, _ in ctx.spec.out_dims)
+    return [
+        f"// Partial sums across the outermost reduction loop -- {ctx.gb_out_elems} elems",
+        f"// ({ctx.gb_out_elems * 4} B). Required by FF's loop order; see _emit_buf_output_decl.",
+        f"static DTYPE {ctx.buf_prefix}_output{shape};",
+    ]
+
+
+def _emit_buf_output_zero(ctx: _SACtx, indent: str) -> List[str]:
+    """Zero the partial-sum buffer, just above the outermost reduction loop."""
+    if not ctx.gb_out_specs:
+        return []
+    specs = list(ctx.gb_out_specs)
+    out_v = [v for v, (dm, _, _) in zip(ctx.lvars, ctx.spec.all_dims) if dm in {'M', 'P', 'Q'}]
+    lines = [f"{indent}// zero partial sums for this output tile"]
+    cur = indent
+    for vname, fac, _c, _d, _l in specs:
+        lines += [f"{cur}#pragma GCC nounroll",
+                  f"{cur}for (int z_{vname} = 0; z_{vname} < {fac}; ++z_{vname}) {{"]
+        cur += "  "
+    for v, (_dm, fac, _l) in zip(out_v, ctx.spec.out_dims):
+        lines += [f"{cur}#pragma GCC unroll {fac}",
+                  f"{cur}for (int z_{v} = 0; z_{v} < {fac}; ++z_{v}) {{"]
+        cur += "  "
+    idx = "".join(f"[z_{s[0]}]" for s in specs) + "".join(f"[z_{v}]" for v in out_v)
+    lines.append(f"{cur}{ctx.buf_prefix}_output{idx} = 0.0f;")
+    for _ in range(len(specs) + len(out_v)):
+        cur = cur[:-2]; lines.append(f"{cur}}}")
+    lines.append("")
+    return lines
+
+
+def _emit_buf_output_accumulate(ctx: _SACtx, unroll: bool, indent: str) -> List[str]:
+    """Accumulate this pass's results into the partial-sum buffer (read-modify-write).
+
+    Sources differ by path: the unrolled SA path has just run its reduction tree
+    into `reduced_output`, while the sequential path accumulates straight into a
+    flat `accumulator[]` and has no reduction tree at all.
+    """
+    if not ctx.gb_out_specs:
+        return []
+    spec = ctx.spec
+    factors = [f for _, f, _ in spec.out_dims]
+    bidx_pre = "".join(f"[{sp[0]}]" for sp in ctx.gb_out_specs)
+    lines = [f"{indent}// accumulate this pass into the partial-sum buffer"]
+    for combo in iprod(*[range(f) for f in factors]):
+        bank = 0
+        for i, idx in enumerate(combo):
+            stride = 1
+            for j in range(i + 1, len(factors)):
+                stride *= factors[j]
+            bank += idx * stride
+        cidx = "".join(f"[{i}]" for i in combo)
+        _ex = "".join(f"[{sp[0]}]" for sp in ctx.acc_extra_specs)
+        src = f"reduced_output{cidx}" if unroll else f"accumulator{_ex}[{bank}]"
+        lines.append(f"{indent}{ctx.buf_prefix}_output{bidx_pre}{cidx} += {src};")
+    lines.append("")
+    return lines
+
+
+def _emit_buf_output_drain(ctx: _SACtx, indent: str) -> List[str]:
+    """Write the partial-sum buffer out to the DRAM output ports.
+
+    Emitted after the outermost reduction loop closes -- at which point every
+    output in the buffer is final. The buffer's own loops are closed by then, so
+    they are re-opened here under their real variable names: the DRAM address is
+    built from ctx.outer_m/p/q_var, which are composite expressions referencing
+    exactly those variables.
+    """
+    if not ctx.gb_out_specs:
+        return []
+    spec = ctx.spec; lvars = ctx.lvars
+    out_vars = [v for v, (dm, _, _) in zip(lvars, spec.all_dims) if dm in {'M', 'P', 'Q'}]
+    factors  = [f for _, f, _ in spec.out_dims]
+    op, fold = ctx.output_ports, ctx.folding_depth
+
+    lines = [f"{indent}// drain partial-sum buffer -> DRAM ({ctx.gb_out_elems} elems)"]
+    cur = indent
+    for vname, fac, _c, _d, _l in ctx.gb_out_specs:
+        lines += [f"{cur}#pragma GCC nounroll",
+                  f"{cur}for (int {vname} = 0; {vname} < {fac}; ++{vname}) {{"]
+        cur += "  "
+    lines += [
+        f"{cur}int output_filter_tile = {ctx.outer_m_var or '0'};",
+        f"{cur}int output_row_tile = {ctx.outer_p_var or '0'};",
+        f"{cur}int output_col_tile = {ctx.outer_q_var or '0'};",
+        f"{cur}int output_dram_offset = (output_filter_tile * Ptiles + output_row_tile) * Qtiles + output_col_tile;",
+    ]
+    bidx_pre = "".join(f"[{s[0]}]" for s in ctx.gb_out_specs)
+    for combo in iprod(*[range(f) for f in factors]):
+        bank = 0
+        for i, idx in enumerate(combo):
+            stride = 1
+            for j in range(i + 1, len(factors)):
+                stride *= factors[j]
+            bank += idx * stride
+        port, fold_off = bank % op, bank // op
+        addr = "output_dram_offset" if fold == 1 else f"output_dram_offset * {fold} + {fold_off}"
+        val = f"{ctx.buf_prefix}_output{bidx_pre}{''.join(f'[{i}]' for i in combo)}"
+        lines.append(f"{cur}dram_output_p{port}[{addr}] = {val};")
+    for _ in ctx.gb_out_specs:
+        cur = cur[:-2]; lines.append(f"{cur}}}")
+    lines.append("")
+    return lines
 
 def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = True,
                        axi_cache: dict | None = None,
@@ -565,39 +719,66 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
     code.extend(_emit_weight_gb_preload(ctx, indent))
     code.extend(_emit_input_gb_preload(ctx, indent))
 
-    # outer_out_specs is ordered M-loops first, then P/Q (ctx.py). When the
-    # weight preload is hoisted it is emitted between the two groups: inside the
-    # M loops (the weight address depends on M) but outside the P/Q loops (the
-    # weight address does not depend on P or Q).
-    hoist = unroll and ctx.hoist_weights
-    _first_group = ctx.m_out_specs if hoist else ctx.outer_out_specs
-    _second_group = ctx.pq_out_specs if hoist else []
+    # ---- Emit the temporal nest in FACTORFLOW'S LEVEL ORDER ---------------
+    # The generator used to emit loops by ROLE (all output dims, then all
+    # reduction dims), which is not the order FF chose. FF picks permutations
+    # specifically to maximise per-level reuse, and the role-based nest could
+    # even split one level's own loops apart (ex12_u55c: bram_0(S:3) landed in
+    # the reduction group while bram_1(P:14) landed in the output group).
+    #
+    # Structure, for ex12_u55c
+    #   DRAM[P:4,Q:7] -> BRAM[S:3,P:14] -> WRegister[C:4,R:3] -> OutRegister[M:2]:
+    #
+    #   for P:4, Q:7                  loops above the outermost reduction
+    #     zero <buf>_output           partial sums for this output tile
+    #     for S:3, P:14               down to the innermost reduction run
+    #       zero accumulator          per-PE; spans OutRegister M:2
+    #       for C:4, R:3              the innermost contiguous reduction run
+    #         for M:2                 output loops FF places inside it
+    #           compute
+    #       for M:2                   reduce with M still live
+    #         reduction tree -> reduced_output
+    #         <buf>_output[...] += reduced_output[...]
+    #     drain <buf>_output -> DRAM
+    nest = ctx.ff_nest
+    reset = ctx.ff_acc_reset_pos
+    run_start, run_end = ctx.ff_inner_run
+    use_buf = bool(ctx.gb_out_specs)
 
-    for vname, fac, cmt, _dim, _lv in _first_group:
-        code += [f"{indent}// {cmt}", f"{indent}#pragma GCC nounroll",
-                 f"{indent}for (int {vname} = 0; {vname} < {fac}; ++{vname}) {{"]
+    # The weight-preload hoist assumes the old role-based nest (M loops outside
+    # P/Q loops). Under FF's order that placement is not guaranteed legal, so it
+    # is disabled here rather than emitted somewhere it might read stale
+    # weights. Re-deriving it against ff_nest is separate work.
+    hoist = False
+
+    def _open(i):
+        nonlocal indent
+        v, f, c, _d, _l = nest[i]
+        code.extend([f"{indent}// {c}", f"{indent}#pragma GCC nounroll",
+                     f"{indent}for (int {v} = 0; {v} < {f}; ++{v}) {{"])
         indent += "  "
 
-    if hoist:
-        code.extend(_emit_hoisted_weight_preload(ctx, indent))
+    def _close(i):
+        nonlocal indent
+        indent = indent[:-2]
+        code.append(f"{indent}}}  // {nest[i][0]}")
 
-    for vname, fac, cmt, _dim, _lv in _second_group:
-        code += [f"{indent}// {cmt}", f"{indent}#pragma GCC nounroll",
-                 f"{indent}for (int {vname} = 0; {vname} < {fac}; ++{vname}) {{"]
-        indent += "  "
+    extra_pos = [i for i in range(run_end + 1, len(nest)) if ctx.ff_roles[i] == 'out']
+
+    for i in range(reset):
+        _open(i)
+    if use_buf:
+        code.extend(_emit_buf_output_zero(ctx, indent))
+    for i in range(reset, run_start):
+        _open(i)
 
     code.extend(_emit_acc_init(ctx, unroll, indent))
     code.append("")
 
-    for vname, fac, cmt, _dim, _lv in ctx.outer_red_specs:
-        code += [f"{indent}// {cmt}", f"{indent}#pragma GCC nounroll",
-                 f"{indent}for (int {vname} = 0; {vname} < {fac}; ++{vname}) {{"]
-        indent += "  "
-
-    for vname, fac, cmt, _dim, _lv in ctx.inner_loop_specs:
-        code += [f"{indent}// {cmt} (sequential)", f"{indent}#pragma GCC nounroll",
-                 f"{indent}for (int {vname} = 0; {vname} < {fac}; ++{vname}) {{"]
-        indent += "  "
+    for i in range(run_start, run_end + 1):
+        _open(i)
+    for i in extra_pos:
+        _open(i)
 
     r_var = ctx.inner_r_var or "filter_row_offset"
     if not ctx.inner_r_var:
@@ -606,24 +787,33 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
     code.extend(_emit_sa_compute_body(ctx, r_var, indent, hoisted=hoist) if unroll
                 else _emit_seq_compute_body(ctx, r_var, indent))
 
-    for vname, _fac, _cmt, _dim, _lv in reversed(ctx.inner_loop_specs):
-        indent = indent[:-2]; code.append(f"{indent}}}  // {vname}")
+    for i in reversed(extra_pos):
+        _close(i)
+    for i in reversed(range(run_start, run_end + 1)):
+        _close(i)
     code.append("")
 
-    for vname, _fac, _cmt, _dim, _lv in reversed(ctx.outer_red_specs):
-        indent = indent[:-2]; code.append(f"{indent}}}  // {vname}")
-    if ctx.outer_red_specs:
-        code.append("")
-
+    # Reduce with the inner output loops live again, so each of their iterations
+    # reduces its own accumulator slice.
+    for i in extra_pos:
+        _open(i)
     if unroll:
         code.extend(_emit_reduction_tree_block(ctx, indent))
+    if use_buf:
+        code.extend(_emit_buf_output_accumulate(ctx, unroll, indent))
+    else:
+        code.extend(_emit_writeback_block(ctx, unroll, indent))
+    for i in reversed(extra_pos):
+        _close(i)
 
-    code.extend(_emit_writeback_block(ctx, unroll, indent))
+    for i in reversed(range(reset, run_start)):
+        _close(i)
 
-    for vname, _fac, _cmt, _dim, _lv in reversed(_second_group):
-        indent = indent[:-2]; code.append(f"{indent}}}  // {vname}")
-    for vname, _fac, _cmt, _dim, _lv in reversed(_first_group):
-        indent = indent[:-2]; code.append(f"{indent}}}  // {vname}")
+    if use_buf:
+        code.extend(_emit_buf_output_drain(ctx, indent))
+
+    for i in reversed(range(reset)):
+        _close(i)
 
     code += ["}", ""]
     return "\n".join(code)

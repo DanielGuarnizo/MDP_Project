@@ -46,8 +46,11 @@
 #pragma HLS cache bundle = gmem_7 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
 
 // Internal scratchpads — filled once per top_level call from AXI ports
-static DTYPE gb_weight[64][64][3][3];
-static DTYPE gb_input[64][58][58];
+static DTYPE globalbuffer_weight[64][64][3][3];
+static DTYPE globalbuffer_input[64][58][58];
+// Partial sums across the outermost reduction loop -- 100352 elems
+// (401408 B). Required by FF's loop order; see _emit_buf_output_decl.
+static DTYPE globalbuffer_output[4][56][16][2][7][2];
 void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0, DTYPE *dram_weight_p1, DTYPE *dram_output_p0, DTYPE *dram_output_p1, DTYPE *dram_output_p2, DTYPE *dram_output_p3, DTYPE *dram_output_p4, DTYPE *dram_output_p5, DTYPE *dram_output_p6, DTYPE *dram_output_p7, DTYPE *dram_output_p8, DTYPE *dram_output_p9, DTYPE *dram_output_p10, DTYPE *dram_output_p11, DTYPE *dram_output_p12, DTYPE *dram_output_p13, DTYPE *dram_output_p14, DTYPE *dram_output_p15, DTYPE *dram_output_p16, DTYPE *dram_output_p17, DTYPE *dram_output_p18, DTYPE *dram_output_p19, DTYPE *dram_output_p20, DTYPE *dram_output_p21, DTYPE *dram_output_p22, DTYPE *dram_output_p23, DTYPE *dram_output_p24, DTYPE *dram_output_p25, DTYPE *dram_output_p26, DTYPE *dram_output_p27)
 {
     // seq (all-nounroll) Eyeriss CONV — loop structure mirrors FF mapping hierarchy
@@ -57,7 +60,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0
     const int input_ports=2;
 
     // Accumulator: flat 1D at function scope → GCC SROA → 28 scalar regs
-    DTYPE accumulator[28];
+    DTYPE accumulator[16][28];
 
     // ---- GlobalBuffer weight preload: wt_ideal = 64*64*3*3 AXI reads ----
     for (int _gm = 0; _gm < 64; ++_gm) {
@@ -68,9 +71,9 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0
             int _cb = _gc / 2;
             int _wa = (_gm * ((64 + 2 - 1) / 2) + _cb) * (3 * 3) + _gr * 3 + _gs;
             switch(weight_port_index) {
-              case 0: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p0[_wa]; break;
-              case 1: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p1[_wa]; break;
-              default: gb_weight[_gm][_gc][_gr][_gs] = 0.0f; break;
+              case 0: globalbuffer_weight[_gm][_gc][_gr][_gs] = dram_weight_p0[_wa]; break;
+              case 1: globalbuffer_weight[_gm][_gc][_gr][_gs] = dram_weight_p1[_wa]; break;
+              default: globalbuffer_weight[_gm][_gc][_gr][_gs] = 0.0f; break;
             }
           }
         }
@@ -85,20 +88,41 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0
           int _cb = _gc / 2;
           int _ia = _cb * (58 * 58) + _gr * 58 + _gw;
           switch(input_port_index) {
-            case 0: gb_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
-            case 1: gb_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
-            default: gb_input[_gc][_gr][_gw] = 0.0f; break;
+            case 0: globalbuffer_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
+            case 1: globalbuffer_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
+            default: globalbuffer_input[_gc][_gr][_gw] = 0.0f; break;
           }
         }
       }
     }
 
-    // OutRegister_0 = M:16
+    // DRAM_0 = Q:2
     #pragma GCC nounroll
-    for (int outregister_0 = 0; outregister_0 < 16; ++outregister_0) {
-      // DRAM_0 = Q:2
+    for (int dram_0 = 0; dram_0 < 2; ++dram_0) {
+      // zero partial sums for this output tile
       #pragma GCC nounroll
-      for (int dram_0 = 0; dram_0 < 2; ++dram_0) {
+      for (int z_globalbuffer_0 = 0; z_globalbuffer_0 < 4; ++z_globalbuffer_0) {
+        #pragma GCC nounroll
+        for (int z_globalbuffer_1 = 0; z_globalbuffer_1 < 56; ++z_globalbuffer_1) {
+          #pragma GCC nounroll
+          for (int z_outregister_0 = 0; z_outregister_0 < 16; ++z_outregister_0) {
+            #pragma GCC unroll 2
+            for (int z_sarows_2 = 0; z_sarows_2 < 2; ++z_sarows_2) {
+              #pragma GCC unroll 7
+              for (int z_sacols_0 = 0; z_sacols_0 < 7; ++z_sacols_0) {
+                #pragma GCC unroll 2
+                for (int z_sacols_1 = 0; z_sacols_1 < 2; ++z_sacols_1) {
+                  globalbuffer_output[z_globalbuffer_0][z_globalbuffer_1][z_outregister_0][z_sarows_2][z_sacols_0][z_sacols_1] = 0.0f;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // DRAM_1 = C:4
+      #pragma GCC nounroll
+      for (int dram_1 = 0; dram_1 < 4; ++dram_1) {
         // GlobalBuffer_0 = Q:4
         #pragma GCC nounroll
         for (int globalbuffer_0 = 0; globalbuffer_0 < 4; ++globalbuffer_0) {
@@ -107,17 +131,20 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0
           for (int globalbuffer_1 = 0; globalbuffer_1 < 56; ++globalbuffer_1) {
             // Zero accumulator (nounroll — non-spatial init)
             #pragma GCC nounroll
-            for (int accumulator_dim_index = 0; accumulator_dim_index < 28; ++accumulator_dim_index) accumulator[accumulator_dim_index] = 0.0f;
-
-            // DRAM_1 = C:4
-            #pragma GCC nounroll
-            for (int dram_1 = 0; dram_1 < 4; ++dram_1) {
-              // WRegister → C:8 (sequential)
+            for (int outregister_0 = 0; outregister_0 < 16; ++outregister_0) {
               #pragma GCC nounroll
-              for (int wregister_0 = 0; wregister_0 < 8; ++wregister_0) {
-                // WRegister → R:3 (sequential)
+              for (int accumulator_dim_index = 0; accumulator_dim_index < 28; ++accumulator_dim_index) accumulator[outregister_0][accumulator_dim_index] = 0.0f;
+            }
+
+            // WRegister → C:8
+            #pragma GCC nounroll
+            for (int wregister_0 = 0; wregister_0 < 8; ++wregister_0) {
+              // WRegister → R:3
+              #pragma GCC nounroll
+              for (int wregister_1 = 0; wregister_1 < 3; ++wregister_1) {
+                // OutRegister_0 = M:16
                 #pragma GCC nounroll
-                for (int wregister_1 = 0; wregister_1 < 3; ++wregister_1) {
+                for (int outregister_0 = 0; outregister_0 < 16; ++outregister_0) {
                   // SARows C:2 -- sequential (reduction)
                   #pragma GCC nounroll
                   for (int c = 0; c < 2; ++c) {
@@ -133,55 +160,98 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0
                         for (int sacols_0 = 0; sacols_0 < 7; ++sacols_0) {  // Q:7
                           #pragma GCC nounroll
                           for (int sacols_1 = 0; sacols_1 < 2; ++sacols_1) {  // M:2
-                            DTYPE weight_value = gb_weight[(outregister_0 * 4 + (sarows_2*2 + sacols_1))][global_channel_index][wregister_1][s];
-                            DTYPE input_value = gb_input[global_channel_index][(globalbuffer_1 + wregister_1)][output_col_base + sacols_0 + s];
-                            accumulator[sarows_2*14 + sacols_0*2 + sacols_1] += weight_value * input_value;
+                            DTYPE weight_value = globalbuffer_weight[(outregister_0 * 4 + (sarows_2*2 + sacols_1))][global_channel_index][wregister_1][s];
+                            DTYPE input_value = globalbuffer_input[global_channel_index][(globalbuffer_1 + wregister_1)][output_col_base + sacols_0 + s];
+                            accumulator[outregister_0][sarows_2*14 + sacols_0*2 + sacols_1] += weight_value * input_value;
                           }  // sacols_1 (M:2)
                         }  // sacols_0 (Q:7)
                       }  // sarows_2 (M:2)
                     }  // s
                   }  // c
 
-                }  // wregister_1
-              }  // wregister_0
+                }  // outregister_0
+              }  // wregister_1
+            }  // wregister_0
 
-            }  // dram_1
+            // OutRegister_0 = M:16
+            #pragma GCC nounroll
+            for (int outregister_0 = 0; outregister_0 < 16; ++outregister_0) {
+              // accumulate this pass into the partial-sum buffer
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][0][0] += accumulator[outregister_0][0];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][0][1] += accumulator[outregister_0][1];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][1][0] += accumulator[outregister_0][2];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][1][1] += accumulator[outregister_0][3];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][2][0] += accumulator[outregister_0][4];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][2][1] += accumulator[outregister_0][5];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][3][0] += accumulator[outregister_0][6];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][3][1] += accumulator[outregister_0][7];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][4][0] += accumulator[outregister_0][8];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][4][1] += accumulator[outregister_0][9];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][5][0] += accumulator[outregister_0][10];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][5][1] += accumulator[outregister_0][11];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][6][0] += accumulator[outregister_0][12];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][6][1] += accumulator[outregister_0][13];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][0][0] += accumulator[outregister_0][14];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][0][1] += accumulator[outregister_0][15];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][1][0] += accumulator[outregister_0][16];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][1][1] += accumulator[outregister_0][17];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][2][0] += accumulator[outregister_0][18];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][2][1] += accumulator[outregister_0][19];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][3][0] += accumulator[outregister_0][20];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][3][1] += accumulator[outregister_0][21];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][4][0] += accumulator[outregister_0][22];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][4][1] += accumulator[outregister_0][23];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][5][0] += accumulator[outregister_0][24];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][5][1] += accumulator[outregister_0][25];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][6][0] += accumulator[outregister_0][26];
+              globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][6][1] += accumulator[outregister_0][27];
 
-            // OutRegister: write 28 outputs to 28 port(s), folding=1
+            }  // outregister_0
+          }  // globalbuffer_1
+        }  // globalbuffer_0
+      }  // dram_1
+      // drain partial-sum buffer -> DRAM (100352 elems)
+      #pragma GCC nounroll
+      for (int globalbuffer_0 = 0; globalbuffer_0 < 4; ++globalbuffer_0) {
+        #pragma GCC nounroll
+        for (int globalbuffer_1 = 0; globalbuffer_1 < 56; ++globalbuffer_1) {
+          #pragma GCC nounroll
+          for (int outregister_0 = 0; outregister_0 < 16; ++outregister_0) {
             int output_filter_tile = outregister_0;
             int output_row_tile = globalbuffer_1;
             int output_col_tile = (dram_0 * 4 + globalbuffer_0);
             int output_dram_offset = (output_filter_tile * Ptiles + output_row_tile) * Qtiles + output_col_tile;
-            dram_output_p0[output_dram_offset] = accumulator[0];
-            dram_output_p1[output_dram_offset] = accumulator[1];
-            dram_output_p2[output_dram_offset] = accumulator[2];
-            dram_output_p3[output_dram_offset] = accumulator[3];
-            dram_output_p4[output_dram_offset] = accumulator[4];
-            dram_output_p5[output_dram_offset] = accumulator[5];
-            dram_output_p6[output_dram_offset] = accumulator[6];
-            dram_output_p7[output_dram_offset] = accumulator[7];
-            dram_output_p8[output_dram_offset] = accumulator[8];
-            dram_output_p9[output_dram_offset] = accumulator[9];
-            dram_output_p10[output_dram_offset] = accumulator[10];
-            dram_output_p11[output_dram_offset] = accumulator[11];
-            dram_output_p12[output_dram_offset] = accumulator[12];
-            dram_output_p13[output_dram_offset] = accumulator[13];
-            dram_output_p14[output_dram_offset] = accumulator[14];
-            dram_output_p15[output_dram_offset] = accumulator[15];
-            dram_output_p16[output_dram_offset] = accumulator[16];
-            dram_output_p17[output_dram_offset] = accumulator[17];
-            dram_output_p18[output_dram_offset] = accumulator[18];
-            dram_output_p19[output_dram_offset] = accumulator[19];
-            dram_output_p20[output_dram_offset] = accumulator[20];
-            dram_output_p21[output_dram_offset] = accumulator[21];
-            dram_output_p22[output_dram_offset] = accumulator[22];
-            dram_output_p23[output_dram_offset] = accumulator[23];
-            dram_output_p24[output_dram_offset] = accumulator[24];
-            dram_output_p25[output_dram_offset] = accumulator[25];
-            dram_output_p26[output_dram_offset] = accumulator[26];
-            dram_output_p27[output_dram_offset] = accumulator[27];
-          }  // globalbuffer_1
-        }  // globalbuffer_0
-      }  // dram_0
-    }  // outregister_0
+            dram_output_p0[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][0][0];
+            dram_output_p1[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][0][1];
+            dram_output_p2[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][1][0];
+            dram_output_p3[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][1][1];
+            dram_output_p4[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][2][0];
+            dram_output_p5[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][2][1];
+            dram_output_p6[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][3][0];
+            dram_output_p7[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][3][1];
+            dram_output_p8[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][4][0];
+            dram_output_p9[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][4][1];
+            dram_output_p10[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][5][0];
+            dram_output_p11[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][5][1];
+            dram_output_p12[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][6][0];
+            dram_output_p13[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][0][6][1];
+            dram_output_p14[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][0][0];
+            dram_output_p15[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][0][1];
+            dram_output_p16[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][1][0];
+            dram_output_p17[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][1][1];
+            dram_output_p18[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][2][0];
+            dram_output_p19[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][2][1];
+            dram_output_p20[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][3][0];
+            dram_output_p21[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][3][1];
+            dram_output_p22[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][4][0];
+            dram_output_p23[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][4][1];
+            dram_output_p24[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][5][0];
+            dram_output_p25[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][5][1];
+            dram_output_p26[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][6][0];
+            dram_output_p27[output_dram_offset] = globalbuffer_output[globalbuffer_0][globalbuffer_1][outregister_0][1][6][1];
+          }
+        }
+      }
+
+    }  // dram_0
 }

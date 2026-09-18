@@ -78,8 +78,11 @@
 #pragma HLS cache bundle = gmem_7 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
 
 // Internal scratchpads — filled once per top_level call from AXI ports
-static DTYPE gb_weight[64][64][3][3];
-static DTYPE gb_input[64][58][58];
+static DTYPE bram_weight[64][64][3][3];
+static DTYPE bram_input[64][58][58];
+// Partial sums across the outermost reduction loop -- 7168 elems
+// (28672 B). Required by FF's loop order; see _emit_buf_output_decl.
+static DTYPE bram_output[14][2][4][8][8];
 void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2, DTYPE *dram_input_p3, DTYPE *dram_input_p4, DTYPE *dram_input_p5, DTYPE *dram_input_p6, DTYPE *dram_input_p7, DTYPE *dram_input_p8, DTYPE *dram_input_p9, DTYPE *dram_input_p10, DTYPE *dram_input_p11, DTYPE *dram_input_p12, DTYPE *dram_input_p13, DTYPE *dram_input_p14, DTYPE *dram_input_p15, DTYPE *dram_weight_p0, DTYPE *dram_weight_p1, DTYPE *dram_weight_p2, DTYPE *dram_weight_p3, DTYPE *dram_weight_p4, DTYPE *dram_weight_p5, DTYPE *dram_weight_p6, DTYPE *dram_weight_p7, DTYPE *dram_weight_p8, DTYPE *dram_weight_p9, DTYPE *dram_weight_p10, DTYPE *dram_weight_p11, DTYPE *dram_weight_p12, DTYPE *dram_weight_p13, DTYPE *dram_weight_p14, DTYPE *dram_weight_p15, DTYPE *dram_output_p0, DTYPE *dram_output_p1, DTYPE *dram_output_p2, DTYPE *dram_output_p3, DTYPE *dram_output_p4, DTYPE *dram_output_p5, DTYPE *dram_output_p6, DTYPE *dram_output_p7, DTYPE *dram_output_p8, DTYPE *dram_output_p9, DTYPE *dram_output_p10, DTYPE *dram_output_p11, DTYPE *dram_output_p12, DTYPE *dram_output_p13, DTYPE *dram_output_p14, DTYPE *dram_output_p15, DTYPE *dram_output_p16, DTYPE *dram_output_p17, DTYPE *dram_output_p18, DTYPE *dram_output_p19, DTYPE *dram_output_p20, DTYPE *dram_output_p21, DTYPE *dram_output_p22, DTYPE *dram_output_p23, DTYPE *dram_output_p24, DTYPE *dram_output_p25, DTYPE *dram_output_p26, DTYPE *dram_output_p27, DTYPE *dram_output_p28, DTYPE *dram_output_p29, DTYPE *dram_output_p30, DTYPE *dram_output_p31)
 {
     // seq (all-nounroll) Eyeriss CONV — loop structure mirrors FF mapping hierarchy
@@ -89,7 +92,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
     const int input_ports=16;
 
     // Accumulator: flat 1D at function scope → GCC SROA → 256 scalar regs
-    DTYPE accumulator[256];
+    DTYPE accumulator[2][256];
 
     // ---- GlobalBuffer weight preload: wt_ideal = 64*64*3*3 AXI reads ----
     for (int _gm = 0; _gm < 64; ++_gm) {
@@ -100,23 +103,23 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
             int _cb = _gc / 16;
             int _wa = (_gm * ((64 + 16 - 1) / 16) + _cb) * (3 * 3) + _gr * 3 + _gs;
             switch(weight_port_index) {
-              case 0: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p0[_wa]; break;
-              case 1: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p1[_wa]; break;
-              case 2: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p2[_wa]; break;
-              case 3: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p3[_wa]; break;
-              case 4: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p4[_wa]; break;
-              case 5: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p5[_wa]; break;
-              case 6: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p6[_wa]; break;
-              case 7: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p7[_wa]; break;
-              case 8: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p8[_wa]; break;
-              case 9: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p9[_wa]; break;
-              case 10: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p10[_wa]; break;
-              case 11: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p11[_wa]; break;
-              case 12: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p12[_wa]; break;
-              case 13: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p13[_wa]; break;
-              case 14: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p14[_wa]; break;
-              case 15: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p15[_wa]; break;
-              default: gb_weight[_gm][_gc][_gr][_gs] = 0.0f; break;
+              case 0: bram_weight[_gm][_gc][_gr][_gs] = dram_weight_p0[_wa]; break;
+              case 1: bram_weight[_gm][_gc][_gr][_gs] = dram_weight_p1[_wa]; break;
+              case 2: bram_weight[_gm][_gc][_gr][_gs] = dram_weight_p2[_wa]; break;
+              case 3: bram_weight[_gm][_gc][_gr][_gs] = dram_weight_p3[_wa]; break;
+              case 4: bram_weight[_gm][_gc][_gr][_gs] = dram_weight_p4[_wa]; break;
+              case 5: bram_weight[_gm][_gc][_gr][_gs] = dram_weight_p5[_wa]; break;
+              case 6: bram_weight[_gm][_gc][_gr][_gs] = dram_weight_p6[_wa]; break;
+              case 7: bram_weight[_gm][_gc][_gr][_gs] = dram_weight_p7[_wa]; break;
+              case 8: bram_weight[_gm][_gc][_gr][_gs] = dram_weight_p8[_wa]; break;
+              case 9: bram_weight[_gm][_gc][_gr][_gs] = dram_weight_p9[_wa]; break;
+              case 10: bram_weight[_gm][_gc][_gr][_gs] = dram_weight_p10[_wa]; break;
+              case 11: bram_weight[_gm][_gc][_gr][_gs] = dram_weight_p11[_wa]; break;
+              case 12: bram_weight[_gm][_gc][_gr][_gs] = dram_weight_p12[_wa]; break;
+              case 13: bram_weight[_gm][_gc][_gr][_gs] = dram_weight_p13[_wa]; break;
+              case 14: bram_weight[_gm][_gc][_gr][_gs] = dram_weight_p14[_wa]; break;
+              case 15: bram_weight[_gm][_gc][_gr][_gs] = dram_weight_p15[_wa]; break;
+              default: bram_weight[_gm][_gc][_gr][_gs] = 0.0f; break;
             }
           }
         }
@@ -131,53 +134,74 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
           int _cb = _gc / 16;
           int _ia = _cb * (58 * 58) + _gr * 58 + _gw;
           switch(input_port_index) {
-            case 0: gb_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
-            case 1: gb_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
-            case 2: gb_input[_gc][_gr][_gw] = dram_input_p2[_ia]; break;
-            case 3: gb_input[_gc][_gr][_gw] = dram_input_p3[_ia]; break;
-            case 4: gb_input[_gc][_gr][_gw] = dram_input_p4[_ia]; break;
-            case 5: gb_input[_gc][_gr][_gw] = dram_input_p5[_ia]; break;
-            case 6: gb_input[_gc][_gr][_gw] = dram_input_p6[_ia]; break;
-            case 7: gb_input[_gc][_gr][_gw] = dram_input_p7[_ia]; break;
-            case 8: gb_input[_gc][_gr][_gw] = dram_input_p8[_ia]; break;
-            case 9: gb_input[_gc][_gr][_gw] = dram_input_p9[_ia]; break;
-            case 10: gb_input[_gc][_gr][_gw] = dram_input_p10[_ia]; break;
-            case 11: gb_input[_gc][_gr][_gw] = dram_input_p11[_ia]; break;
-            case 12: gb_input[_gc][_gr][_gw] = dram_input_p12[_ia]; break;
-            case 13: gb_input[_gc][_gr][_gw] = dram_input_p13[_ia]; break;
-            case 14: gb_input[_gc][_gr][_gw] = dram_input_p14[_ia]; break;
-            case 15: gb_input[_gc][_gr][_gw] = dram_input_p15[_ia]; break;
-            default: gb_input[_gc][_gr][_gw] = 0.0f; break;
+            case 0: bram_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
+            case 1: bram_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
+            case 2: bram_input[_gc][_gr][_gw] = dram_input_p2[_ia]; break;
+            case 3: bram_input[_gc][_gr][_gw] = dram_input_p3[_ia]; break;
+            case 4: bram_input[_gc][_gr][_gw] = dram_input_p4[_ia]; break;
+            case 5: bram_input[_gc][_gr][_gw] = dram_input_p5[_ia]; break;
+            case 6: bram_input[_gc][_gr][_gw] = dram_input_p6[_ia]; break;
+            case 7: bram_input[_gc][_gr][_gw] = dram_input_p7[_ia]; break;
+            case 8: bram_input[_gc][_gr][_gw] = dram_input_p8[_ia]; break;
+            case 9: bram_input[_gc][_gr][_gw] = dram_input_p9[_ia]; break;
+            case 10: bram_input[_gc][_gr][_gw] = dram_input_p10[_ia]; break;
+            case 11: bram_input[_gc][_gr][_gw] = dram_input_p11[_ia]; break;
+            case 12: bram_input[_gc][_gr][_gw] = dram_input_p12[_ia]; break;
+            case 13: bram_input[_gc][_gr][_gw] = dram_input_p13[_ia]; break;
+            case 14: bram_input[_gc][_gr][_gw] = dram_input_p14[_ia]; break;
+            case 15: bram_input[_gc][_gr][_gw] = dram_input_p15[_ia]; break;
+            default: bram_input[_gc][_gr][_gw] = 0.0f; break;
           }
         }
       }
     }
 
-    // OutRegister_0 = M:2
+    // DRAM_0 = P:4
     #pragma GCC nounroll
-    for (int outregister_0 = 0; outregister_0 < 2; ++outregister_0) {
-      // DRAM_0 = P:4
+    for (int dram_0 = 0; dram_0 < 4; ++dram_0) {
+      // DRAM_1 = Q:7
       #pragma GCC nounroll
-      for (int dram_0 = 0; dram_0 < 4; ++dram_0) {
-        // DRAM_1 = Q:7
+      for (int dram_1 = 0; dram_1 < 7; ++dram_1) {
+        // zero partial sums for this output tile
         #pragma GCC nounroll
-        for (int dram_1 = 0; dram_1 < 7; ++dram_1) {
+        for (int z_bram_1 = 0; z_bram_1 < 14; ++z_bram_1) {
+          #pragma GCC nounroll
+          for (int z_outregister_0 = 0; z_outregister_0 < 2; ++z_outregister_0) {
+            #pragma GCC unroll 4
+            for (int z_sarows_1 = 0; z_sarows_1 < 4; ++z_sarows_1) {
+              #pragma GCC unroll 8
+              for (int z_sacols_0 = 0; z_sacols_0 < 8; ++z_sacols_0) {
+                #pragma GCC unroll 8
+                for (int z_sacols_1 = 0; z_sacols_1 < 8; ++z_sacols_1) {
+                  bram_output[z_bram_1][z_outregister_0][z_sarows_1][z_sacols_0][z_sacols_1] = 0.0f;
+                }
+              }
+            }
+          }
+        }
+
+        // BRAM_0 = S:3
+        #pragma GCC nounroll
+        for (int bram_0 = 0; bram_0 < 3; ++bram_0) {
           // BRAM_1 = P:14
           #pragma GCC nounroll
           for (int bram_1 = 0; bram_1 < 14; ++bram_1) {
             // Zero accumulator (nounroll — non-spatial init)
             #pragma GCC nounroll
-            for (int accumulator_dim_index = 0; accumulator_dim_index < 256; ++accumulator_dim_index) accumulator[accumulator_dim_index] = 0.0f;
-
-            // BRAM_0 = S:3
-            #pragma GCC nounroll
-            for (int bram_0 = 0; bram_0 < 3; ++bram_0) {
-              // WRegister → C:4 (sequential)
+            for (int outregister_0 = 0; outregister_0 < 2; ++outregister_0) {
               #pragma GCC nounroll
-              for (int wregister_0 = 0; wregister_0 < 4; ++wregister_0) {
-                // WRegister → R:3 (sequential)
+              for (int accumulator_dim_index = 0; accumulator_dim_index < 256; ++accumulator_dim_index) accumulator[outregister_0][accumulator_dim_index] = 0.0f;
+            }
+
+            // WRegister → C:4
+            #pragma GCC nounroll
+            for (int wregister_0 = 0; wregister_0 < 4; ++wregister_0) {
+              // WRegister → R:3
+              #pragma GCC nounroll
+              for (int wregister_1 = 0; wregister_1 < 3; ++wregister_1) {
+                // OutRegister_0 = M:2
                 #pragma GCC nounroll
-                for (int wregister_1 = 0; wregister_1 < 3; ++wregister_1) {
+                for (int outregister_0 = 0; outregister_0 < 2; ++outregister_0) {
                   // SARows C:16 -- sequential (reduction)
                   #pragma GCC nounroll
                   for (int c = 0; c < 16; ++c) {
@@ -193,283 +217,551 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
                         for (int sacols_0 = 0; sacols_0 < 8; ++sacols_0) {  // Q:8
                           #pragma GCC nounroll
                           for (int sacols_1 = 0; sacols_1 < 8; ++sacols_1) {  // M:8
-                            DTYPE weight_value = gb_weight[(outregister_0 * 32 + (sarows_1*8 + sacols_1))][global_channel_index][wregister_1][(bram_0 * 1 + s)];
-                            DTYPE input_value = gb_input[global_channel_index][((dram_0 * 14 + bram_1) + wregister_1)][output_col_base + sacols_0 + (bram_0 * 1 + s)];
-                            accumulator[sarows_1*64 + sacols_0*8 + sacols_1] += weight_value * input_value;
+                            DTYPE weight_value = bram_weight[(outregister_0 * 32 + (sarows_1*8 + sacols_1))][global_channel_index][wregister_1][(bram_0 * 1 + s)];
+                            DTYPE input_value = bram_input[global_channel_index][((dram_0 * 14 + bram_1) + wregister_1)][output_col_base + sacols_0 + (bram_0 * 1 + s)];
+                            accumulator[outregister_0][sarows_1*64 + sacols_0*8 + sacols_1] += weight_value * input_value;
                           }  // sacols_1 (M:8)
                         }  // sacols_0 (Q:8)
                       }  // sarows_1 (M:4)
                     }  // s
                   }  // c
 
-                }  // wregister_1
-              }  // wregister_0
+                }  // outregister_0
+              }  // wregister_1
+            }  // wregister_0
 
-            }  // bram_0
+            // OutRegister_0 = M:2
+            #pragma GCC nounroll
+            for (int outregister_0 = 0; outregister_0 < 2; ++outregister_0) {
+              // accumulate this pass into the partial-sum buffer
+              bram_output[bram_1][outregister_0][0][0][0] += accumulator[outregister_0][0];
+              bram_output[bram_1][outregister_0][0][0][1] += accumulator[outregister_0][1];
+              bram_output[bram_1][outregister_0][0][0][2] += accumulator[outregister_0][2];
+              bram_output[bram_1][outregister_0][0][0][3] += accumulator[outregister_0][3];
+              bram_output[bram_1][outregister_0][0][0][4] += accumulator[outregister_0][4];
+              bram_output[bram_1][outregister_0][0][0][5] += accumulator[outregister_0][5];
+              bram_output[bram_1][outregister_0][0][0][6] += accumulator[outregister_0][6];
+              bram_output[bram_1][outregister_0][0][0][7] += accumulator[outregister_0][7];
+              bram_output[bram_1][outregister_0][0][1][0] += accumulator[outregister_0][8];
+              bram_output[bram_1][outregister_0][0][1][1] += accumulator[outregister_0][9];
+              bram_output[bram_1][outregister_0][0][1][2] += accumulator[outregister_0][10];
+              bram_output[bram_1][outregister_0][0][1][3] += accumulator[outregister_0][11];
+              bram_output[bram_1][outregister_0][0][1][4] += accumulator[outregister_0][12];
+              bram_output[bram_1][outregister_0][0][1][5] += accumulator[outregister_0][13];
+              bram_output[bram_1][outregister_0][0][1][6] += accumulator[outregister_0][14];
+              bram_output[bram_1][outregister_0][0][1][7] += accumulator[outregister_0][15];
+              bram_output[bram_1][outregister_0][0][2][0] += accumulator[outregister_0][16];
+              bram_output[bram_1][outregister_0][0][2][1] += accumulator[outregister_0][17];
+              bram_output[bram_1][outregister_0][0][2][2] += accumulator[outregister_0][18];
+              bram_output[bram_1][outregister_0][0][2][3] += accumulator[outregister_0][19];
+              bram_output[bram_1][outregister_0][0][2][4] += accumulator[outregister_0][20];
+              bram_output[bram_1][outregister_0][0][2][5] += accumulator[outregister_0][21];
+              bram_output[bram_1][outregister_0][0][2][6] += accumulator[outregister_0][22];
+              bram_output[bram_1][outregister_0][0][2][7] += accumulator[outregister_0][23];
+              bram_output[bram_1][outregister_0][0][3][0] += accumulator[outregister_0][24];
+              bram_output[bram_1][outregister_0][0][3][1] += accumulator[outregister_0][25];
+              bram_output[bram_1][outregister_0][0][3][2] += accumulator[outregister_0][26];
+              bram_output[bram_1][outregister_0][0][3][3] += accumulator[outregister_0][27];
+              bram_output[bram_1][outregister_0][0][3][4] += accumulator[outregister_0][28];
+              bram_output[bram_1][outregister_0][0][3][5] += accumulator[outregister_0][29];
+              bram_output[bram_1][outregister_0][0][3][6] += accumulator[outregister_0][30];
+              bram_output[bram_1][outregister_0][0][3][7] += accumulator[outregister_0][31];
+              bram_output[bram_1][outregister_0][0][4][0] += accumulator[outregister_0][32];
+              bram_output[bram_1][outregister_0][0][4][1] += accumulator[outregister_0][33];
+              bram_output[bram_1][outregister_0][0][4][2] += accumulator[outregister_0][34];
+              bram_output[bram_1][outregister_0][0][4][3] += accumulator[outregister_0][35];
+              bram_output[bram_1][outregister_0][0][4][4] += accumulator[outregister_0][36];
+              bram_output[bram_1][outregister_0][0][4][5] += accumulator[outregister_0][37];
+              bram_output[bram_1][outregister_0][0][4][6] += accumulator[outregister_0][38];
+              bram_output[bram_1][outregister_0][0][4][7] += accumulator[outregister_0][39];
+              bram_output[bram_1][outregister_0][0][5][0] += accumulator[outregister_0][40];
+              bram_output[bram_1][outregister_0][0][5][1] += accumulator[outregister_0][41];
+              bram_output[bram_1][outregister_0][0][5][2] += accumulator[outregister_0][42];
+              bram_output[bram_1][outregister_0][0][5][3] += accumulator[outregister_0][43];
+              bram_output[bram_1][outregister_0][0][5][4] += accumulator[outregister_0][44];
+              bram_output[bram_1][outregister_0][0][5][5] += accumulator[outregister_0][45];
+              bram_output[bram_1][outregister_0][0][5][6] += accumulator[outregister_0][46];
+              bram_output[bram_1][outregister_0][0][5][7] += accumulator[outregister_0][47];
+              bram_output[bram_1][outregister_0][0][6][0] += accumulator[outregister_0][48];
+              bram_output[bram_1][outregister_0][0][6][1] += accumulator[outregister_0][49];
+              bram_output[bram_1][outregister_0][0][6][2] += accumulator[outregister_0][50];
+              bram_output[bram_1][outregister_0][0][6][3] += accumulator[outregister_0][51];
+              bram_output[bram_1][outregister_0][0][6][4] += accumulator[outregister_0][52];
+              bram_output[bram_1][outregister_0][0][6][5] += accumulator[outregister_0][53];
+              bram_output[bram_1][outregister_0][0][6][6] += accumulator[outregister_0][54];
+              bram_output[bram_1][outregister_0][0][6][7] += accumulator[outregister_0][55];
+              bram_output[bram_1][outregister_0][0][7][0] += accumulator[outregister_0][56];
+              bram_output[bram_1][outregister_0][0][7][1] += accumulator[outregister_0][57];
+              bram_output[bram_1][outregister_0][0][7][2] += accumulator[outregister_0][58];
+              bram_output[bram_1][outregister_0][0][7][3] += accumulator[outregister_0][59];
+              bram_output[bram_1][outregister_0][0][7][4] += accumulator[outregister_0][60];
+              bram_output[bram_1][outregister_0][0][7][5] += accumulator[outregister_0][61];
+              bram_output[bram_1][outregister_0][0][7][6] += accumulator[outregister_0][62];
+              bram_output[bram_1][outregister_0][0][7][7] += accumulator[outregister_0][63];
+              bram_output[bram_1][outregister_0][1][0][0] += accumulator[outregister_0][64];
+              bram_output[bram_1][outregister_0][1][0][1] += accumulator[outregister_0][65];
+              bram_output[bram_1][outregister_0][1][0][2] += accumulator[outregister_0][66];
+              bram_output[bram_1][outregister_0][1][0][3] += accumulator[outregister_0][67];
+              bram_output[bram_1][outregister_0][1][0][4] += accumulator[outregister_0][68];
+              bram_output[bram_1][outregister_0][1][0][5] += accumulator[outregister_0][69];
+              bram_output[bram_1][outregister_0][1][0][6] += accumulator[outregister_0][70];
+              bram_output[bram_1][outregister_0][1][0][7] += accumulator[outregister_0][71];
+              bram_output[bram_1][outregister_0][1][1][0] += accumulator[outregister_0][72];
+              bram_output[bram_1][outregister_0][1][1][1] += accumulator[outregister_0][73];
+              bram_output[bram_1][outregister_0][1][1][2] += accumulator[outregister_0][74];
+              bram_output[bram_1][outregister_0][1][1][3] += accumulator[outregister_0][75];
+              bram_output[bram_1][outregister_0][1][1][4] += accumulator[outregister_0][76];
+              bram_output[bram_1][outregister_0][1][1][5] += accumulator[outregister_0][77];
+              bram_output[bram_1][outregister_0][1][1][6] += accumulator[outregister_0][78];
+              bram_output[bram_1][outregister_0][1][1][7] += accumulator[outregister_0][79];
+              bram_output[bram_1][outregister_0][1][2][0] += accumulator[outregister_0][80];
+              bram_output[bram_1][outregister_0][1][2][1] += accumulator[outregister_0][81];
+              bram_output[bram_1][outregister_0][1][2][2] += accumulator[outregister_0][82];
+              bram_output[bram_1][outregister_0][1][2][3] += accumulator[outregister_0][83];
+              bram_output[bram_1][outregister_0][1][2][4] += accumulator[outregister_0][84];
+              bram_output[bram_1][outregister_0][1][2][5] += accumulator[outregister_0][85];
+              bram_output[bram_1][outregister_0][1][2][6] += accumulator[outregister_0][86];
+              bram_output[bram_1][outregister_0][1][2][7] += accumulator[outregister_0][87];
+              bram_output[bram_1][outregister_0][1][3][0] += accumulator[outregister_0][88];
+              bram_output[bram_1][outregister_0][1][3][1] += accumulator[outregister_0][89];
+              bram_output[bram_1][outregister_0][1][3][2] += accumulator[outregister_0][90];
+              bram_output[bram_1][outregister_0][1][3][3] += accumulator[outregister_0][91];
+              bram_output[bram_1][outregister_0][1][3][4] += accumulator[outregister_0][92];
+              bram_output[bram_1][outregister_0][1][3][5] += accumulator[outregister_0][93];
+              bram_output[bram_1][outregister_0][1][3][6] += accumulator[outregister_0][94];
+              bram_output[bram_1][outregister_0][1][3][7] += accumulator[outregister_0][95];
+              bram_output[bram_1][outregister_0][1][4][0] += accumulator[outregister_0][96];
+              bram_output[bram_1][outregister_0][1][4][1] += accumulator[outregister_0][97];
+              bram_output[bram_1][outregister_0][1][4][2] += accumulator[outregister_0][98];
+              bram_output[bram_1][outregister_0][1][4][3] += accumulator[outregister_0][99];
+              bram_output[bram_1][outregister_0][1][4][4] += accumulator[outregister_0][100];
+              bram_output[bram_1][outregister_0][1][4][5] += accumulator[outregister_0][101];
+              bram_output[bram_1][outregister_0][1][4][6] += accumulator[outregister_0][102];
+              bram_output[bram_1][outregister_0][1][4][7] += accumulator[outregister_0][103];
+              bram_output[bram_1][outregister_0][1][5][0] += accumulator[outregister_0][104];
+              bram_output[bram_1][outregister_0][1][5][1] += accumulator[outregister_0][105];
+              bram_output[bram_1][outregister_0][1][5][2] += accumulator[outregister_0][106];
+              bram_output[bram_1][outregister_0][1][5][3] += accumulator[outregister_0][107];
+              bram_output[bram_1][outregister_0][1][5][4] += accumulator[outregister_0][108];
+              bram_output[bram_1][outregister_0][1][5][5] += accumulator[outregister_0][109];
+              bram_output[bram_1][outregister_0][1][5][6] += accumulator[outregister_0][110];
+              bram_output[bram_1][outregister_0][1][5][7] += accumulator[outregister_0][111];
+              bram_output[bram_1][outregister_0][1][6][0] += accumulator[outregister_0][112];
+              bram_output[bram_1][outregister_0][1][6][1] += accumulator[outregister_0][113];
+              bram_output[bram_1][outregister_0][1][6][2] += accumulator[outregister_0][114];
+              bram_output[bram_1][outregister_0][1][6][3] += accumulator[outregister_0][115];
+              bram_output[bram_1][outregister_0][1][6][4] += accumulator[outregister_0][116];
+              bram_output[bram_1][outregister_0][1][6][5] += accumulator[outregister_0][117];
+              bram_output[bram_1][outregister_0][1][6][6] += accumulator[outregister_0][118];
+              bram_output[bram_1][outregister_0][1][6][7] += accumulator[outregister_0][119];
+              bram_output[bram_1][outregister_0][1][7][0] += accumulator[outregister_0][120];
+              bram_output[bram_1][outregister_0][1][7][1] += accumulator[outregister_0][121];
+              bram_output[bram_1][outregister_0][1][7][2] += accumulator[outregister_0][122];
+              bram_output[bram_1][outregister_0][1][7][3] += accumulator[outregister_0][123];
+              bram_output[bram_1][outregister_0][1][7][4] += accumulator[outregister_0][124];
+              bram_output[bram_1][outregister_0][1][7][5] += accumulator[outregister_0][125];
+              bram_output[bram_1][outregister_0][1][7][6] += accumulator[outregister_0][126];
+              bram_output[bram_1][outregister_0][1][7][7] += accumulator[outregister_0][127];
+              bram_output[bram_1][outregister_0][2][0][0] += accumulator[outregister_0][128];
+              bram_output[bram_1][outregister_0][2][0][1] += accumulator[outregister_0][129];
+              bram_output[bram_1][outregister_0][2][0][2] += accumulator[outregister_0][130];
+              bram_output[bram_1][outregister_0][2][0][3] += accumulator[outregister_0][131];
+              bram_output[bram_1][outregister_0][2][0][4] += accumulator[outregister_0][132];
+              bram_output[bram_1][outregister_0][2][0][5] += accumulator[outregister_0][133];
+              bram_output[bram_1][outregister_0][2][0][6] += accumulator[outregister_0][134];
+              bram_output[bram_1][outregister_0][2][0][7] += accumulator[outregister_0][135];
+              bram_output[bram_1][outregister_0][2][1][0] += accumulator[outregister_0][136];
+              bram_output[bram_1][outregister_0][2][1][1] += accumulator[outregister_0][137];
+              bram_output[bram_1][outregister_0][2][1][2] += accumulator[outregister_0][138];
+              bram_output[bram_1][outregister_0][2][1][3] += accumulator[outregister_0][139];
+              bram_output[bram_1][outregister_0][2][1][4] += accumulator[outregister_0][140];
+              bram_output[bram_1][outregister_0][2][1][5] += accumulator[outregister_0][141];
+              bram_output[bram_1][outregister_0][2][1][6] += accumulator[outregister_0][142];
+              bram_output[bram_1][outregister_0][2][1][7] += accumulator[outregister_0][143];
+              bram_output[bram_1][outregister_0][2][2][0] += accumulator[outregister_0][144];
+              bram_output[bram_1][outregister_0][2][2][1] += accumulator[outregister_0][145];
+              bram_output[bram_1][outregister_0][2][2][2] += accumulator[outregister_0][146];
+              bram_output[bram_1][outregister_0][2][2][3] += accumulator[outregister_0][147];
+              bram_output[bram_1][outregister_0][2][2][4] += accumulator[outregister_0][148];
+              bram_output[bram_1][outregister_0][2][2][5] += accumulator[outregister_0][149];
+              bram_output[bram_1][outregister_0][2][2][6] += accumulator[outregister_0][150];
+              bram_output[bram_1][outregister_0][2][2][7] += accumulator[outregister_0][151];
+              bram_output[bram_1][outregister_0][2][3][0] += accumulator[outregister_0][152];
+              bram_output[bram_1][outregister_0][2][3][1] += accumulator[outregister_0][153];
+              bram_output[bram_1][outregister_0][2][3][2] += accumulator[outregister_0][154];
+              bram_output[bram_1][outregister_0][2][3][3] += accumulator[outregister_0][155];
+              bram_output[bram_1][outregister_0][2][3][4] += accumulator[outregister_0][156];
+              bram_output[bram_1][outregister_0][2][3][5] += accumulator[outregister_0][157];
+              bram_output[bram_1][outregister_0][2][3][6] += accumulator[outregister_0][158];
+              bram_output[bram_1][outregister_0][2][3][7] += accumulator[outregister_0][159];
+              bram_output[bram_1][outregister_0][2][4][0] += accumulator[outregister_0][160];
+              bram_output[bram_1][outregister_0][2][4][1] += accumulator[outregister_0][161];
+              bram_output[bram_1][outregister_0][2][4][2] += accumulator[outregister_0][162];
+              bram_output[bram_1][outregister_0][2][4][3] += accumulator[outregister_0][163];
+              bram_output[bram_1][outregister_0][2][4][4] += accumulator[outregister_0][164];
+              bram_output[bram_1][outregister_0][2][4][5] += accumulator[outregister_0][165];
+              bram_output[bram_1][outregister_0][2][4][6] += accumulator[outregister_0][166];
+              bram_output[bram_1][outregister_0][2][4][7] += accumulator[outregister_0][167];
+              bram_output[bram_1][outregister_0][2][5][0] += accumulator[outregister_0][168];
+              bram_output[bram_1][outregister_0][2][5][1] += accumulator[outregister_0][169];
+              bram_output[bram_1][outregister_0][2][5][2] += accumulator[outregister_0][170];
+              bram_output[bram_1][outregister_0][2][5][3] += accumulator[outregister_0][171];
+              bram_output[bram_1][outregister_0][2][5][4] += accumulator[outregister_0][172];
+              bram_output[bram_1][outregister_0][2][5][5] += accumulator[outregister_0][173];
+              bram_output[bram_1][outregister_0][2][5][6] += accumulator[outregister_0][174];
+              bram_output[bram_1][outregister_0][2][5][7] += accumulator[outregister_0][175];
+              bram_output[bram_1][outregister_0][2][6][0] += accumulator[outregister_0][176];
+              bram_output[bram_1][outregister_0][2][6][1] += accumulator[outregister_0][177];
+              bram_output[bram_1][outregister_0][2][6][2] += accumulator[outregister_0][178];
+              bram_output[bram_1][outregister_0][2][6][3] += accumulator[outregister_0][179];
+              bram_output[bram_1][outregister_0][2][6][4] += accumulator[outregister_0][180];
+              bram_output[bram_1][outregister_0][2][6][5] += accumulator[outregister_0][181];
+              bram_output[bram_1][outregister_0][2][6][6] += accumulator[outregister_0][182];
+              bram_output[bram_1][outregister_0][2][6][7] += accumulator[outregister_0][183];
+              bram_output[bram_1][outregister_0][2][7][0] += accumulator[outregister_0][184];
+              bram_output[bram_1][outregister_0][2][7][1] += accumulator[outregister_0][185];
+              bram_output[bram_1][outregister_0][2][7][2] += accumulator[outregister_0][186];
+              bram_output[bram_1][outregister_0][2][7][3] += accumulator[outregister_0][187];
+              bram_output[bram_1][outregister_0][2][7][4] += accumulator[outregister_0][188];
+              bram_output[bram_1][outregister_0][2][7][5] += accumulator[outregister_0][189];
+              bram_output[bram_1][outregister_0][2][7][6] += accumulator[outregister_0][190];
+              bram_output[bram_1][outregister_0][2][7][7] += accumulator[outregister_0][191];
+              bram_output[bram_1][outregister_0][3][0][0] += accumulator[outregister_0][192];
+              bram_output[bram_1][outregister_0][3][0][1] += accumulator[outregister_0][193];
+              bram_output[bram_1][outregister_0][3][0][2] += accumulator[outregister_0][194];
+              bram_output[bram_1][outregister_0][3][0][3] += accumulator[outregister_0][195];
+              bram_output[bram_1][outregister_0][3][0][4] += accumulator[outregister_0][196];
+              bram_output[bram_1][outregister_0][3][0][5] += accumulator[outregister_0][197];
+              bram_output[bram_1][outregister_0][3][0][6] += accumulator[outregister_0][198];
+              bram_output[bram_1][outregister_0][3][0][7] += accumulator[outregister_0][199];
+              bram_output[bram_1][outregister_0][3][1][0] += accumulator[outregister_0][200];
+              bram_output[bram_1][outregister_0][3][1][1] += accumulator[outregister_0][201];
+              bram_output[bram_1][outregister_0][3][1][2] += accumulator[outregister_0][202];
+              bram_output[bram_1][outregister_0][3][1][3] += accumulator[outregister_0][203];
+              bram_output[bram_1][outregister_0][3][1][4] += accumulator[outregister_0][204];
+              bram_output[bram_1][outregister_0][3][1][5] += accumulator[outregister_0][205];
+              bram_output[bram_1][outregister_0][3][1][6] += accumulator[outregister_0][206];
+              bram_output[bram_1][outregister_0][3][1][7] += accumulator[outregister_0][207];
+              bram_output[bram_1][outregister_0][3][2][0] += accumulator[outregister_0][208];
+              bram_output[bram_1][outregister_0][3][2][1] += accumulator[outregister_0][209];
+              bram_output[bram_1][outregister_0][3][2][2] += accumulator[outregister_0][210];
+              bram_output[bram_1][outregister_0][3][2][3] += accumulator[outregister_0][211];
+              bram_output[bram_1][outregister_0][3][2][4] += accumulator[outregister_0][212];
+              bram_output[bram_1][outregister_0][3][2][5] += accumulator[outregister_0][213];
+              bram_output[bram_1][outregister_0][3][2][6] += accumulator[outregister_0][214];
+              bram_output[bram_1][outregister_0][3][2][7] += accumulator[outregister_0][215];
+              bram_output[bram_1][outregister_0][3][3][0] += accumulator[outregister_0][216];
+              bram_output[bram_1][outregister_0][3][3][1] += accumulator[outregister_0][217];
+              bram_output[bram_1][outregister_0][3][3][2] += accumulator[outregister_0][218];
+              bram_output[bram_1][outregister_0][3][3][3] += accumulator[outregister_0][219];
+              bram_output[bram_1][outregister_0][3][3][4] += accumulator[outregister_0][220];
+              bram_output[bram_1][outregister_0][3][3][5] += accumulator[outregister_0][221];
+              bram_output[bram_1][outregister_0][3][3][6] += accumulator[outregister_0][222];
+              bram_output[bram_1][outregister_0][3][3][7] += accumulator[outregister_0][223];
+              bram_output[bram_1][outregister_0][3][4][0] += accumulator[outregister_0][224];
+              bram_output[bram_1][outregister_0][3][4][1] += accumulator[outregister_0][225];
+              bram_output[bram_1][outregister_0][3][4][2] += accumulator[outregister_0][226];
+              bram_output[bram_1][outregister_0][3][4][3] += accumulator[outregister_0][227];
+              bram_output[bram_1][outregister_0][3][4][4] += accumulator[outregister_0][228];
+              bram_output[bram_1][outregister_0][3][4][5] += accumulator[outregister_0][229];
+              bram_output[bram_1][outregister_0][3][4][6] += accumulator[outregister_0][230];
+              bram_output[bram_1][outregister_0][3][4][7] += accumulator[outregister_0][231];
+              bram_output[bram_1][outregister_0][3][5][0] += accumulator[outregister_0][232];
+              bram_output[bram_1][outregister_0][3][5][1] += accumulator[outregister_0][233];
+              bram_output[bram_1][outregister_0][3][5][2] += accumulator[outregister_0][234];
+              bram_output[bram_1][outregister_0][3][5][3] += accumulator[outregister_0][235];
+              bram_output[bram_1][outregister_0][3][5][4] += accumulator[outregister_0][236];
+              bram_output[bram_1][outregister_0][3][5][5] += accumulator[outregister_0][237];
+              bram_output[bram_1][outregister_0][3][5][6] += accumulator[outregister_0][238];
+              bram_output[bram_1][outregister_0][3][5][7] += accumulator[outregister_0][239];
+              bram_output[bram_1][outregister_0][3][6][0] += accumulator[outregister_0][240];
+              bram_output[bram_1][outregister_0][3][6][1] += accumulator[outregister_0][241];
+              bram_output[bram_1][outregister_0][3][6][2] += accumulator[outregister_0][242];
+              bram_output[bram_1][outregister_0][3][6][3] += accumulator[outregister_0][243];
+              bram_output[bram_1][outregister_0][3][6][4] += accumulator[outregister_0][244];
+              bram_output[bram_1][outregister_0][3][6][5] += accumulator[outregister_0][245];
+              bram_output[bram_1][outregister_0][3][6][6] += accumulator[outregister_0][246];
+              bram_output[bram_1][outregister_0][3][6][7] += accumulator[outregister_0][247];
+              bram_output[bram_1][outregister_0][3][7][0] += accumulator[outregister_0][248];
+              bram_output[bram_1][outregister_0][3][7][1] += accumulator[outregister_0][249];
+              bram_output[bram_1][outregister_0][3][7][2] += accumulator[outregister_0][250];
+              bram_output[bram_1][outregister_0][3][7][3] += accumulator[outregister_0][251];
+              bram_output[bram_1][outregister_0][3][7][4] += accumulator[outregister_0][252];
+              bram_output[bram_1][outregister_0][3][7][5] += accumulator[outregister_0][253];
+              bram_output[bram_1][outregister_0][3][7][6] += accumulator[outregister_0][254];
+              bram_output[bram_1][outregister_0][3][7][7] += accumulator[outregister_0][255];
 
-            // OutRegister: write 256 outputs to 32 port(s), folding=8
+            }  // outregister_0
+          }  // bram_1
+        }  // bram_0
+        // drain partial-sum buffer -> DRAM (7168 elems)
+        #pragma GCC nounroll
+        for (int bram_1 = 0; bram_1 < 14; ++bram_1) {
+          #pragma GCC nounroll
+          for (int outregister_0 = 0; outregister_0 < 2; ++outregister_0) {
             int output_filter_tile = outregister_0;
             int output_row_tile = (dram_0 * 14 + bram_1);
             int output_col_tile = dram_1;
             int output_dram_offset = (output_filter_tile * Ptiles + output_row_tile) * Qtiles + output_col_tile;
-            dram_output_p0[output_dram_offset * 8 + 0] = accumulator[0];
-            dram_output_p1[output_dram_offset * 8 + 0] = accumulator[1];
-            dram_output_p2[output_dram_offset * 8 + 0] = accumulator[2];
-            dram_output_p3[output_dram_offset * 8 + 0] = accumulator[3];
-            dram_output_p4[output_dram_offset * 8 + 0] = accumulator[4];
-            dram_output_p5[output_dram_offset * 8 + 0] = accumulator[5];
-            dram_output_p6[output_dram_offset * 8 + 0] = accumulator[6];
-            dram_output_p7[output_dram_offset * 8 + 0] = accumulator[7];
-            dram_output_p8[output_dram_offset * 8 + 0] = accumulator[8];
-            dram_output_p9[output_dram_offset * 8 + 0] = accumulator[9];
-            dram_output_p10[output_dram_offset * 8 + 0] = accumulator[10];
-            dram_output_p11[output_dram_offset * 8 + 0] = accumulator[11];
-            dram_output_p12[output_dram_offset * 8 + 0] = accumulator[12];
-            dram_output_p13[output_dram_offset * 8 + 0] = accumulator[13];
-            dram_output_p14[output_dram_offset * 8 + 0] = accumulator[14];
-            dram_output_p15[output_dram_offset * 8 + 0] = accumulator[15];
-            dram_output_p16[output_dram_offset * 8 + 0] = accumulator[16];
-            dram_output_p17[output_dram_offset * 8 + 0] = accumulator[17];
-            dram_output_p18[output_dram_offset * 8 + 0] = accumulator[18];
-            dram_output_p19[output_dram_offset * 8 + 0] = accumulator[19];
-            dram_output_p20[output_dram_offset * 8 + 0] = accumulator[20];
-            dram_output_p21[output_dram_offset * 8 + 0] = accumulator[21];
-            dram_output_p22[output_dram_offset * 8 + 0] = accumulator[22];
-            dram_output_p23[output_dram_offset * 8 + 0] = accumulator[23];
-            dram_output_p24[output_dram_offset * 8 + 0] = accumulator[24];
-            dram_output_p25[output_dram_offset * 8 + 0] = accumulator[25];
-            dram_output_p26[output_dram_offset * 8 + 0] = accumulator[26];
-            dram_output_p27[output_dram_offset * 8 + 0] = accumulator[27];
-            dram_output_p28[output_dram_offset * 8 + 0] = accumulator[28];
-            dram_output_p29[output_dram_offset * 8 + 0] = accumulator[29];
-            dram_output_p30[output_dram_offset * 8 + 0] = accumulator[30];
-            dram_output_p31[output_dram_offset * 8 + 0] = accumulator[31];
-            dram_output_p0[output_dram_offset * 8 + 1] = accumulator[32];
-            dram_output_p1[output_dram_offset * 8 + 1] = accumulator[33];
-            dram_output_p2[output_dram_offset * 8 + 1] = accumulator[34];
-            dram_output_p3[output_dram_offset * 8 + 1] = accumulator[35];
-            dram_output_p4[output_dram_offset * 8 + 1] = accumulator[36];
-            dram_output_p5[output_dram_offset * 8 + 1] = accumulator[37];
-            dram_output_p6[output_dram_offset * 8 + 1] = accumulator[38];
-            dram_output_p7[output_dram_offset * 8 + 1] = accumulator[39];
-            dram_output_p8[output_dram_offset * 8 + 1] = accumulator[40];
-            dram_output_p9[output_dram_offset * 8 + 1] = accumulator[41];
-            dram_output_p10[output_dram_offset * 8 + 1] = accumulator[42];
-            dram_output_p11[output_dram_offset * 8 + 1] = accumulator[43];
-            dram_output_p12[output_dram_offset * 8 + 1] = accumulator[44];
-            dram_output_p13[output_dram_offset * 8 + 1] = accumulator[45];
-            dram_output_p14[output_dram_offset * 8 + 1] = accumulator[46];
-            dram_output_p15[output_dram_offset * 8 + 1] = accumulator[47];
-            dram_output_p16[output_dram_offset * 8 + 1] = accumulator[48];
-            dram_output_p17[output_dram_offset * 8 + 1] = accumulator[49];
-            dram_output_p18[output_dram_offset * 8 + 1] = accumulator[50];
-            dram_output_p19[output_dram_offset * 8 + 1] = accumulator[51];
-            dram_output_p20[output_dram_offset * 8 + 1] = accumulator[52];
-            dram_output_p21[output_dram_offset * 8 + 1] = accumulator[53];
-            dram_output_p22[output_dram_offset * 8 + 1] = accumulator[54];
-            dram_output_p23[output_dram_offset * 8 + 1] = accumulator[55];
-            dram_output_p24[output_dram_offset * 8 + 1] = accumulator[56];
-            dram_output_p25[output_dram_offset * 8 + 1] = accumulator[57];
-            dram_output_p26[output_dram_offset * 8 + 1] = accumulator[58];
-            dram_output_p27[output_dram_offset * 8 + 1] = accumulator[59];
-            dram_output_p28[output_dram_offset * 8 + 1] = accumulator[60];
-            dram_output_p29[output_dram_offset * 8 + 1] = accumulator[61];
-            dram_output_p30[output_dram_offset * 8 + 1] = accumulator[62];
-            dram_output_p31[output_dram_offset * 8 + 1] = accumulator[63];
-            dram_output_p0[output_dram_offset * 8 + 2] = accumulator[64];
-            dram_output_p1[output_dram_offset * 8 + 2] = accumulator[65];
-            dram_output_p2[output_dram_offset * 8 + 2] = accumulator[66];
-            dram_output_p3[output_dram_offset * 8 + 2] = accumulator[67];
-            dram_output_p4[output_dram_offset * 8 + 2] = accumulator[68];
-            dram_output_p5[output_dram_offset * 8 + 2] = accumulator[69];
-            dram_output_p6[output_dram_offset * 8 + 2] = accumulator[70];
-            dram_output_p7[output_dram_offset * 8 + 2] = accumulator[71];
-            dram_output_p8[output_dram_offset * 8 + 2] = accumulator[72];
-            dram_output_p9[output_dram_offset * 8 + 2] = accumulator[73];
-            dram_output_p10[output_dram_offset * 8 + 2] = accumulator[74];
-            dram_output_p11[output_dram_offset * 8 + 2] = accumulator[75];
-            dram_output_p12[output_dram_offset * 8 + 2] = accumulator[76];
-            dram_output_p13[output_dram_offset * 8 + 2] = accumulator[77];
-            dram_output_p14[output_dram_offset * 8 + 2] = accumulator[78];
-            dram_output_p15[output_dram_offset * 8 + 2] = accumulator[79];
-            dram_output_p16[output_dram_offset * 8 + 2] = accumulator[80];
-            dram_output_p17[output_dram_offset * 8 + 2] = accumulator[81];
-            dram_output_p18[output_dram_offset * 8 + 2] = accumulator[82];
-            dram_output_p19[output_dram_offset * 8 + 2] = accumulator[83];
-            dram_output_p20[output_dram_offset * 8 + 2] = accumulator[84];
-            dram_output_p21[output_dram_offset * 8 + 2] = accumulator[85];
-            dram_output_p22[output_dram_offset * 8 + 2] = accumulator[86];
-            dram_output_p23[output_dram_offset * 8 + 2] = accumulator[87];
-            dram_output_p24[output_dram_offset * 8 + 2] = accumulator[88];
-            dram_output_p25[output_dram_offset * 8 + 2] = accumulator[89];
-            dram_output_p26[output_dram_offset * 8 + 2] = accumulator[90];
-            dram_output_p27[output_dram_offset * 8 + 2] = accumulator[91];
-            dram_output_p28[output_dram_offset * 8 + 2] = accumulator[92];
-            dram_output_p29[output_dram_offset * 8 + 2] = accumulator[93];
-            dram_output_p30[output_dram_offset * 8 + 2] = accumulator[94];
-            dram_output_p31[output_dram_offset * 8 + 2] = accumulator[95];
-            dram_output_p0[output_dram_offset * 8 + 3] = accumulator[96];
-            dram_output_p1[output_dram_offset * 8 + 3] = accumulator[97];
-            dram_output_p2[output_dram_offset * 8 + 3] = accumulator[98];
-            dram_output_p3[output_dram_offset * 8 + 3] = accumulator[99];
-            dram_output_p4[output_dram_offset * 8 + 3] = accumulator[100];
-            dram_output_p5[output_dram_offset * 8 + 3] = accumulator[101];
-            dram_output_p6[output_dram_offset * 8 + 3] = accumulator[102];
-            dram_output_p7[output_dram_offset * 8 + 3] = accumulator[103];
-            dram_output_p8[output_dram_offset * 8 + 3] = accumulator[104];
-            dram_output_p9[output_dram_offset * 8 + 3] = accumulator[105];
-            dram_output_p10[output_dram_offset * 8 + 3] = accumulator[106];
-            dram_output_p11[output_dram_offset * 8 + 3] = accumulator[107];
-            dram_output_p12[output_dram_offset * 8 + 3] = accumulator[108];
-            dram_output_p13[output_dram_offset * 8 + 3] = accumulator[109];
-            dram_output_p14[output_dram_offset * 8 + 3] = accumulator[110];
-            dram_output_p15[output_dram_offset * 8 + 3] = accumulator[111];
-            dram_output_p16[output_dram_offset * 8 + 3] = accumulator[112];
-            dram_output_p17[output_dram_offset * 8 + 3] = accumulator[113];
-            dram_output_p18[output_dram_offset * 8 + 3] = accumulator[114];
-            dram_output_p19[output_dram_offset * 8 + 3] = accumulator[115];
-            dram_output_p20[output_dram_offset * 8 + 3] = accumulator[116];
-            dram_output_p21[output_dram_offset * 8 + 3] = accumulator[117];
-            dram_output_p22[output_dram_offset * 8 + 3] = accumulator[118];
-            dram_output_p23[output_dram_offset * 8 + 3] = accumulator[119];
-            dram_output_p24[output_dram_offset * 8 + 3] = accumulator[120];
-            dram_output_p25[output_dram_offset * 8 + 3] = accumulator[121];
-            dram_output_p26[output_dram_offset * 8 + 3] = accumulator[122];
-            dram_output_p27[output_dram_offset * 8 + 3] = accumulator[123];
-            dram_output_p28[output_dram_offset * 8 + 3] = accumulator[124];
-            dram_output_p29[output_dram_offset * 8 + 3] = accumulator[125];
-            dram_output_p30[output_dram_offset * 8 + 3] = accumulator[126];
-            dram_output_p31[output_dram_offset * 8 + 3] = accumulator[127];
-            dram_output_p0[output_dram_offset * 8 + 4] = accumulator[128];
-            dram_output_p1[output_dram_offset * 8 + 4] = accumulator[129];
-            dram_output_p2[output_dram_offset * 8 + 4] = accumulator[130];
-            dram_output_p3[output_dram_offset * 8 + 4] = accumulator[131];
-            dram_output_p4[output_dram_offset * 8 + 4] = accumulator[132];
-            dram_output_p5[output_dram_offset * 8 + 4] = accumulator[133];
-            dram_output_p6[output_dram_offset * 8 + 4] = accumulator[134];
-            dram_output_p7[output_dram_offset * 8 + 4] = accumulator[135];
-            dram_output_p8[output_dram_offset * 8 + 4] = accumulator[136];
-            dram_output_p9[output_dram_offset * 8 + 4] = accumulator[137];
-            dram_output_p10[output_dram_offset * 8 + 4] = accumulator[138];
-            dram_output_p11[output_dram_offset * 8 + 4] = accumulator[139];
-            dram_output_p12[output_dram_offset * 8 + 4] = accumulator[140];
-            dram_output_p13[output_dram_offset * 8 + 4] = accumulator[141];
-            dram_output_p14[output_dram_offset * 8 + 4] = accumulator[142];
-            dram_output_p15[output_dram_offset * 8 + 4] = accumulator[143];
-            dram_output_p16[output_dram_offset * 8 + 4] = accumulator[144];
-            dram_output_p17[output_dram_offset * 8 + 4] = accumulator[145];
-            dram_output_p18[output_dram_offset * 8 + 4] = accumulator[146];
-            dram_output_p19[output_dram_offset * 8 + 4] = accumulator[147];
-            dram_output_p20[output_dram_offset * 8 + 4] = accumulator[148];
-            dram_output_p21[output_dram_offset * 8 + 4] = accumulator[149];
-            dram_output_p22[output_dram_offset * 8 + 4] = accumulator[150];
-            dram_output_p23[output_dram_offset * 8 + 4] = accumulator[151];
-            dram_output_p24[output_dram_offset * 8 + 4] = accumulator[152];
-            dram_output_p25[output_dram_offset * 8 + 4] = accumulator[153];
-            dram_output_p26[output_dram_offset * 8 + 4] = accumulator[154];
-            dram_output_p27[output_dram_offset * 8 + 4] = accumulator[155];
-            dram_output_p28[output_dram_offset * 8 + 4] = accumulator[156];
-            dram_output_p29[output_dram_offset * 8 + 4] = accumulator[157];
-            dram_output_p30[output_dram_offset * 8 + 4] = accumulator[158];
-            dram_output_p31[output_dram_offset * 8 + 4] = accumulator[159];
-            dram_output_p0[output_dram_offset * 8 + 5] = accumulator[160];
-            dram_output_p1[output_dram_offset * 8 + 5] = accumulator[161];
-            dram_output_p2[output_dram_offset * 8 + 5] = accumulator[162];
-            dram_output_p3[output_dram_offset * 8 + 5] = accumulator[163];
-            dram_output_p4[output_dram_offset * 8 + 5] = accumulator[164];
-            dram_output_p5[output_dram_offset * 8 + 5] = accumulator[165];
-            dram_output_p6[output_dram_offset * 8 + 5] = accumulator[166];
-            dram_output_p7[output_dram_offset * 8 + 5] = accumulator[167];
-            dram_output_p8[output_dram_offset * 8 + 5] = accumulator[168];
-            dram_output_p9[output_dram_offset * 8 + 5] = accumulator[169];
-            dram_output_p10[output_dram_offset * 8 + 5] = accumulator[170];
-            dram_output_p11[output_dram_offset * 8 + 5] = accumulator[171];
-            dram_output_p12[output_dram_offset * 8 + 5] = accumulator[172];
-            dram_output_p13[output_dram_offset * 8 + 5] = accumulator[173];
-            dram_output_p14[output_dram_offset * 8 + 5] = accumulator[174];
-            dram_output_p15[output_dram_offset * 8 + 5] = accumulator[175];
-            dram_output_p16[output_dram_offset * 8 + 5] = accumulator[176];
-            dram_output_p17[output_dram_offset * 8 + 5] = accumulator[177];
-            dram_output_p18[output_dram_offset * 8 + 5] = accumulator[178];
-            dram_output_p19[output_dram_offset * 8 + 5] = accumulator[179];
-            dram_output_p20[output_dram_offset * 8 + 5] = accumulator[180];
-            dram_output_p21[output_dram_offset * 8 + 5] = accumulator[181];
-            dram_output_p22[output_dram_offset * 8 + 5] = accumulator[182];
-            dram_output_p23[output_dram_offset * 8 + 5] = accumulator[183];
-            dram_output_p24[output_dram_offset * 8 + 5] = accumulator[184];
-            dram_output_p25[output_dram_offset * 8 + 5] = accumulator[185];
-            dram_output_p26[output_dram_offset * 8 + 5] = accumulator[186];
-            dram_output_p27[output_dram_offset * 8 + 5] = accumulator[187];
-            dram_output_p28[output_dram_offset * 8 + 5] = accumulator[188];
-            dram_output_p29[output_dram_offset * 8 + 5] = accumulator[189];
-            dram_output_p30[output_dram_offset * 8 + 5] = accumulator[190];
-            dram_output_p31[output_dram_offset * 8 + 5] = accumulator[191];
-            dram_output_p0[output_dram_offset * 8 + 6] = accumulator[192];
-            dram_output_p1[output_dram_offset * 8 + 6] = accumulator[193];
-            dram_output_p2[output_dram_offset * 8 + 6] = accumulator[194];
-            dram_output_p3[output_dram_offset * 8 + 6] = accumulator[195];
-            dram_output_p4[output_dram_offset * 8 + 6] = accumulator[196];
-            dram_output_p5[output_dram_offset * 8 + 6] = accumulator[197];
-            dram_output_p6[output_dram_offset * 8 + 6] = accumulator[198];
-            dram_output_p7[output_dram_offset * 8 + 6] = accumulator[199];
-            dram_output_p8[output_dram_offset * 8 + 6] = accumulator[200];
-            dram_output_p9[output_dram_offset * 8 + 6] = accumulator[201];
-            dram_output_p10[output_dram_offset * 8 + 6] = accumulator[202];
-            dram_output_p11[output_dram_offset * 8 + 6] = accumulator[203];
-            dram_output_p12[output_dram_offset * 8 + 6] = accumulator[204];
-            dram_output_p13[output_dram_offset * 8 + 6] = accumulator[205];
-            dram_output_p14[output_dram_offset * 8 + 6] = accumulator[206];
-            dram_output_p15[output_dram_offset * 8 + 6] = accumulator[207];
-            dram_output_p16[output_dram_offset * 8 + 6] = accumulator[208];
-            dram_output_p17[output_dram_offset * 8 + 6] = accumulator[209];
-            dram_output_p18[output_dram_offset * 8 + 6] = accumulator[210];
-            dram_output_p19[output_dram_offset * 8 + 6] = accumulator[211];
-            dram_output_p20[output_dram_offset * 8 + 6] = accumulator[212];
-            dram_output_p21[output_dram_offset * 8 + 6] = accumulator[213];
-            dram_output_p22[output_dram_offset * 8 + 6] = accumulator[214];
-            dram_output_p23[output_dram_offset * 8 + 6] = accumulator[215];
-            dram_output_p24[output_dram_offset * 8 + 6] = accumulator[216];
-            dram_output_p25[output_dram_offset * 8 + 6] = accumulator[217];
-            dram_output_p26[output_dram_offset * 8 + 6] = accumulator[218];
-            dram_output_p27[output_dram_offset * 8 + 6] = accumulator[219];
-            dram_output_p28[output_dram_offset * 8 + 6] = accumulator[220];
-            dram_output_p29[output_dram_offset * 8 + 6] = accumulator[221];
-            dram_output_p30[output_dram_offset * 8 + 6] = accumulator[222];
-            dram_output_p31[output_dram_offset * 8 + 6] = accumulator[223];
-            dram_output_p0[output_dram_offset * 8 + 7] = accumulator[224];
-            dram_output_p1[output_dram_offset * 8 + 7] = accumulator[225];
-            dram_output_p2[output_dram_offset * 8 + 7] = accumulator[226];
-            dram_output_p3[output_dram_offset * 8 + 7] = accumulator[227];
-            dram_output_p4[output_dram_offset * 8 + 7] = accumulator[228];
-            dram_output_p5[output_dram_offset * 8 + 7] = accumulator[229];
-            dram_output_p6[output_dram_offset * 8 + 7] = accumulator[230];
-            dram_output_p7[output_dram_offset * 8 + 7] = accumulator[231];
-            dram_output_p8[output_dram_offset * 8 + 7] = accumulator[232];
-            dram_output_p9[output_dram_offset * 8 + 7] = accumulator[233];
-            dram_output_p10[output_dram_offset * 8 + 7] = accumulator[234];
-            dram_output_p11[output_dram_offset * 8 + 7] = accumulator[235];
-            dram_output_p12[output_dram_offset * 8 + 7] = accumulator[236];
-            dram_output_p13[output_dram_offset * 8 + 7] = accumulator[237];
-            dram_output_p14[output_dram_offset * 8 + 7] = accumulator[238];
-            dram_output_p15[output_dram_offset * 8 + 7] = accumulator[239];
-            dram_output_p16[output_dram_offset * 8 + 7] = accumulator[240];
-            dram_output_p17[output_dram_offset * 8 + 7] = accumulator[241];
-            dram_output_p18[output_dram_offset * 8 + 7] = accumulator[242];
-            dram_output_p19[output_dram_offset * 8 + 7] = accumulator[243];
-            dram_output_p20[output_dram_offset * 8 + 7] = accumulator[244];
-            dram_output_p21[output_dram_offset * 8 + 7] = accumulator[245];
-            dram_output_p22[output_dram_offset * 8 + 7] = accumulator[246];
-            dram_output_p23[output_dram_offset * 8 + 7] = accumulator[247];
-            dram_output_p24[output_dram_offset * 8 + 7] = accumulator[248];
-            dram_output_p25[output_dram_offset * 8 + 7] = accumulator[249];
-            dram_output_p26[output_dram_offset * 8 + 7] = accumulator[250];
-            dram_output_p27[output_dram_offset * 8 + 7] = accumulator[251];
-            dram_output_p28[output_dram_offset * 8 + 7] = accumulator[252];
-            dram_output_p29[output_dram_offset * 8 + 7] = accumulator[253];
-            dram_output_p30[output_dram_offset * 8 + 7] = accumulator[254];
-            dram_output_p31[output_dram_offset * 8 + 7] = accumulator[255];
-          }  // bram_1
-        }  // dram_1
-      }  // dram_0
-    }  // outregister_0
+            dram_output_p0[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][0][0];
+            dram_output_p1[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][0][1];
+            dram_output_p2[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][0][2];
+            dram_output_p3[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][0][3];
+            dram_output_p4[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][0][4];
+            dram_output_p5[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][0][5];
+            dram_output_p6[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][0][6];
+            dram_output_p7[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][0][7];
+            dram_output_p8[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][1][0];
+            dram_output_p9[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][1][1];
+            dram_output_p10[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][1][2];
+            dram_output_p11[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][1][3];
+            dram_output_p12[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][1][4];
+            dram_output_p13[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][1][5];
+            dram_output_p14[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][1][6];
+            dram_output_p15[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][1][7];
+            dram_output_p16[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][2][0];
+            dram_output_p17[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][2][1];
+            dram_output_p18[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][2][2];
+            dram_output_p19[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][2][3];
+            dram_output_p20[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][2][4];
+            dram_output_p21[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][2][5];
+            dram_output_p22[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][2][6];
+            dram_output_p23[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][2][7];
+            dram_output_p24[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][3][0];
+            dram_output_p25[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][3][1];
+            dram_output_p26[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][3][2];
+            dram_output_p27[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][3][3];
+            dram_output_p28[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][3][4];
+            dram_output_p29[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][3][5];
+            dram_output_p30[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][3][6];
+            dram_output_p31[output_dram_offset * 8 + 0] = bram_output[bram_1][outregister_0][0][3][7];
+            dram_output_p0[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][4][0];
+            dram_output_p1[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][4][1];
+            dram_output_p2[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][4][2];
+            dram_output_p3[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][4][3];
+            dram_output_p4[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][4][4];
+            dram_output_p5[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][4][5];
+            dram_output_p6[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][4][6];
+            dram_output_p7[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][4][7];
+            dram_output_p8[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][5][0];
+            dram_output_p9[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][5][1];
+            dram_output_p10[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][5][2];
+            dram_output_p11[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][5][3];
+            dram_output_p12[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][5][4];
+            dram_output_p13[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][5][5];
+            dram_output_p14[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][5][6];
+            dram_output_p15[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][5][7];
+            dram_output_p16[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][6][0];
+            dram_output_p17[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][6][1];
+            dram_output_p18[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][6][2];
+            dram_output_p19[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][6][3];
+            dram_output_p20[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][6][4];
+            dram_output_p21[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][6][5];
+            dram_output_p22[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][6][6];
+            dram_output_p23[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][6][7];
+            dram_output_p24[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][7][0];
+            dram_output_p25[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][7][1];
+            dram_output_p26[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][7][2];
+            dram_output_p27[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][7][3];
+            dram_output_p28[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][7][4];
+            dram_output_p29[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][7][5];
+            dram_output_p30[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][7][6];
+            dram_output_p31[output_dram_offset * 8 + 1] = bram_output[bram_1][outregister_0][0][7][7];
+            dram_output_p0[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][0][0];
+            dram_output_p1[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][0][1];
+            dram_output_p2[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][0][2];
+            dram_output_p3[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][0][3];
+            dram_output_p4[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][0][4];
+            dram_output_p5[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][0][5];
+            dram_output_p6[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][0][6];
+            dram_output_p7[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][0][7];
+            dram_output_p8[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][1][0];
+            dram_output_p9[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][1][1];
+            dram_output_p10[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][1][2];
+            dram_output_p11[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][1][3];
+            dram_output_p12[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][1][4];
+            dram_output_p13[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][1][5];
+            dram_output_p14[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][1][6];
+            dram_output_p15[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][1][7];
+            dram_output_p16[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][2][0];
+            dram_output_p17[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][2][1];
+            dram_output_p18[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][2][2];
+            dram_output_p19[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][2][3];
+            dram_output_p20[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][2][4];
+            dram_output_p21[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][2][5];
+            dram_output_p22[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][2][6];
+            dram_output_p23[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][2][7];
+            dram_output_p24[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][3][0];
+            dram_output_p25[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][3][1];
+            dram_output_p26[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][3][2];
+            dram_output_p27[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][3][3];
+            dram_output_p28[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][3][4];
+            dram_output_p29[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][3][5];
+            dram_output_p30[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][3][6];
+            dram_output_p31[output_dram_offset * 8 + 2] = bram_output[bram_1][outregister_0][1][3][7];
+            dram_output_p0[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][4][0];
+            dram_output_p1[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][4][1];
+            dram_output_p2[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][4][2];
+            dram_output_p3[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][4][3];
+            dram_output_p4[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][4][4];
+            dram_output_p5[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][4][5];
+            dram_output_p6[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][4][6];
+            dram_output_p7[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][4][7];
+            dram_output_p8[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][5][0];
+            dram_output_p9[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][5][1];
+            dram_output_p10[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][5][2];
+            dram_output_p11[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][5][3];
+            dram_output_p12[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][5][4];
+            dram_output_p13[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][5][5];
+            dram_output_p14[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][5][6];
+            dram_output_p15[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][5][7];
+            dram_output_p16[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][6][0];
+            dram_output_p17[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][6][1];
+            dram_output_p18[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][6][2];
+            dram_output_p19[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][6][3];
+            dram_output_p20[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][6][4];
+            dram_output_p21[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][6][5];
+            dram_output_p22[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][6][6];
+            dram_output_p23[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][6][7];
+            dram_output_p24[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][7][0];
+            dram_output_p25[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][7][1];
+            dram_output_p26[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][7][2];
+            dram_output_p27[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][7][3];
+            dram_output_p28[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][7][4];
+            dram_output_p29[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][7][5];
+            dram_output_p30[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][7][6];
+            dram_output_p31[output_dram_offset * 8 + 3] = bram_output[bram_1][outregister_0][1][7][7];
+            dram_output_p0[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][0][0];
+            dram_output_p1[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][0][1];
+            dram_output_p2[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][0][2];
+            dram_output_p3[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][0][3];
+            dram_output_p4[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][0][4];
+            dram_output_p5[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][0][5];
+            dram_output_p6[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][0][6];
+            dram_output_p7[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][0][7];
+            dram_output_p8[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][1][0];
+            dram_output_p9[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][1][1];
+            dram_output_p10[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][1][2];
+            dram_output_p11[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][1][3];
+            dram_output_p12[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][1][4];
+            dram_output_p13[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][1][5];
+            dram_output_p14[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][1][6];
+            dram_output_p15[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][1][7];
+            dram_output_p16[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][2][0];
+            dram_output_p17[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][2][1];
+            dram_output_p18[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][2][2];
+            dram_output_p19[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][2][3];
+            dram_output_p20[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][2][4];
+            dram_output_p21[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][2][5];
+            dram_output_p22[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][2][6];
+            dram_output_p23[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][2][7];
+            dram_output_p24[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][3][0];
+            dram_output_p25[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][3][1];
+            dram_output_p26[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][3][2];
+            dram_output_p27[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][3][3];
+            dram_output_p28[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][3][4];
+            dram_output_p29[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][3][5];
+            dram_output_p30[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][3][6];
+            dram_output_p31[output_dram_offset * 8 + 4] = bram_output[bram_1][outregister_0][2][3][7];
+            dram_output_p0[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][4][0];
+            dram_output_p1[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][4][1];
+            dram_output_p2[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][4][2];
+            dram_output_p3[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][4][3];
+            dram_output_p4[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][4][4];
+            dram_output_p5[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][4][5];
+            dram_output_p6[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][4][6];
+            dram_output_p7[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][4][7];
+            dram_output_p8[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][5][0];
+            dram_output_p9[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][5][1];
+            dram_output_p10[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][5][2];
+            dram_output_p11[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][5][3];
+            dram_output_p12[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][5][4];
+            dram_output_p13[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][5][5];
+            dram_output_p14[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][5][6];
+            dram_output_p15[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][5][7];
+            dram_output_p16[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][6][0];
+            dram_output_p17[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][6][1];
+            dram_output_p18[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][6][2];
+            dram_output_p19[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][6][3];
+            dram_output_p20[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][6][4];
+            dram_output_p21[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][6][5];
+            dram_output_p22[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][6][6];
+            dram_output_p23[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][6][7];
+            dram_output_p24[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][7][0];
+            dram_output_p25[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][7][1];
+            dram_output_p26[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][7][2];
+            dram_output_p27[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][7][3];
+            dram_output_p28[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][7][4];
+            dram_output_p29[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][7][5];
+            dram_output_p30[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][7][6];
+            dram_output_p31[output_dram_offset * 8 + 5] = bram_output[bram_1][outregister_0][2][7][7];
+            dram_output_p0[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][0][0];
+            dram_output_p1[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][0][1];
+            dram_output_p2[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][0][2];
+            dram_output_p3[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][0][3];
+            dram_output_p4[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][0][4];
+            dram_output_p5[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][0][5];
+            dram_output_p6[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][0][6];
+            dram_output_p7[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][0][7];
+            dram_output_p8[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][1][0];
+            dram_output_p9[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][1][1];
+            dram_output_p10[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][1][2];
+            dram_output_p11[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][1][3];
+            dram_output_p12[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][1][4];
+            dram_output_p13[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][1][5];
+            dram_output_p14[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][1][6];
+            dram_output_p15[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][1][7];
+            dram_output_p16[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][2][0];
+            dram_output_p17[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][2][1];
+            dram_output_p18[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][2][2];
+            dram_output_p19[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][2][3];
+            dram_output_p20[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][2][4];
+            dram_output_p21[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][2][5];
+            dram_output_p22[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][2][6];
+            dram_output_p23[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][2][7];
+            dram_output_p24[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][3][0];
+            dram_output_p25[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][3][1];
+            dram_output_p26[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][3][2];
+            dram_output_p27[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][3][3];
+            dram_output_p28[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][3][4];
+            dram_output_p29[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][3][5];
+            dram_output_p30[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][3][6];
+            dram_output_p31[output_dram_offset * 8 + 6] = bram_output[bram_1][outregister_0][3][3][7];
+            dram_output_p0[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][4][0];
+            dram_output_p1[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][4][1];
+            dram_output_p2[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][4][2];
+            dram_output_p3[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][4][3];
+            dram_output_p4[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][4][4];
+            dram_output_p5[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][4][5];
+            dram_output_p6[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][4][6];
+            dram_output_p7[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][4][7];
+            dram_output_p8[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][5][0];
+            dram_output_p9[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][5][1];
+            dram_output_p10[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][5][2];
+            dram_output_p11[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][5][3];
+            dram_output_p12[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][5][4];
+            dram_output_p13[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][5][5];
+            dram_output_p14[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][5][6];
+            dram_output_p15[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][5][7];
+            dram_output_p16[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][6][0];
+            dram_output_p17[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][6][1];
+            dram_output_p18[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][6][2];
+            dram_output_p19[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][6][3];
+            dram_output_p20[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][6][4];
+            dram_output_p21[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][6][5];
+            dram_output_p22[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][6][6];
+            dram_output_p23[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][6][7];
+            dram_output_p24[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][7][0];
+            dram_output_p25[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][7][1];
+            dram_output_p26[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][7][2];
+            dram_output_p27[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][7][3];
+            dram_output_p28[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][7][4];
+            dram_output_p29[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][7][5];
+            dram_output_p30[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][7][6];
+            dram_output_p31[output_dram_offset * 8 + 7] = bram_output[bram_1][outregister_0][3][7][7];
+          }
+        }
+
+      }  // dram_1
+    }  // dram_0
 }

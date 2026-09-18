@@ -22,8 +22,8 @@
 #pragma HLS cache bundle = gmem_3 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
 
 // Internal scratchpads — filled once per top_level call from AXI ports
-static DTYPE gb_weight[4][4][3][3];
-static DTYPE gb_input[4][6][6];
+static DTYPE globalbuffer_weight[4][4][3][3];
+static DTYPE globalbuffer_input[4][6][6];
 void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2, DTYPE *dram_input_p3, DTYPE *dram_weight_p0, DTYPE *dram_weight_p1, DTYPE *dram_weight_p2, DTYPE *dram_weight_p3, DTYPE *dram_output_p0, DTYPE *dram_output_p1, DTYPE *dram_output_p2, DTYPE *dram_output_p3)
 {
     // SA (weight-preload) Eyeriss CONV — loop structure mirrors FF mapping hierarchy
@@ -48,11 +48,11 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
             int _cb = _gc / 4;
             int _wa = (_gm * ((4 + 4 - 1) / 4) + _cb) * (3 * 3) + _gr * 3 + _gs;
             switch(weight_port_index) {
-              case 0: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p0[_wa]; break;
-              case 1: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p1[_wa]; break;
-              case 2: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p2[_wa]; break;
-              case 3: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p3[_wa]; break;
-              default: gb_weight[_gm][_gc][_gr][_gs] = 0.0f; break;
+              case 0: globalbuffer_weight[_gm][_gc][_gr][_gs] = dram_weight_p0[_wa]; break;
+              case 1: globalbuffer_weight[_gm][_gc][_gr][_gs] = dram_weight_p1[_wa]; break;
+              case 2: globalbuffer_weight[_gm][_gc][_gr][_gs] = dram_weight_p2[_wa]; break;
+              case 3: globalbuffer_weight[_gm][_gc][_gr][_gs] = dram_weight_p3[_wa]; break;
+              default: globalbuffer_weight[_gm][_gc][_gr][_gs] = 0.0f; break;
             }
           }
         }
@@ -67,36 +67,15 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
           int _cb = _gc / 4;
           int _ia = _cb * (6 * 6) + _gr * 6 + _gw;
           switch(input_port_index) {
-            case 0: gb_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
-            case 1: gb_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
-            case 2: gb_input[_gc][_gr][_gw] = dram_input_p2[_ia]; break;
-            case 3: gb_input[_gc][_gr][_gw] = dram_input_p3[_ia]; break;
-            default: gb_input[_gc][_gr][_gw] = 0.0f; break;
+            case 0: globalbuffer_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
+            case 1: globalbuffer_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
+            case 2: globalbuffer_input[_gc][_gr][_gw] = dram_input_p2[_ia]; break;
+            case 3: globalbuffer_input[_gc][_gr][_gw] = dram_input_p3[_ia]; break;
+            default: globalbuffer_input[_gc][_gr][_gw] = 0.0f; break;
           }
         }
       }
     }
-
-    // ---- Phase 1 (hoisted): preload ALL weights this M-tile needs ----
-    // hoisted: tile 48 x 3 = 144 elems (576 B) <= budget 8192
-    // Invariant in the P/Q loops below, so filled once here instead
-    // of once per P/Q iteration.
-    DTYPE weight_tile[3][3][4][4];
-    // WRegister → R:3
-    #pragma GCC nounroll
-    for (int wregister_0 = 0; wregister_0 < 3; ++wregister_0) {
-      #pragma GCC unroll 3
-      for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {
-        #pragma GCC unroll 4
-        for (int sarows_1 = 0; sarows_1 < 4; ++sarows_1) {
-          #pragma GCC unroll 4
-          for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
-            int global_channel_index = (sarows_1);
-            weight_tile[wregister_0][sarows_0][sarows_1][sacols_1] = gb_weight[(sacols_1)][global_channel_index][wregister_0][sarows_0];
-          }  // sacols_1 (hoisted preload)
-        }  // sarows_1 (hoisted preload)
-      }  // sarows_0 (hoisted preload)
-    }  // wregister_0 (hoisted preload)
 
     // DRAM_0 = Q:2
     #pragma GCC nounroll
@@ -119,10 +98,23 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
           }
         }
 
-        // WRegister → R:3 (sequential)
+        // WRegister → R:3
         #pragma GCC nounroll
         for (int wregister_0 = 0; wregister_0 < 3; ++wregister_0) {
-          // ---- Phase 1 hoisted above the P/Q loops (weights are P/Q-invariant); weight_tile[3][3][4][4] declared there ----
+          // ---- Phase 1: preload weights — 48 elems, no Q loop ----
+          // weight_tile[3][4][4]: level-indexed, Q absent (weight is Q-independent)
+          DTYPE weight_tile[3][4][4];
+          #pragma GCC unroll 3
+          for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {
+            #pragma GCC unroll 4
+            for (int sarows_1 = 0; sarows_1 < 4; ++sarows_1) {
+              #pragma GCC unroll 4
+              for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
+                int global_channel_index = (sarows_1);
+                weight_tile[sarows_0][sarows_1][sacols_1] = globalbuffer_weight[(sacols_1)][global_channel_index][wregister_0][sarows_0];
+              }  // sacols_1 (preload)
+            }  // sarows_1 (preload)
+          }  // sarows_0 (preload)
 
           int output_col_base = dram_0 * 2;
           // ---- Phase 1b: preload inputs — 24 elems, no M loop ----
@@ -136,7 +128,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
               for (int sacols_0 = 0; sacols_0 < 2; ++sacols_0) {
                 int global_channel_index = (sarows_1);
                 int input_col = output_col_base + sacols_0 + sarows_0;
-                input_tile[sarows_0][sarows_1][sacols_0] = gb_input[global_channel_index][(globalbuffer_0 + wregister_0)][input_col];
+                input_tile[sarows_0][sarows_1][sacols_0] = globalbuffer_input[global_channel_index][(globalbuffer_0 + wregister_0)][input_col];
               }  // sacols_0 (input preload)
             }  // sarows_1 (input preload)
           }  // sarows_0 (input preload)
@@ -152,7 +144,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
               for (int sacols_0 = 0; sacols_0 < 2; ++sacols_0) {  // Q:2
                 #pragma GCC unroll 4
                 for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {  // M:4
-                  DTYPE weight_value = weight_tile[wregister_0][sarows_0][sarows_1][sacols_1];
+                  DTYPE weight_value = weight_tile[sarows_0][sarows_1][sacols_1];
                   DTYPE input_value = input_tile[sarows_0][sarows_1][sacols_0];
                   product[sarows_0][sarows_1][sacols_0][sacols_1] = weight_value * input_value;
                 }  // sacols_1 (M:4)

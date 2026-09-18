@@ -30,8 +30,11 @@
 #pragma HLS cache bundle = gmem_7 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
 
 // Internal scratchpads — filled once per top_level call from AXI ports
-static DTYPE gb_weight[8][4][3][3];
-static DTYPE gb_input[4][10][10];
+static DTYPE globalbuffer_weight[8][4][3][3];
+static DTYPE globalbuffer_input[4][10][10];
+// Partial sums across the outermost reduction loop -- 32 elems
+// (128 B). Required by FF's loop order; see _emit_buf_output_decl.
+static DTYPE globalbuffer_output[4][4][2];
 void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2, DTYPE *dram_input_p3, DTYPE *dram_weight_p0, DTYPE *dram_weight_p1, DTYPE *dram_weight_p2, DTYPE *dram_weight_p3, DTYPE *dram_output_p0, DTYPE *dram_output_p1, DTYPE *dram_output_p2, DTYPE *dram_output_p3, DTYPE *dram_output_p4, DTYPE *dram_output_p5, DTYPE *dram_output_p6, DTYPE *dram_output_p7)
 {
     // SA (weight-preload) Eyeriss CONV — loop structure mirrors FF mapping hierarchy
@@ -44,8 +47,8 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
     // sarows_1 → SARows_1 = C:4
     // sacols_0 → SACols_0 = Q:4
     // sacols_1 → SACols_1 = M:2
-    // 96 PE accumulators: accumulator[3][4][4][2]
-    DTYPE accumulator[3][4][4][2];
+    // 96 PE accumulators: accumulator[4][3][4][4][2]
+    DTYPE accumulator[4][3][4][4][2];
 
     // ---- GlobalBuffer weight preload: wt_ideal = 8*4*3*3 AXI reads ----
     for (int _gm = 0; _gm < 8; ++_gm) {
@@ -56,11 +59,11 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
             int _cb = _gc / 4;
             int _wa = (_gm * ((4 + 4 - 1) / 4) + _cb) * (3 * 3) + _gr * 3 + _gs;
             switch(weight_port_index) {
-              case 0: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p0[_wa]; break;
-              case 1: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p1[_wa]; break;
-              case 2: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p2[_wa]; break;
-              case 3: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p3[_wa]; break;
-              default: gb_weight[_gm][_gc][_gr][_gs] = 0.0f; break;
+              case 0: globalbuffer_weight[_gm][_gc][_gr][_gs] = dram_weight_p0[_wa]; break;
+              case 1: globalbuffer_weight[_gm][_gc][_gr][_gs] = dram_weight_p1[_wa]; break;
+              case 2: globalbuffer_weight[_gm][_gc][_gr][_gs] = dram_weight_p2[_wa]; break;
+              case 3: globalbuffer_weight[_gm][_gc][_gr][_gs] = dram_weight_p3[_wa]; break;
+              default: globalbuffer_weight[_gm][_gc][_gr][_gs] = 0.0f; break;
             }
           }
         }
@@ -75,47 +78,37 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
           int _cb = _gc / 4;
           int _ia = _cb * (10 * 10) + _gr * 10 + _gw;
           switch(input_port_index) {
-            case 0: gb_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
-            case 1: gb_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
-            case 2: gb_input[_gc][_gr][_gw] = dram_input_p2[_ia]; break;
-            case 3: gb_input[_gc][_gr][_gw] = dram_input_p3[_ia]; break;
-            default: gb_input[_gc][_gr][_gw] = 0.0f; break;
+            case 0: globalbuffer_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
+            case 1: globalbuffer_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
+            case 2: globalbuffer_input[_gc][_gr][_gw] = dram_input_p2[_ia]; break;
+            case 3: globalbuffer_input[_gc][_gr][_gw] = dram_input_p3[_ia]; break;
+            default: globalbuffer_input[_gc][_gr][_gw] = 0.0f; break;
           }
         }
       }
     }
 
-    // OutRegister_0 = M:4
+    // DRAM_0 = Q:2
     #pragma GCC nounroll
-    for (int outregister_0 = 0; outregister_0 < 4; ++outregister_0) {
-      // ---- Phase 1 (hoisted): preload ALL weights this M-tile needs ----
-      // hoisted: tile 24 x 3 = 72 elems (288 B) <= budget 8192
-      // Invariant in the P/Q loops below, so filled once here instead
-      // of once per P/Q iteration.
-      DTYPE weight_tile[3][3][4][2];
-      // WRegister → R:3
+    for (int dram_0 = 0; dram_0 < 2; ++dram_0) {
+      // GlobalBuffer_0 = P:8
       #pragma GCC nounroll
-      for (int wregister_0 = 0; wregister_0 < 3; ++wregister_0) {
-        #pragma GCC unroll 3
-        for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {
-          #pragma GCC unroll 4
-          for (int sarows_1 = 0; sarows_1 < 4; ++sarows_1) {
-            #pragma GCC unroll 2
-            for (int sacols_1 = 0; sacols_1 < 2; ++sacols_1) {
-              int global_channel_index = (sarows_1);
-              weight_tile[wregister_0][sarows_0][sarows_1][sacols_1] = gb_weight[(outregister_0 * 2 + (sacols_1))][global_channel_index][wregister_0][sarows_0];
-            }  // sacols_1 (hoisted preload)
-          }  // sarows_1 (hoisted preload)
-        }  // sarows_0 (hoisted preload)
-      }  // wregister_0 (hoisted preload)
-
-      // DRAM_0 = Q:2
-      #pragma GCC nounroll
-      for (int dram_0 = 0; dram_0 < 2; ++dram_0) {
-        // GlobalBuffer_0 = P:8
+      for (int globalbuffer_0 = 0; globalbuffer_0 < 8; ++globalbuffer_0) {
+        // zero partial sums for this output tile
         #pragma GCC nounroll
-        for (int globalbuffer_0 = 0; globalbuffer_0 < 8; ++globalbuffer_0) {
-          // Zero 96 PE accumulators (fully unrolled so SRA keeps them in registers)
+        for (int z_outregister_0 = 0; z_outregister_0 < 4; ++z_outregister_0) {
+          #pragma GCC unroll 4
+          for (int z_sacols_0 = 0; z_sacols_0 < 4; ++z_sacols_0) {
+            #pragma GCC unroll 2
+            for (int z_sacols_1 = 0; z_sacols_1 < 2; ++z_sacols_1) {
+              globalbuffer_output[z_outregister_0][z_sacols_0][z_sacols_1] = 0.0f;
+            }
+          }
+        }
+
+        // Zero 96 PE accumulators (fully unrolled so SRA keeps them in registers)
+        #pragma GCC unroll 4
+        for (int outregister_0 = 0; outregister_0 < 4; ++outregister_0) {
           #pragma GCC unroll 3
           for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {
             #pragma GCC unroll 4
@@ -124,16 +117,33 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
               for (int sacols_0 = 0; sacols_0 < 4; ++sacols_0) {
                 #pragma GCC unroll 2
                 for (int sacols_1 = 0; sacols_1 < 2; ++sacols_1) {
-                  accumulator[sarows_0][sarows_1][sacols_0][sacols_1] = 0.0f;
+                  accumulator[outregister_0][sarows_0][sarows_1][sacols_0][sacols_1] = 0.0f;
                 }
               }
             }
           }
+        }
 
-          // WRegister → R:3 (sequential)
+        // WRegister → R:3
+        #pragma GCC nounroll
+        for (int wregister_0 = 0; wregister_0 < 3; ++wregister_0) {
+          // OutRegister_0 = M:4
           #pragma GCC nounroll
-          for (int wregister_0 = 0; wregister_0 < 3; ++wregister_0) {
-            // ---- Phase 1 hoisted above the P/Q loops (weights are P/Q-invariant); weight_tile[3][3][4][2] declared there ----
+          for (int outregister_0 = 0; outregister_0 < 4; ++outregister_0) {
+            // ---- Phase 1: preload weights — 24 elems, no Q loop ----
+            // weight_tile[3][4][2]: level-indexed, Q absent (weight is Q-independent)
+            DTYPE weight_tile[3][4][2];
+            #pragma GCC unroll 3
+            for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {
+              #pragma GCC unroll 4
+              for (int sarows_1 = 0; sarows_1 < 4; ++sarows_1) {
+                #pragma GCC unroll 2
+                for (int sacols_1 = 0; sacols_1 < 2; ++sacols_1) {
+                  int global_channel_index = (sarows_1);
+                  weight_tile[sarows_0][sarows_1][sacols_1] = globalbuffer_weight[(outregister_0 * 2 + (sacols_1))][global_channel_index][wregister_0][sarows_0];
+                }  // sacols_1 (preload)
+              }  // sarows_1 (preload)
+            }  // sarows_0 (preload)
 
             int output_col_base = dram_0 * 4;
             // ---- Phase 1b: preload inputs — 48 elems, no M loop ----
@@ -147,7 +157,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
                 for (int sacols_0 = 0; sacols_0 < 4; ++sacols_0) {
                   int global_channel_index = (sarows_1);
                   int input_col = output_col_base + sacols_0 + sarows_0;
-                  input_tile[sarows_0][sarows_1][sacols_0] = gb_input[global_channel_index][(globalbuffer_0 + wregister_0)][input_col];
+                  input_tile[sarows_0][sarows_1][sacols_0] = globalbuffer_input[global_channel_index][(globalbuffer_0 + wregister_0)][input_col];
                 }  // sacols_0 (input preload)
               }  // sarows_1 (input preload)
             }  // sarows_0 (input preload)
@@ -163,7 +173,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
                 for (int sacols_0 = 0; sacols_0 < 4; ++sacols_0) {  // Q:4
                   #pragma GCC unroll 2
                   for (int sacols_1 = 0; sacols_1 < 2; ++sacols_1) {  // M:2
-                    DTYPE weight_value = weight_tile[wregister_0][sarows_0][sarows_1][sacols_1];
+                    DTYPE weight_value = weight_tile[sarows_0][sarows_1][sacols_1];
                     DTYPE input_value = input_tile[sarows_0][sarows_1][sacols_0];
                     product[sarows_0][sarows_1][sacols_0][sacols_1] = weight_value * input_value;
                   }  // sacols_1 (M:2)
@@ -180,26 +190,30 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
                 for (int sacols_0 = 0; sacols_0 < 4; ++sacols_0) {
                   #pragma GCC unroll 2
                   for (int sacols_1 = 0; sacols_1 < 2; ++sacols_1) {
-                    accumulator[sarows_0][sarows_1][sacols_0][sacols_1] += product[sarows_0][sarows_1][sacols_0][sacols_1];
+                    accumulator[outregister_0][sarows_0][sarows_1][sacols_0][sacols_1] += product[sarows_0][sarows_1][sacols_0][sacols_1];
                   }  // sacols_1
                 }  // sacols_0
               }  // sarows_1
             }  // sarows_0
 
-          }  // wregister_0
+          }  // outregister_0
+        }  // wregister_0
 
+        // OutRegister_0 = M:4
+        #pragma GCC nounroll
+        for (int outregister_0 = 0; outregister_0 < 4; ++outregister_0) {
           // ---- reduction: 96 acc → 8 outputs (12 inputs each) ----
           DTYPE reduced_output[4][2];
           #pragma GCC unroll 4
           for (int sacols_0 = 0; sacols_0 < 4; ++sacols_0) {
             #pragma GCC unroll 2
             for (int sacols_1 = 0; sacols_1 < 2; ++sacols_1) {
-              DTYPE partial_sum_0_0 = accumulator[0][0][sacols_0][sacols_1] + accumulator[0][1][sacols_0][sacols_1];
-              DTYPE partial_sum_0_1 = accumulator[0][2][sacols_0][sacols_1] + accumulator[0][3][sacols_0][sacols_1];
-              DTYPE partial_sum_0_2 = accumulator[1][0][sacols_0][sacols_1] + accumulator[1][1][sacols_0][sacols_1];
-              DTYPE partial_sum_0_3 = accumulator[1][2][sacols_0][sacols_1] + accumulator[1][3][sacols_0][sacols_1];
-              DTYPE partial_sum_0_4 = accumulator[2][0][sacols_0][sacols_1] + accumulator[2][1][sacols_0][sacols_1];
-              DTYPE partial_sum_0_5 = accumulator[2][2][sacols_0][sacols_1] + accumulator[2][3][sacols_0][sacols_1];
+              DTYPE partial_sum_0_0 = accumulator[outregister_0][0][0][sacols_0][sacols_1] + accumulator[outregister_0][0][1][sacols_0][sacols_1];
+              DTYPE partial_sum_0_1 = accumulator[outregister_0][0][2][sacols_0][sacols_1] + accumulator[outregister_0][0][3][sacols_0][sacols_1];
+              DTYPE partial_sum_0_2 = accumulator[outregister_0][1][0][sacols_0][sacols_1] + accumulator[outregister_0][1][1][sacols_0][sacols_1];
+              DTYPE partial_sum_0_3 = accumulator[outregister_0][1][2][sacols_0][sacols_1] + accumulator[outregister_0][1][3][sacols_0][sacols_1];
+              DTYPE partial_sum_0_4 = accumulator[outregister_0][2][0][sacols_0][sacols_1] + accumulator[outregister_0][2][1][sacols_0][sacols_1];
+              DTYPE partial_sum_0_5 = accumulator[outregister_0][2][2][sacols_0][sacols_1] + accumulator[outregister_0][2][3][sacols_0][sacols_1];
               DTYPE partial_sum_1_0 = partial_sum_0_0 + partial_sum_0_1;
               DTYPE partial_sum_1_1 = partial_sum_0_2 + partial_sum_0_3;
               DTYPE partial_sum_1_2 = partial_sum_0_4 + partial_sum_0_5;
@@ -209,20 +223,34 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
             }  // sacols_1 (reduction)
           }  // sacols_0 (reduction)
 
-          // OutRegister: write 8 outputs to 8 port(s), folding=1
+          // accumulate this pass into the partial-sum buffer
+          globalbuffer_output[outregister_0][0][0] += reduced_output[0][0];
+          globalbuffer_output[outregister_0][0][1] += reduced_output[0][1];
+          globalbuffer_output[outregister_0][1][0] += reduced_output[1][0];
+          globalbuffer_output[outregister_0][1][1] += reduced_output[1][1];
+          globalbuffer_output[outregister_0][2][0] += reduced_output[2][0];
+          globalbuffer_output[outregister_0][2][1] += reduced_output[2][1];
+          globalbuffer_output[outregister_0][3][0] += reduced_output[3][0];
+          globalbuffer_output[outregister_0][3][1] += reduced_output[3][1];
+
+        }  // outregister_0
+        // drain partial-sum buffer -> DRAM (32 elems)
+        #pragma GCC nounroll
+        for (int outregister_0 = 0; outregister_0 < 4; ++outregister_0) {
           int output_filter_tile = outregister_0;
           int output_row_tile = globalbuffer_0;
           int output_col_tile = dram_0;
           int output_dram_offset = (output_filter_tile * Ptiles + output_row_tile) * Qtiles + output_col_tile;
-          dram_output_p0[output_dram_offset] = reduced_output[0][0];
-          dram_output_p1[output_dram_offset] = reduced_output[0][1];
-          dram_output_p2[output_dram_offset] = reduced_output[1][0];
-          dram_output_p3[output_dram_offset] = reduced_output[1][1];
-          dram_output_p4[output_dram_offset] = reduced_output[2][0];
-          dram_output_p5[output_dram_offset] = reduced_output[2][1];
-          dram_output_p6[output_dram_offset] = reduced_output[3][0];
-          dram_output_p7[output_dram_offset] = reduced_output[3][1];
-        }  // globalbuffer_0
-      }  // dram_0
-    }  // outregister_0
+          dram_output_p0[output_dram_offset] = globalbuffer_output[outregister_0][0][0];
+          dram_output_p1[output_dram_offset] = globalbuffer_output[outregister_0][0][1];
+          dram_output_p2[output_dram_offset] = globalbuffer_output[outregister_0][1][0];
+          dram_output_p3[output_dram_offset] = globalbuffer_output[outregister_0][1][1];
+          dram_output_p4[output_dram_offset] = globalbuffer_output[outregister_0][2][0];
+          dram_output_p5[output_dram_offset] = globalbuffer_output[outregister_0][2][1];
+          dram_output_p6[output_dram_offset] = globalbuffer_output[outregister_0][3][0];
+          dram_output_p7[output_dram_offset] = globalbuffer_output[outregister_0][3][1];
+        }
+
+      }  // globalbuffer_0
+    }  // dram_0
 }

@@ -285,7 +285,7 @@ def _inject_mop_counters(sa_c: str) -> str:
     # file-scope `static DTYPE gb_input[...]` declaration. LHS uses * not + so an
     # unsubscripted input_tile would still match.
     text = re.sub(
-        r'([ \t]+)(input_tile(?:\[[^\]]*\])* = gb_input(?:\[[^\]]*\])+;)',
+        r'([ \t]+)(input_tile(?:\[[^\]]*\])* = \w+_input(?:\[[^\]]*\])+;)',
         _add_onchip_in, text,
     )
 
@@ -294,7 +294,7 @@ def _inject_mop_counters(sa_c: str) -> str:
         return ind + '++__onchip_wt_count;\n' + ind + m.group(2)
 
     text = re.sub(
-        r'([ \t]+)(weight_tile(?:\[[^\]]*\])* = gb_weight(?:\[[^\]]*\])+;)',
+        r'([ \t]+)(weight_tile(?:\[[^\]]*\])* = \w+_weight(?:\[[^\]]*\])+;)',
         _add_onchip_wt, text,
     )
 
@@ -513,7 +513,7 @@ def _report_ff_fidelity(name: str, measured: Dict[str, int],
 # Structure check
 # =========================
 
-def _verify_sa_structure(spec: SADimSpec, sa_text: str, name: str,
+def _verify_sa_structure(spec: SADimSpec, sa_text: str, name: str, extra_specs=None,
                           mapping: Optional[MappingInfo] = None,
                           expected: Optional[Dict[str, Any]] = None) -> None:
     """Verify generated SA C text matches the mapping's PE structure.
@@ -536,9 +536,18 @@ def _verify_sa_structure(spec: SADimSpec, sa_text: str, name: str,
     acc_nums  = [int(x) for x in re.findall(r'\[(\d+)\]', acc_match.group(0))]
     code_N_PE = math.prod(acc_nums)
 
-    if code_N_PE != spec.N_PE:
+    # The accumulator carries one extra leading dimension per output loop that
+    # FactorFlow places INSIDE the innermost reduction run: each such iteration
+    # produces a distinct output, but all of them must survive the reduction
+    # loops enclosing them. ex12_u55c: OutRegister M:2 inside WRegister C:4,R:3,
+    # so the shape product is 2 x N_PE, not N_PE.
+    acc_extra = math.prod(sp[1] for sp in (extra_specs or [])) or 1
+    expected_prod = spec.N_PE * acc_extra
+
+    if code_N_PE != expected_prod:
         raise ValueError(
-            f"[verify_sa] {name}: accumulator shape product={code_N_PE} != mapping N_PE={spec.N_PE} "
+            f"[verify_sa] {name}: accumulator shape product={code_N_PE} != expected "
+            f"{expected_prod} (N_PE {spec.N_PE} x acc_extra {acc_extra}) "
             f"(accumulator brackets: {acc_nums}, spec.all_dims={spec.all_dims})"
         )
 
@@ -548,9 +557,15 @@ def _verify_sa_structure(spec: SADimSpec, sa_text: str, name: str,
         )
 
     p_nums = [int(x) for x in re.findall(r'\[(\d+)\]', p_match.group(0))]
-    if p_nums != acc_nums:
+    # `product` is a per-iteration temporary living entirely inside the innermost
+    # loop, so it carries only the SA lane dims -- never the accumulator's extra
+    # leading dims (which exist to survive the enclosing reduction loops).
+    # Compare against the accumulator with that prefix stripped.
+    acc_sa_nums = acc_nums[len(extra_specs or []):]
+    if p_nums != acc_sa_nums:
         raise ValueError(
-            f"[verify_sa] {name}: product shape {p_nums} != accumulator shape {acc_nums}"
+            f"[verify_sa] {name}: product shape {p_nums} != accumulator SA dims {acc_sa_nums} "
+            f"(accumulator {acc_nums}, {len(extra_specs or [])} extra leading dims)"
         )
 
     if spec.N_red > 1 and 'reduction' not in sa_text:

@@ -157,6 +157,11 @@ def generate_experiment(mapping: MappingInfo, config: Dict[str, Any], out_dir: P
     print(f"Wrote: {out_dir/'testbench_common.c'}")
     print(f"Wrote: {out_dir/'compile_bambu.sh'}")
     print(f"Wrote: {out_dir/'run_compare.sh'}")
-    _verify_sa_structure(spec, sa_c, out_dir.name, mapping=mapping, expected=expected)
+    # ctx is rebuilt here only to pass the accumulator's extra dims to the
+    # structure check; emit_kernel builds its own from the same inputs.
+    from codegen.conv.ctx import _build_sa_ctx as _bctx
+    _acc_extra = _bctx(mapping, bank, weight_budget_elems).acc_extra_specs
+    _verify_sa_structure(spec, sa_c, out_dir.name, extra_specs=_acc_extra,
+                         mapping=mapping, expected=expected)
     _cpu_golden_check(out_dir, out_dir.name)
     _mop_runtime_check(out_dir, out_dir.name, sa_c, expected)

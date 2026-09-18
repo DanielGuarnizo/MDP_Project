@@ -26,8 +26,8 @@
 #pragma HLS cache bundle = gmem_7 line_count = 32 line_size = 16 bus_size = 512 ways = 1 num_write_outstanding = 2 rep_policy = lru write_policy = wt
 
 // Internal scratchpads — filled once per top_level call from AXI ports
-static DTYPE gb_weight[4][4][3][6];
-static DTYPE gb_input[4][6][9];
+static DTYPE globalbuffer_weight[4][4][3][6];
+static DTYPE globalbuffer_input[4][6][9];
 void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0, DTYPE *dram_weight_p1, DTYPE *dram_output_p0, DTYPE *dram_output_p1, DTYPE *dram_output_p2, DTYPE *dram_output_p3, DTYPE *dram_output_p4, DTYPE *dram_output_p5, DTYPE *dram_output_p6, DTYPE *dram_output_p7)
 {
     // seq (all-nounroll) Eyeriss CONV — loop structure mirrors FF mapping hierarchy
@@ -48,9 +48,9 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0
             int _cb = _gc / 2;
             int _wa = (_gm * ((4 + 2 - 1) / 2) + _cb) * (3 * 6) + _gr * 6 + _gs;
             switch(weight_port_index) {
-              case 0: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p0[_wa]; break;
-              case 1: gb_weight[_gm][_gc][_gr][_gs] = dram_weight_p1[_wa]; break;
-              default: gb_weight[_gm][_gc][_gr][_gs] = 0.0f; break;
+              case 0: globalbuffer_weight[_gm][_gc][_gr][_gs] = dram_weight_p0[_wa]; break;
+              case 1: globalbuffer_weight[_gm][_gc][_gr][_gs] = dram_weight_p1[_wa]; break;
+              default: globalbuffer_weight[_gm][_gc][_gr][_gs] = 0.0f; break;
             }
           }
         }
@@ -65,9 +65,9 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0
           int _cb = _gc / 2;
           int _ia = _cb * (6 * 9) + _gr * 9 + _gw;
           switch(input_port_index) {
-            case 0: gb_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
-            case 1: gb_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
-            default: gb_input[_gc][_gr][_gw] = 0.0f; break;
+            case 0: globalbuffer_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
+            case 1: globalbuffer_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
+            default: globalbuffer_input[_gc][_gr][_gw] = 0.0f; break;
           }
         }
       }
@@ -83,10 +83,10 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0
         #pragma GCC nounroll
         for (int accumulator_dim_index = 0; accumulator_dim_index < 8; ++accumulator_dim_index) accumulator[accumulator_dim_index] = 0.0f;
 
-        // WRegister → C:2 (sequential)
+        // WRegister → C:2
         #pragma GCC nounroll
         for (int wregister_0 = 0; wregister_0 < 2; ++wregister_0) {
-          // WRegister → R:3 (sequential)
+          // WRegister → R:3
           #pragma GCC nounroll
           for (int wregister_1 = 0; wregister_1 < 3; ++wregister_1) {
             // SARows C:2 -- sequential (reduction)
@@ -102,8 +102,8 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0
                 for (int sacols_0 = 0; sacols_0 < 2; ++sacols_0) {  // Q:2
                   #pragma GCC nounroll
                   for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {  // M:4
-                    DTYPE weight_value = gb_weight[sacols_1][global_channel_index][wregister_1][s];
-                    DTYPE input_value = gb_input[global_channel_index][(globalbuffer_1 + wregister_1)][output_col_base + sacols_0 + s];
+                    DTYPE weight_value = globalbuffer_weight[sacols_1][global_channel_index][wregister_1][s];
+                    DTYPE input_value = globalbuffer_input[global_channel_index][(globalbuffer_1 + wregister_1)][output_col_base + sacols_0 + s];
                     accumulator[sacols_0*4 + sacols_1] += weight_value * input_value;
                   }  // sacols_1 (M:4)
                 }  // sacols_0 (Q:2)

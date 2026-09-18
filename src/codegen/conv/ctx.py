@@ -48,6 +48,8 @@ class _SACtx:
     hoist_budget_elems: int     # per-device cap that decided it
     hoist_reason: str           # human-readable decision, printed by checks
     # --- FF-ordered temporal nest (see _build_sa_ctx) ---
+    buf_level: Any             # FF level the on-chip scratchpads implement
+    buf_prefix: str            # its lowercased name, used for bram_*/globalbuffer_*
     ff_nest: List              # every temporal loop, in FF level order
     ff_roles: List             # 'out' | 'red', positionally parallel to ff_nest
     ff_acc_reset_pos: int      # gb_output is zeroed just above this position
@@ -180,6 +182,14 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
     output_ports = bank.output_ports
     folding_depth = math.ceil(n_out / output_ports)
 
+    # On-chip scratchpad prefix, named after the FF level it implements, so the
+    # generated C is consistent with the architecture: "bram_*" on
+    # alveo-u55c-conv (whose buffer level is BRAM), "globalbuffer_*" on
+    # eyeriss-conv. The old fixed "gb_*" prefix named a GlobalBuffer that the
+    # u55c architecture does not have.
+    buf_level = outer_mem[-1] if outer_mem else None
+    buf_prefix = buf_level.lower().replace(" ", "") if buf_level else "buf"
+
     # ---- FF-ordered temporal nest ------------------------------------------
     # The generator historically emitted loops by ROLE (all output dims, then
     # all reduction dims), which is NOT FactorFlow's level order. FF chooses
@@ -222,7 +232,13 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
             inner_run_start -= 1
         outer_red_pos = [i for i in _red_pos if i < inner_run_start]
     else:
-        inner_run_start = inner_run_end = len(ff_nest)
+        # No reduction loop anywhere in the temporal nest (all reduction dims are
+        # spatial, or the workload has none). Represent the run as EMPTY:
+        # range(start, end+1) must yield nothing, so end = start - 1. Setting
+        # both to len(ff_nest) made range() index one past the end (IndexError
+        # on eyeriss ex4).
+        inner_run_start = len(ff_nest)
+        inner_run_end = inner_run_start - 1
         outer_red_pos = []
 
     # gb_output must span every output loop inside the OUTERMOST reduction loop.
@@ -289,6 +305,7 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
         hoist_tile_elems=hoist_tile_elems,
         hoist_budget_elems=budget,
         hoist_reason=hoist_reason,
+        buf_level=buf_level, buf_prefix=buf_prefix,
         ff_nest=ff_nest, ff_roles=_roles,
         ff_acc_reset_pos=ff_acc_reset_pos,
         ff_inner_run=(inner_run_start, inner_run_end),
