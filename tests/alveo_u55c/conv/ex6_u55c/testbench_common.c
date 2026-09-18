@@ -271,10 +271,11 @@ int main() {
         for (int q = 0; q < 6; ++q) {
 
           int local_filter_index = m % 4;
-          int sacols_1 = local_filter_index;
+          int sarows_1 = local_filter_index / 2;
+          int sacols_1 = local_filter_index % 2;
           int local_col_index = q % 6;
           int sacols_0 = local_col_index;
-          int output_bank_index = sacols_0*4 + sacols_1;
+          int output_bank_index = sarows_1*12 + sacols_0*2 + sacols_1;
           int output_filter_tile = m / 4;
           int output_col_tile = q / 6;
           int output_row_tile = p;

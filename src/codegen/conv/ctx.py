@@ -47,6 +47,14 @@ class _SACtx:
     hoist_tile_elems: int       # weight_tile element count if hoisted
     hoist_budget_elems: int     # per-device cap that decided it
     hoist_reason: str           # human-readable decision, printed by checks
+    # --- FF-ordered temporal nest (see _build_sa_ctx) ---
+    ff_nest: List              # every temporal loop, in FF level order
+    ff_roles: List             # 'out' | 'red', positionally parallel to ff_nest
+    ff_acc_reset_pos: int      # gb_output is zeroed just above this position
+    ff_inner_run: tuple        # (start, end) of the innermost contiguous reduction run
+    gb_out_specs: List         # output loops gb_output must span
+    gb_out_elems: int          # its element count
+    acc_extra_specs: List      # output loops inside the inner reduction run
 
 
 # Default on-chip budget for a hoisted weight_tile, in DTYPE elements.
@@ -79,7 +87,8 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
 
     outer_mem, _fanout, inner_mem = _classify_levels(mapping)
     tiling = mapping.tiling
-    _OUTPUT_DIMS = {'M', 'P', 'Q'}
+    _OUTPUT_DIMS = {"M", "P", "Q"}
+    _REDUCTION_DIMS = {"C", "R", "S"}
 
     outer_q_terms: list = []; outer_p_terms: list = []; outer_m_terms: list = []
     outer_c_terms: list = []; outer_s_terms: list = []; outer_r_terms: list = []
@@ -171,6 +180,61 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
     output_ports = bank.output_ports
     folding_depth = math.ceil(n_out / output_ports)
 
+    # ---- FF-ordered temporal nest ------------------------------------------
+    # The generator historically emitted loops by ROLE (all output dims, then
+    # all reduction dims), which is NOT FactorFlow's level order. FF chooses
+    # permutations specifically to maximise per-level reuse, so discarding the
+    # order discards part of what the mapper optimised -- and it makes any
+    # per-level quantity ambiguous (the BRAM level's own loops can even end up
+    # non-adjacent: for ex12_u55c the role-based nest split bram_0(S:3) into the
+    # reduction group and bram_1(P:14) into the output group).
+    #
+    # ff_nest is every TEMPORAL loop (outer_mem + inner_mem + OutRegister) in
+    # FF's level order; within a level, FF's own dataflow order is preserved
+    # because ff_parser builds tiling dicts in print order.
+    _lvl_rank = {l: i for i, l in enumerate(mapping.spatial_levels)}
+    # Sort by (level, position WITHIN the level). The within-level index is the
+    # numeric suffix of the loop variable, which ctx assigns from level_ctr in
+    # tiling-dict order -- and ff_parser builds those dicts in FF's own print
+    # order, i.e. FF's dataflow order. Sorting by level alone is NOT enough: the
+    # input lists group all output dims before all reduction dims, which would
+    # emit ex12_u55c's BRAM as (P:14, S:3) when FF specified (S:3, P:14) --
+    # inverting the very order this function exists to preserve, and changing
+    # gb_output from 7,168 elements to 512.
+    def _within(s):
+        tail = s[0].rsplit('_', 1)[-1]
+        return int(tail) if tail.isdigit() else 0
+    ff_nest = sorted(list(outer_out_specs) + list(outer_red_specs) + list(inner_loop_specs),
+                     key=lambda s: (_lvl_rank.get(s[4], 99), _within(s)))
+    _roles = ['red' if s[3] in _REDUCTION_DIMS else 'out' for s in ff_nest]
+
+    # Accumulation happens at TWO levels, mirroring FF's own hierarchy:
+    #   - the innermost CONTIGUOUS run of reduction loops accumulates in the
+    #     per-PE register accumulator;
+    #   - any reduction loop OUTSIDE that run needs partial sums to survive it,
+    #     which is what FF models as output traffic at the buffer level
+    #     (ex12_u55c: BRAM Out_R = Out_W = 602,112 = 200,704 x 3 passes).
+    _red_pos = [i for i, r in enumerate(_roles) if r == 'red']
+    if _red_pos:
+        inner_run_end = _red_pos[-1]
+        inner_run_start = inner_run_end
+        while inner_run_start - 1 in _red_pos:
+            inner_run_start -= 1
+        outer_red_pos = [i for i in _red_pos if i < inner_run_start]
+    else:
+        inner_run_start = inner_run_end = len(ff_nest)
+        outer_red_pos = []
+
+    # gb_output must span every output loop inside the OUTERMOST reduction loop.
+    ff_acc_reset_pos = outer_red_pos[0] if outer_red_pos else inner_run_start
+    gb_out_specs = [s for i, s in enumerate(ff_nest)
+                    if i > ff_acc_reset_pos and _roles[i] == 'out']
+    # the per-PE accumulator spans output loops inside the inner reduction run
+    acc_extra_specs = [s for i, s in enumerate(ff_nest)
+                       if i > inner_run_end and _roles[i] == 'out']
+    _sa_out = math.prod(f for dm, f, _ in spec.all_dims if dm in _OUTPUT_DIMS) or 1
+    gb_out_elems = math.prod(s[1] for s in gb_out_specs) * _sa_out
+
     # ---- weight-preload hoist decision ----
     # The preload is invariant in exactly the P/Q loops. Hoisting it above them
     # removes the redundant re-fills, but the tile must then hold every value
@@ -225,4 +289,9 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
         hoist_tile_elems=hoist_tile_elems,
         hoist_budget_elems=budget,
         hoist_reason=hoist_reason,
+        ff_nest=ff_nest, ff_roles=_roles,
+        ff_acc_reset_pos=ff_acc_reset_pos,
+        ff_inner_run=(inner_run_start, inner_run_end),
+        gb_out_specs=gb_out_specs, gb_out_elems=gb_out_elems,
+        acc_extra_specs=acc_extra_specs,
     )
