@@ -79,19 +79,26 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
       }
     }
 
-    // ---- GlobalBuffer input preload: in_ideal = 4*8*6 AXI reads ----
+    // ---- input tile preload: [4][8][6] = 192 elems (full tensor would be 192) ----
     for (int _gc = 0; _gc < 4; ++_gc) {
       for (int _gr = 0; _gr < 8; ++_gr) {
         for (int _gw = 0; _gw < 6; ++_gw) {
-          int input_port_index = _gc % 4;
-          int _cb = _gc / 4;
-          int _ia = _cb * (8 * 6) + _gr * 6 + _gw;
-          switch(input_port_index) {
-            case 0: globalbuffer_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
-            case 1: globalbuffer_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
-            case 2: globalbuffer_input[_gc][_gr][_gw] = dram_input_p2[_ia]; break;
-            case 3: globalbuffer_input[_gc][_gr][_gw] = dram_input_p3[_ia]; break;
-            default: globalbuffer_input[_gc][_gr][_gw] = 0.0f; break;
+          int _sr = _gr;   // global input row
+          int _sw = _gw;   // global input col
+          if (_sr < 8 && _sw < 6) {
+            int _sc = _gc;   // global channel
+            int input_port_index = _sc % 4;
+            int _cb = _sc / 4;
+            int _ia = _cb * (8 * 6) + _sr * 6 + _sw;
+            switch(input_port_index) {
+              case 0: globalbuffer_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
+              case 1: globalbuffer_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
+              case 2: globalbuffer_input[_gc][_gr][_gw] = dram_input_p2[_ia]; break;
+              case 3: globalbuffer_input[_gc][_gr][_gw] = dram_input_p3[_ia]; break;
+              default: globalbuffer_input[_gc][_gr][_gw] = 0.0f; break;
+            }
+          } else {
+            globalbuffer_input[_gc][_gr][_gw] = 0.0f;  // halo past the edge
           }
         }
       }
@@ -111,6 +118,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
         #pragma GCC nounroll
         for (int c = 0; c < 4; ++c) {
           int global_channel_index = c;
+          int local_channel_index = c;
           int output_col_base = 0;
 
           // SARows S:1
@@ -123,7 +131,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
                 #pragma GCC nounroll
                 for (int sacols_1 = 0; sacols_1 < 2; ++sacols_1) {  // M:2
                   DTYPE weight_value = globalbuffer_weight[sarows_1*2 + sacols_1][global_channel_index][wregister_0][s];
-                  DTYPE input_value = globalbuffer_input[global_channel_index][(globalbuffer_0 + wregister_0)][output_col_base + sacols_0 + s];
+                  DTYPE input_value = globalbuffer_input[local_channel_index][(globalbuffer_0 + wregister_0)][output_col_base + sacols_0 + s];
                   accumulator[sarows_1*12 + sacols_0*2 + sacols_1] += weight_value * input_value;
                 }  // sacols_1 (M:2)
               }  // sacols_0 (Q:6)

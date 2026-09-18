@@ -63,19 +63,26 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
       }
     }
 
-    // ---- GlobalBuffer input preload: in_ideal = 4*4*4 AXI reads ----
+    // ---- input tile preload: [4][4][4] = 64 elems (full tensor would be 64) ----
     for (int _gc = 0; _gc < 4; ++_gc) {
       for (int _gr = 0; _gr < 4; ++_gr) {
         for (int _gw = 0; _gw < 4; ++_gw) {
-          int input_port_index = _gc % 4;
-          int _cb = _gc / 4;
-          int _ia = _cb * (4 * 4) + _gr * 4 + _gw;
-          switch(input_port_index) {
-            case 0: dram_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
-            case 1: dram_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
-            case 2: dram_input[_gc][_gr][_gw] = dram_input_p2[_ia]; break;
-            case 3: dram_input[_gc][_gr][_gw] = dram_input_p3[_ia]; break;
-            default: dram_input[_gc][_gr][_gw] = 0.0f; break;
+          int _sr = _gr;   // global input row
+          int _sw = _gw;   // global input col
+          if (_sr < 4 && _sw < 4) {
+            int _sc = _gc;   // global channel
+            int input_port_index = _sc % 4;
+            int _cb = _sc / 4;
+            int _ia = _cb * (4 * 4) + _sr * 4 + _sw;
+            switch(input_port_index) {
+              case 0: dram_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
+              case 1: dram_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
+              case 2: dram_input[_gc][_gr][_gw] = dram_input_p2[_ia]; break;
+              case 3: dram_input[_gc][_gr][_gw] = dram_input_p3[_ia]; break;
+              default: dram_input[_gc][_gr][_gw] = 0.0f; break;
+            }
+          } else {
+            dram_input[_gc][_gr][_gw] = 0.0f;  // halo past the edge
           }
         }
       }
@@ -91,11 +98,12 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
         #pragma GCC nounroll
         for (int accumulator_dim_index = 0; accumulator_dim_index < 8; ++accumulator_dim_index) accumulator[accumulator_dim_index] = 0.0f;
 
-        int filter_row_offset = 0;  // R=1 or no inner sequential R loop
+        int filter_row_offset = 0;  // R=1: no R loop at any level
         // SARows C:4 -- sequential (reduction)
         #pragma GCC nounroll
         for (int c = 0; c < 4; ++c) {
           int global_channel_index = c;
+          int local_channel_index = c;
           int output_col_base = 0;
 
           // SARows S:1
@@ -106,7 +114,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
               #pragma GCC nounroll
               for (int sacols_0 = 0; sacols_0 < 4; ++sacols_0) {  // Q:4
                 DTYPE weight_value = dram_weight[(outregister_0 * 2 + (sarows_1))][global_channel_index][filter_row_offset][s];
-                DTYPE input_value = dram_input[global_channel_index][(dram_0 + filter_row_offset)][output_col_base + sacols_0 + s];
+                DTYPE input_value = dram_input[local_channel_index][(dram_0 + filter_row_offset)][output_col_base + sacols_0 + s];
                 accumulator[sarows_1*4 + sacols_0] += weight_value * input_value;
               }  // sacols_0 (Q:4)
             }  // sarows_1 (M:2)

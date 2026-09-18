@@ -1,0 +1,125 @@
+-------- architecture --------
+Architecture: alveo-u55c-conv
+-------- computation  --------
+Computation: {M: 4, P: 4, Q: 4, C: 8, R: 3, S: 3}
+Coupling: dims: MPQCRS, in_coupling: [C][P+R][Q+S], w_coupling: [M][C][R][S], out_coupling: [M][P][Q]
+Bias present: False
+------------------------------
+----- running FactorFlow -----
+------------------------------
+
+Threads: 8
+INFO: forcefully updating setting ITERATE_AMOUNTS to True
+INFO: forcefully updating setting STEPS_TO_EXPLORE to 4
+INFO: forcefully updating setting CO_OPT_STEPS_TO_EXPLORE to 2
+INFO: forcefully updating setting INITIAL_STEPS_TO_EXPLORE to 2
+INFO: forcefully updating setting LOCAL_SEARCH_SPATIAL_LEVELS to True
+INFO: forcefully updating setting CO_OPT_LIMIT_NEXT_STEP_DST_TO_CURRENT_SRC to True
+INFO: forcefully updating setting NO_CONSTRAINTS_CHECK_DURING_MULTISTEP to True
+INFO: --> the cause of this is the presence of Fanout levels (SACols, SARows) with multiple mapped dimensions (['Q', 'M'], ['S', 'C', 'M']). Runtime might increase slightly...
+INFO: forcefully updating setting SPATIAL_STEPS_TO_EXPLORE to 4
+INFO: forcefully updating setting SPATIAL_ITERATE_AMOUNTS to True
+WARNING: running on a Python version without free-threading (GIL enabled), this program relies heavily on true multithreading, thus expect a severe performance hit with your current setup. Consider updating to Python 3.13t or newer.
+INFO: running multithreaded with THREADS_COUNT = 8
+
+-------- factorFlow --------
+Initial condition (Wart: 3.774e-10):
+DRAM ----------> M: 4, P: 4, Q: 4, C: 8, R: 3, S: 3
+BRAM ----------
+SACols --------
+SARows --------
+InRegister ----
+WRegister -----
+OutRegister ---
+Compute -------
+
+Starting FactorFlow tiling optimization:
+
+-- local search of spatial levels --
+Stopping with current Wart: 3.774e-10, while best choice is: 3.504e-14
+-- local search of memory levels --
+┌ Moving DRAM --M:4--> OutRegister
+└ Moving DRAM --P:4--> BRAM
+┌ Moving DRAM --R:3--> WRegister
+└ Moving DRAM --Q:4--> BRAM
+┌ Moving DRAM --S:3--> BRAM
+└ Moving DRAM --C:8--> WRegister
+Stopping with current Wart: 4.341e-09, while best choice is: 4.233e-09
+-- spatial-memory levels co-optimization --
+╶ Moving WRegister --C:8--> SARows
+╶ Moving OutRegister --M:4--> SACols
+┌ Moving SACols --M:2--> SARows
+└ Moving BRAM --Q:4--> SACols
+┌ Moving BRAM --S:3--> SARows
+└ Moving WRegister --R:3--> BRAM
+╶ Moving SARows --M:2--> SACols
+Stopping with current Wart: 1.793e-04, while best choice is: 9.962e-05
+
+Final condition:
+Wart: 1.793e-04
+EDP: 4.820e-06 (J*cycle)
+DRAM ----------
+BRAM ----------> R: 3, P: 4
+SACols --------> Q: 4, M: 4
+SARows --------> S: 3, C: 8
+InRegister ----
+WRegister -----
+OutRegister ---
+Compute -------
+
+Visited mappings: 2052
+
+Performed moves: 13
+
+Finished in: 7.510s
+
+Best mapping found with:
+	Wart: 1.793e-04
+	EDP: 4.820e-06 (J*cycle)
+	Energy: 1.260e-01 (uJ)
+	Latency: 3.825e+01 (cc)
+
+Mapping:
+DRAM ----------
+BRAM ----------> R: 3, P: 4
+SACols --------> Q: 4, M: 4
+SARows --------> S: 3, C: 8
+InRegister ----
+WRegister -----
+OutRegister ---
+Compute -------
+
+Final MOPs per memory level:
+DRAM:		Out_R = 0 (reads) + 0 (drains), Out_W = 64 (updates) + 0 (fills)
+DRAM:		288 In_R, 288 W_R, 0 Our_R, 576 Tot_R,
+		0 In_W, 0 W_W, 64 Out_W, 64 Tot_W
+BRAM:		Out_R = 128 (reads) + 64 (drains), Out_W = 192 (updates) + 0 (fills)
+BRAM:		1152 In_R, 288 W_R, 192 Our_R, 1632 Tot_R,
+		288 In_W, 288 W_W, 192 Out_W, 768 Tot_W
+InRegister:	4608 In_R, 0 W_R, 0 Our_R, 4608 Tot_R,
+		4608 In_W, 0 W_W, 0 Out_W, 4608 Tot_W
+WRegister:	0 In_R, 4608 W_R, 0 Our_R, 4608 Tot_R,
+		0 In_W, 1152 W_W, 0 Out_W, 1152 Tot_W
+OutRegister:	Out_R = 3072 (reads) + 4608 (drains), Out_W = 4608 (updates) + 3072 (fills)
+OutRegister:	0 In_R, 0 W_R, 7680 Our_R, 7680 Tot_R,
+		0 In_W, 0 W_W, 7680 Out_W, 7680 Tot_W
+Totals:		19104 R, 14272 W, 33376 Tot
+Energy:		0.126 uJ
+
+Final Latency per level:
+DRAM:		38cc RD and 14cc FU Latency, 15.1 R and 4.6 W Bandwidth,
+		48.000 R and 5.333 U and 0.000 F and 0.000 D Ideal Bandwidth,
+		12cc per Tile, 26 Stall Cycles
+BRAM:		12cc RD and 12cc FU Latency, 1512.0 R and 1512.0 W Bandwidth,
+		130.667 R and 16.000 U and 48.000 F and 5.333 D Ideal Bandwidth,
+		1cc per Tile, 0 Stall Cycles
+InRegister:	12cc RD and 12cc FU Latency, 2.0 R and 2.0 W Bandwidth,
+		1.000 R and 0.000 U and 1.000 F and 0.000 D Ideal Bandwidth,
+		1cc per Tile, 0 Stall Cycles
+WRegister:	12cc RD and 12cc FU Latency, 2.0 R and 2.0 W Bandwidth,
+		1.000 R and 0.000 U and 0.250 F and 0.000 D Ideal Bandwidth,
+		1cc per Tile, 0 Stall Cycles
+OutRegister:	12cc RD and 12cc FU Latency, 2.0 R and 2.0 W Bandwidth,
+		0.667 R and 1.000 U and 0.667 F and 1.000 D Ideal Bandwidth,
+		1cc per Tile, 0 Stall Cycles
+Max Latency:	38cc of level DRAM

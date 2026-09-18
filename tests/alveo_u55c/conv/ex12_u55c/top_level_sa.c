@@ -79,7 +79,7 @@
 
 // Internal scratchpads — filled once per top_level call from AXI ports
 static DTYPE bram_weight[64][64][3][3];
-static DTYPE bram_input[64][58][58];
+static DTYPE bram_input[64][16][10];
 // Partial sums across the outermost reduction loop -- 7168 elems
 // (28672 B). Required by FF's loop order; see _emit_buf_output_decl.
 static DTYPE bram_output[14][2][4][8][8];
@@ -130,36 +130,6 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
       }
     }
 
-    // ---- GlobalBuffer input preload: in_ideal = 64*58*58 AXI reads ----
-    for (int _gc = 0; _gc < 64; ++_gc) {
-      for (int _gr = 0; _gr < 58; ++_gr) {
-        for (int _gw = 0; _gw < 58; ++_gw) {
-          int input_port_index = _gc % 16;
-          int _cb = _gc / 16;
-          int _ia = _cb * (58 * 58) + _gr * 58 + _gw;
-          switch(input_port_index) {
-            case 0: bram_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
-            case 1: bram_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
-            case 2: bram_input[_gc][_gr][_gw] = dram_input_p2[_ia]; break;
-            case 3: bram_input[_gc][_gr][_gw] = dram_input_p3[_ia]; break;
-            case 4: bram_input[_gc][_gr][_gw] = dram_input_p4[_ia]; break;
-            case 5: bram_input[_gc][_gr][_gw] = dram_input_p5[_ia]; break;
-            case 6: bram_input[_gc][_gr][_gw] = dram_input_p6[_ia]; break;
-            case 7: bram_input[_gc][_gr][_gw] = dram_input_p7[_ia]; break;
-            case 8: bram_input[_gc][_gr][_gw] = dram_input_p8[_ia]; break;
-            case 9: bram_input[_gc][_gr][_gw] = dram_input_p9[_ia]; break;
-            case 10: bram_input[_gc][_gr][_gw] = dram_input_p10[_ia]; break;
-            case 11: bram_input[_gc][_gr][_gw] = dram_input_p11[_ia]; break;
-            case 12: bram_input[_gc][_gr][_gw] = dram_input_p12[_ia]; break;
-            case 13: bram_input[_gc][_gr][_gw] = dram_input_p13[_ia]; break;
-            case 14: bram_input[_gc][_gr][_gw] = dram_input_p14[_ia]; break;
-            case 15: bram_input[_gc][_gr][_gw] = dram_input_p15[_ia]; break;
-            default: bram_input[_gc][_gr][_gw] = 0.0f; break;
-          }
-        }
-      }
-    }
-
     // DRAM_0 = P:4
     #pragma GCC nounroll
     for (int dram_0 = 0; dram_0 < 4; ++dram_0) {
@@ -179,6 +149,43 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
                 for (int z_sacols_1 = 0; z_sacols_1 < 8; ++z_sacols_1) {
                   bram_output[z_bram_1][z_outregister_0][z_sarows_1][z_sacols_0][z_sacols_1] = 0.0f;
                 }
+              }
+            }
+          }
+        }
+
+        // ---- input tile preload: [64][16][10] = 10240 elems (full tensor would be 215296) ----
+        for (int _gc = 0; _gc < 64; ++_gc) {
+          for (int _gr = 0; _gr < 16; ++_gr) {
+            for (int _gw = 0; _gw < 10; ++_gw) {
+              int _sr = (dram_0) * 14 + _gr;   // global input row
+              int _sw = (dram_1) * 8 + _gw;   // global input col
+              if (_sr < 58 && _sw < 58) {
+                int _sc = _gc;   // global channel
+                int input_port_index = _sc % 16;
+                int _cb = _sc / 16;
+                int _ia = _cb * (58 * 58) + _sr * 58 + _sw;
+                switch(input_port_index) {
+                  case 0: bram_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
+                  case 1: bram_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
+                  case 2: bram_input[_gc][_gr][_gw] = dram_input_p2[_ia]; break;
+                  case 3: bram_input[_gc][_gr][_gw] = dram_input_p3[_ia]; break;
+                  case 4: bram_input[_gc][_gr][_gw] = dram_input_p4[_ia]; break;
+                  case 5: bram_input[_gc][_gr][_gw] = dram_input_p5[_ia]; break;
+                  case 6: bram_input[_gc][_gr][_gw] = dram_input_p6[_ia]; break;
+                  case 7: bram_input[_gc][_gr][_gw] = dram_input_p7[_ia]; break;
+                  case 8: bram_input[_gc][_gr][_gw] = dram_input_p8[_ia]; break;
+                  case 9: bram_input[_gc][_gr][_gw] = dram_input_p9[_ia]; break;
+                  case 10: bram_input[_gc][_gr][_gw] = dram_input_p10[_ia]; break;
+                  case 11: bram_input[_gc][_gr][_gw] = dram_input_p11[_ia]; break;
+                  case 12: bram_input[_gc][_gr][_gw] = dram_input_p12[_ia]; break;
+                  case 13: bram_input[_gc][_gr][_gw] = dram_input_p13[_ia]; break;
+                  case 14: bram_input[_gc][_gr][_gw] = dram_input_p14[_ia]; break;
+                  case 15: bram_input[_gc][_gr][_gw] = dram_input_p15[_ia]; break;
+                  default: bram_input[_gc][_gr][_gw] = 0.0f; break;
+                }
+              } else {
+                bram_input[_gc][_gr][_gw] = 0.0f;  // halo past the edge
               }
             }
           }
@@ -232,7 +239,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
                     }  // sarows_1 (preload)
                   }  // sarows_0 (preload)
 
-                  int output_col_base = dram_1 * 8;
+                  int output_col_base = 0;
                   // ---- Phase 1b: preload inputs — 128 elems, no M loop ----
                   // input_tile[16][8]: M absent (input is M-independent)
                   DTYPE input_tile[16][8];
@@ -240,9 +247,9 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
                   for (int sarows_0 = 0; sarows_0 < 16; ++sarows_0) {
                     #pragma GCC unroll 8
                     for (int sacols_0 = 0; sacols_0 < 8; ++sacols_0) {
-                      int global_channel_index = (wregister_0 * 16 + (sarows_0));
+                      int local_channel_index = (wregister_0 * 16 + (sarows_0));
                       int input_col = output_col_base + sacols_0 + (bram_0 * 1 + (0));
-                      input_tile[sarows_0][sacols_0] = bram_input[global_channel_index][((dram_0 * 14 + bram_1) + wregister_1)][input_col];
+                      input_tile[sarows_0][sacols_0] = bram_input[local_channel_index][(bram_1 + wregister_1)][input_col];
                     }  // sacols_0 (input preload)
                   }  // sarows_0 (input preload)
 

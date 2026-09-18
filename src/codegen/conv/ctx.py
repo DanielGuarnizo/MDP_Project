@@ -49,6 +49,12 @@ class _SACtx:
     hoist_reason: str           # human-readable decision, printed by checks
     # --- FF-ordered temporal nest (see _build_sa_ctx) ---
     buf_level: Any             # FF level the on-chip scratchpads implement
+    buf_M: int; buf_C: int; buf_R: int; buf_S: int   # weight tile extents
+    buf_p_var: Any; buf_q_var: Any                   # tile-local P/Q index expressions
+    buf_p_base: Any; buf_q_base: Any                 # above-buffer part (which tile)
+    buf_c_var: Any; buf_c_base: Any                  # tile-local / above-buffer channel index
+    buf_P: int; buf_Q: int                           # output tile extents
+    buf_H: int; buf_W: int                           # input tile extents (with halo)
     buf_prefix: str            # its lowercased name, used for bram_*/globalbuffer_*
     ff_nest: List              # every temporal loop, in FF level order
     ff_roles: List             # 'out' | 'red', positionally parallel to ff_nest
@@ -93,6 +99,7 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
     _REDUCTION_DIMS = {"C", "R", "S"}
 
     outer_q_terms: list = []; outer_p_terms: list = []; outer_m_terms: list = []
+    _q_lvl: list = []; _p_lvl: list = []; _c_lvl: list = []   # owning level, parallel to the term lists
     outer_c_terms: list = []; outer_s_terms: list = []; outer_r_terms: list = []
     level_ctr: Dict[str, int] = {}
     outer_loop_specs: list = []
@@ -107,10 +114,10 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
             # boundary (the innermost outer_mem level). Everything below it is
             # what one buffer tile must hold.
             outer_loop_specs.append((vname, fac, f"{lvl}_{k} = {dim}:{fac}", dim, lvl))
-            if dim == "Q": outer_q_terms.append((vname, fac))
-            if dim == "P": outer_p_terms.append((vname, fac))
+            if dim == "Q": outer_q_terms.append((vname, fac)); _q_lvl.append(lvl)
+            if dim == "P": outer_p_terms.append((vname, fac)); _p_lvl.append(lvl)
             if dim == "M": outer_m_terms.append((vname, fac))
-            if dim == "C": outer_c_terms.append((vname, fac))
+            if dim == "C": outer_c_terms.append((vname, fac)); _c_lvl.append(lvl)
             if dim == "S": outer_s_terms.append((vname, fac))
             if dim == "R": outer_r_terms.append((vname, fac))
 
@@ -121,8 +128,8 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
             k = level_ctr.get("outregister", 0); level_ctr["outregister"] = k + 1
             vname = f"outregister_{k}"
             outer_loop_specs.append((vname, fac, f"OutRegister_{k} = {dim}:{fac}", dim, "OutRegister"))
-            if dim == "Q": outer_q_terms.append((vname, fac))
-            if dim == "P": outer_p_terms.append((vname, fac))
+            if dim == "Q": outer_q_terms.append((vname, fac)); _q_lvl.append("OutRegister")
+            if dim == "P": outer_p_terms.append((vname, fac)); _p_lvl.append("OutRegister")
             if dim == "M": outer_m_terms.append((vname, fac))
 
     outer_p_var, outer_p_factor = _composite_tile_expr(outer_p_terms)
@@ -189,6 +196,76 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
     # u55c architecture does not have.
     buf_level = outer_mem[-1] if outer_mem else None
     buf_prefix = buf_level.lower().replace(" ", "") if buf_level else "buf"
+
+    # Tile-LOCAL P/Q composites: the same mixed-radix expressions with the
+    # above-buffer terms removed. A loop at a level ABOVE the buffer selects
+    # WHICH tile is resident, not a position inside it, so indexing a tile-sized
+    # scratchpad with the full composite would run off the end.
+    # ex12_u55c: outer_p_var is "(dram_0 * 14 + bram_1)"; tile-local is "bram_1".
+    _above_lv = set(mapping.spatial_levels[:mapping.spatial_levels.index(buf_level)]) if buf_level else set()
+    _p_local = [tm for tm, lv in zip(outer_p_terms, _p_lvl) if lv not in _above_lv]
+    _q_local = [tm for tm, lv in zip(outer_q_terms, _q_lvl) if lv not in _above_lv]
+    buf_p_var, _ = _composite_tile_expr(_p_local)
+    buf_q_var, _ = _composite_tile_expr(_q_local)
+    # ...and the complementary ABOVE-buffer part, which selects WHICH tile is
+    # resident. The preload needs it to compute global source addresses:
+    #   global_row = buf_p_base * buf_P + local_row
+    _p_abv = [tm for tm, lv in zip(outer_p_terms, _p_lvl) if lv in _above_lv]
+    _q_abv = [tm for tm, lv in zip(outer_q_terms, _q_lvl) if lv in _above_lv]
+    buf_p_base, _ = _composite_tile_expr(_p_abv)
+    buf_q_base, _ = _composite_tile_expr(_q_abv)
+    # Channels need the same split. eyeriss-conv puts C:4 at DRAM, ABOVE the
+    # GlobalBuffer, so the channel index into a tile-sized scratchpad must drop
+    # that term too -- indexing [16] with a 0..63 expression runs off the end
+    # (21 golden mismatches on ex7/ex11/ex12). alveo-u55c-conv never exposed
+    # this: its DRAM carries only P and Q.
+    _c_local = [tm for tm, lv in zip(outer_c_terms, _c_lvl) if lv not in _above_lv]
+    _c_abv   = [tm for tm, lv in zip(outer_c_terms, _c_lvl) if lv in _above_lv]
+    buf_c_var, _ = _composite_tile_expr(_c_local)
+    buf_c_base, _ = _composite_tile_expr(_c_abv)
+
+    # ---- On-chip scratchpad tile sizes, from the mapping ------------------
+    # The generator used to allocate WHOLE TENSORS regardless of the mapping,
+    # because no level told it a tile size. With a buffer level declared, the
+    # tile is what sits AT OR BELOW that level -- dims carried by levels ABOVE
+    # it index which tile, not what is inside one.
+    #
+    # ex12_u55c (buffer = BRAM, only DRAM above it, carrying P:4 Q:7):
+    #   weight 36,864 -> 36,864   (M,C,R,S are all at/below BRAM: genuinely whole)
+    #   input 215,296 -> 10,240   (21x: P 56->14, Q 56->8)
+    #   TOTAL 259,328 -> 54,272   against a declared BRAM of 54,432.
+    # FF had already sized its mapping to fit; the codegen simply was not
+    # honouring it.
+    _above = set(mapping.spatial_levels[:mapping.spatial_levels.index(buf_level)]) if buf_level else set()
+    _ext = {}
+    for _l, _t in tiling.items():
+        if _l in _above:
+            continue
+        for _d, _f in _t.items():
+            _ext[_d] = _ext.get(_d, 1) * int(_f)
+    buf_M = _ext.get('M', 1); buf_C = _ext.get('C', 1)
+    buf_R = _ext.get('R', 1); buf_S = _ext.get('S', 1)
+    buf_P = _ext.get('P', 1); buf_Q = _ext.get('Q', 1)
+    # halo: a P tile of n rows with an R-tap filter touches n + R - 1 input rows
+    buf_H = buf_P + buf_R - 1
+    buf_W = buf_Q + buf_S - 1
+
+    # R and S must live at or below the buffer level. They set the input tile's
+    # halo (buf_H = buf_P + buf_R - 1, buf_W = buf_Q + buf_S - 1), so a split
+    # would make the tile too small while the compute still indexes it with the
+    # inner r/s loops -- a silent overflow.
+    #
+    # M is deliberately NOT guarded: the weight scratchpad is declared at FULL
+    # size and indexed globally, so a mapping that splits M across the buffer
+    # boundary (eyeriss ex7: DRAM carries Q:5, M:2, C:20) costs memory but is
+    # correct. C is handled by the tile-local channel index (buf_c_var).
+    if buf_R != R or buf_S != S:
+        _bad = "".join(d for d, a, b in (("R", buf_R, R), ("S", buf_S, S)) if a != b)
+        raise NotImplementedError(
+            f"input-tile halo along {_bad} is not implemented: the mapping places a "
+            f"filter dim above level {buf_level}, so the tile would be undersized "
+            f"while the compute still indexes it with the inner loops."
+        )
 
     # ---- FF-ordered temporal nest ------------------------------------------
     # The generator historically emitted loops by ROLE (all output dims, then
@@ -306,6 +383,11 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
         hoist_budget_elems=budget,
         hoist_reason=hoist_reason,
         buf_level=buf_level, buf_prefix=buf_prefix,
+        buf_M=buf_M, buf_C=buf_C, buf_R=buf_R, buf_S=buf_S,
+        buf_p_var=buf_p_var, buf_q_var=buf_q_var,
+        buf_p_base=buf_p_base, buf_q_base=buf_q_base,
+        buf_c_var=buf_c_var, buf_c_base=buf_c_base,
+        buf_P=buf_P, buf_Q=buf_Q, buf_H=buf_H, buf_W=buf_W,
         ff_nest=ff_nest, ff_roles=_roles,
         ff_acc_reset_pos=ff_acc_reset_pos,
         ff_inner_run=(inner_run_start, inner_run_end),

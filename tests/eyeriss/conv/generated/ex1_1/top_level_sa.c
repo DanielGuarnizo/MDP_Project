@@ -31,7 +31,7 @@
 
 // Internal scratchpads — filled once per top_level call from AXI ports
 static DTYPE globalbuffer_weight[4][4][3][3];
-static DTYPE globalbuffer_input[4][6][6];
+static DTYPE globalbuffer_input[4][6][4];
 void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2, DTYPE *dram_input_p3, DTYPE *dram_weight_p0, DTYPE *dram_weight_p1, DTYPE *dram_weight_p2, DTYPE *dram_weight_p3, DTYPE *dram_output_p0, DTYPE *dram_output_p1, DTYPE *dram_output_p2, DTYPE *dram_output_p3, DTYPE *dram_output_p4, DTYPE *dram_output_p5, DTYPE *dram_output_p6, DTYPE *dram_output_p7)
 {
     // SA (weight-preload) Eyeriss CONV — loop structure mirrors FF mapping hierarchy
@@ -67,27 +67,34 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
       }
     }
 
-    // ---- GlobalBuffer input preload: in_ideal = 4*6*6 AXI reads ----
-    for (int _gc = 0; _gc < 4; ++_gc) {
-      for (int _gr = 0; _gr < 6; ++_gr) {
-        for (int _gw = 0; _gw < 6; ++_gw) {
-          int input_port_index = _gc % 4;
-          int _cb = _gc / 4;
-          int _ia = _cb * (6 * 6) + _gr * 6 + _gw;
-          switch(input_port_index) {
-            case 0: globalbuffer_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
-            case 1: globalbuffer_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
-            case 2: globalbuffer_input[_gc][_gr][_gw] = dram_input_p2[_ia]; break;
-            case 3: globalbuffer_input[_gc][_gr][_gw] = dram_input_p3[_ia]; break;
-            default: globalbuffer_input[_gc][_gr][_gw] = 0.0f; break;
-          }
-        }
-      }
-    }
-
     // DRAM_0 = Q:2
     #pragma GCC nounroll
     for (int dram_0 = 0; dram_0 < 2; ++dram_0) {
+      // ---- input tile preload: [4][6][4] = 96 elems (full tensor would be 144) ----
+      for (int _gc = 0; _gc < 4; ++_gc) {
+        for (int _gr = 0; _gr < 6; ++_gr) {
+          for (int _gw = 0; _gw < 4; ++_gw) {
+            int _sr = _gr;   // global input row
+            int _sw = (dram_0) * 2 + _gw;   // global input col
+            if (_sr < 6 && _sw < 6) {
+              int _sc = _gc;   // global channel
+              int input_port_index = _sc % 4;
+              int _cb = _sc / 4;
+              int _ia = _cb * (6 * 6) + _sr * 6 + _sw;
+              switch(input_port_index) {
+                case 0: globalbuffer_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
+                case 1: globalbuffer_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
+                case 2: globalbuffer_input[_gc][_gr][_gw] = dram_input_p2[_ia]; break;
+                case 3: globalbuffer_input[_gc][_gr][_gw] = dram_input_p3[_ia]; break;
+                default: globalbuffer_input[_gc][_gr][_gw] = 0.0f; break;
+              }
+            } else {
+              globalbuffer_input[_gc][_gr][_gw] = 0.0f;  // halo past the edge
+            }
+          }
+        }
+      }
+
       // GlobalBuffer_0 = P:4
       #pragma GCC nounroll
       for (int globalbuffer_0 = 0; globalbuffer_0 < 4; ++globalbuffer_0) {
@@ -124,7 +131,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
             }  // sarows_1 (preload)
           }  // sarows_0 (preload)
 
-          int output_col_base = dram_0 * 2;
+          int output_col_base = 0;
           // ---- Phase 1b: preload inputs — 24 elems, no M loop ----
           // input_tile[3][4][2]: M absent (input is M-independent)
           DTYPE input_tile[3][4][2];
@@ -134,9 +141,9 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
             for (int sarows_1 = 0; sarows_1 < 4; ++sarows_1) {
               #pragma GCC unroll 2
               for (int sacols_0 = 0; sacols_0 < 2; ++sacols_0) {
-                int global_channel_index = (sarows_1);
+                int local_channel_index = (sarows_1);
                 int input_col = output_col_base + sacols_0 + sarows_0;
-                input_tile[sarows_0][sarows_1][sacols_0] = globalbuffer_input[global_channel_index][(globalbuffer_0 + wregister_0)][input_col];
+                input_tile[sarows_0][sarows_1][sacols_0] = globalbuffer_input[local_channel_index][(globalbuffer_0 + wregister_0)][input_col];
               }  // sacols_0 (input preload)
             }  // sarows_1 (input preload)
           }  // sarows_0 (input preload)

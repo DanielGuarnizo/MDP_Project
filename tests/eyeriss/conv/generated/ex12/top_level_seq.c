@@ -47,7 +47,7 @@
 
 // Internal scratchpads — filled once per top_level call from AXI ports
 static DTYPE globalbuffer_weight[64][64][3][3];
-static DTYPE globalbuffer_input[64][58][58];
+static DTYPE globalbuffer_input[16][58][30];
 // Partial sums across the outermost reduction loop -- 100352 elems
 // (401408 B). Required by FF's loop order; see _emit_buf_output_decl.
 static DTYPE globalbuffer_output[4][56][16][2][7][2];
@@ -80,22 +80,6 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0
       }
     }
 
-    // ---- GlobalBuffer input preload: in_ideal = 64*58*58 AXI reads ----
-    for (int _gc = 0; _gc < 64; ++_gc) {
-      for (int _gr = 0; _gr < 58; ++_gr) {
-        for (int _gw = 0; _gw < 58; ++_gw) {
-          int input_port_index = _gc % 2;
-          int _cb = _gc / 2;
-          int _ia = _cb * (58 * 58) + _gr * 58 + _gw;
-          switch(input_port_index) {
-            case 0: globalbuffer_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
-            case 1: globalbuffer_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
-            default: globalbuffer_input[_gc][_gr][_gw] = 0.0f; break;
-          }
-        }
-      }
-    }
-
     // DRAM_0 = Q:2
     #pragma GCC nounroll
     for (int dram_0 = 0; dram_0 < 2; ++dram_0) {
@@ -123,6 +107,29 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0
       // DRAM_1 = C:4
       #pragma GCC nounroll
       for (int dram_1 = 0; dram_1 < 4; ++dram_1) {
+        // ---- input tile preload: [16][58][30] = 27840 elems (full tensor would be 215296) ----
+        for (int _gc = 0; _gc < 16; ++_gc) {
+          for (int _gr = 0; _gr < 58; ++_gr) {
+            for (int _gw = 0; _gw < 30; ++_gw) {
+              int _sr = _gr;   // global input row
+              int _sw = (dram_0) * 28 + _gw;   // global input col
+              if (_sr < 58 && _sw < 58) {
+                int _sc = (dram_1) * 16 + _gc;   // global channel
+                int input_port_index = _sc % 2;
+                int _cb = _sc / 2;
+                int _ia = _cb * (58 * 58) + _sr * 58 + _sw;
+                switch(input_port_index) {
+                  case 0: globalbuffer_input[_gc][_gr][_gw] = dram_input_p0[_ia]; break;
+                  case 1: globalbuffer_input[_gc][_gr][_gw] = dram_input_p1[_ia]; break;
+                  default: globalbuffer_input[_gc][_gr][_gw] = 0.0f; break;
+                }
+              } else {
+                globalbuffer_input[_gc][_gr][_gw] = 0.0f;  // halo past the edge
+              }
+            }
+          }
+        }
+
         // GlobalBuffer_0 = Q:4
         #pragma GCC nounroll
         for (int globalbuffer_0 = 0; globalbuffer_0 < 4; ++globalbuffer_0) {
@@ -149,7 +156,8 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0
                   #pragma GCC nounroll
                   for (int c = 0; c < 2; ++c) {
                     int global_channel_index = dram_1 * 16 + wregister_0 * 2 + c;
-                    int output_col_base = (dram_0 * 4 + globalbuffer_0) * 7;
+                    int local_channel_index = wregister_0 * 2 + c;
+                    int output_col_base = globalbuffer_0 * 7;
 
                     // SARows S:3
                     #pragma GCC nounroll
@@ -161,7 +169,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_weight_p0
                           #pragma GCC nounroll
                           for (int sacols_1 = 0; sacols_1 < 2; ++sacols_1) {  // M:2
                             DTYPE weight_value = globalbuffer_weight[(outregister_0 * 4 + (sarows_2*2 + sacols_1))][global_channel_index][wregister_1][s];
-                            DTYPE input_value = globalbuffer_input[global_channel_index][(globalbuffer_1 + wregister_1)][output_col_base + sacols_0 + s];
+                            DTYPE input_value = globalbuffer_input[local_channel_index][(globalbuffer_1 + wregister_1)][output_col_base + sacols_0 + s];
                             accumulator[outregister_0][sarows_2*14 + sacols_0*2 + sacols_1] += weight_value * input_value;
                           }  // sacols_1 (M:2)
                         }  // sacols_0 (Q:7)

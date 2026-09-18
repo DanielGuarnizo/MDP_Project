@@ -129,6 +129,10 @@ def _weight_addr_exprs(ctx: _SACtx):
                if ctx.inner_c_var else f"({c_flat})")
     c_global_expr = (f"({ctx.outer_c_var} * {ctx.inner_c_factor * C_sa_total} + {c_inner[1:-1]})"
                      if ctx.outer_c_var else c_inner)
+    # Tile-local channel for the INPUT scratchpad: a C loop above the buffer
+    # picks which channel block is resident, not a position inside it.
+    c_local_expr = (f"({ctx.buf_c_var} * {ctx.inner_c_factor * C_sa_total} + {c_inner[1:-1]})"
+                    if ctx.buf_c_var else c_inner)
     s_total_expr = (f"({ctx.outer_s_var} * {S_sa_total} + ({s_flat}))"
                     if ctx.outer_s_var else s_flat)
     m_total_expr = (f"({ctx.outer_m_var} * {N_M_sp} + ({m_flat}))"
@@ -236,6 +240,10 @@ def _emit_sa_compute_body(ctx: _SACtx, r_var: str, indent: str,
                if ctx.inner_c_var else f"({c_flat})")
     c_global_expr = (f"({ctx.outer_c_var} * {ctx.inner_c_factor * C_sa_total} + {c_inner[1:-1]})"
                      if ctx.outer_c_var else c_inner)
+    # Tile-local channel for the INPUT scratchpad: a C loop above the buffer
+    # picks which channel block is resident, not a position inside it.
+    c_local_expr = (f"({ctx.buf_c_var} * {ctx.inner_c_factor * C_sa_total} + {c_inner[1:-1]})"
+                    if ctx.buf_c_var else c_inner)
 
     S_sa_total   = math.prod(f for _, f in s_sa_pairs) if s_sa_pairs else 1
     s_total_expr = (f"({ctx.outer_s_var} * {S_sa_total} + ({s_flat}))"
@@ -306,10 +314,13 @@ def _emit_sa_compute_body(ctx: _SACtx, r_var: str, indent: str,
     in_shape   = "".join(f"[{f}]" for _, f in non_m_pairs)
     in_idx_str = "".join(f"[{v}]" for v, _ in non_m_pairs)
     n_in_elems = math.prod(f for _, f in non_m_pairs) if non_m_pairs else 1
-    p_row = f"({ctx.outer_p_var} + {r_var})" if ctx.outer_p_var else r_var
+    # Tile-local: a loop ABOVE the buffer selects which tile is resident, not a
+    # position inside it, so the input scratchpad is indexed with buf_p_var /
+    # buf_q_var. Weights and the writeback keep the FULL composites.
+    p_row = f"({ctx.buf_p_var} + {r_var})" if ctx.buf_p_var else r_var
 
     lines += [
-        f"{indent}int output_col_base = {ctx.outer_q_var} * {N_Q_sp};" if ctx.outer_q_var else f"{indent}int output_col_base = 0;",
+        f"{indent}int output_col_base = {ctx.buf_q_var} * {N_Q_sp};" if ctx.buf_q_var else f"{indent}int output_col_base = 0;",
         f"{indent}// ---- Phase 1b: preload inputs — {n_in_elems} elems, no M loop ----",
         f"{indent}// input_tile{in_shape}: M absent (input is M-independent)",
         f"{indent}DTYPE input_tile{in_shape};",
@@ -319,9 +330,9 @@ def _emit_sa_compute_body(ctx: _SACtx, r_var: str, indent: str,
         lines += [f"{pre}#pragma GCC unroll {f}", f"{pre}for (int {v} = 0; {v} < {f}; ++{v}) {{"]
         pre += "  "
     lines += [
-        f"{pre}int global_channel_index = {c_global_expr};",
+        f"{pre}int local_channel_index = {c_local_expr};",
         f"{pre}int input_col = output_col_base + {q_flat} + {s_total_expr};",
-        f"{pre}input_tile{in_idx_str} = {ctx.buf_prefix}_input[global_channel_index][{p_row}][input_col];",
+        f"{pre}input_tile{in_idx_str} = {ctx.buf_prefix}_input[local_channel_index][{p_row}][input_col];",
     ]
     for v, _ in reversed(non_m_pairs):
         pre = pre[:-2]; lines.append(f"{pre}}}  // {v} (input preload)")
@@ -384,12 +395,21 @@ def _emit_seq_compute_body(ctx: _SACtx, r_var: str, indent: str) -> List[str]:
             if ctx.inner_c_var: parts.append(f"{ctx.inner_c_var} * {ctx.C_sa}")
             parts.append("c")
             lines.extend([f"{ind}  int global_channel_index = {' + '.join(parts)};"])
+            # tile-local channel for the INPUT scratchpad (see the SA path)
+            lparts = []
+            if ctx.buf_c_var: lparts.append(f"{ctx.buf_c_var} * {ctx.inner_c_factor * ctx.C_sa}")
+            if ctx.inner_c_var: lparts.append(f"{ctx.inner_c_var} * {ctx.C_sa}")
+            lparts.append("c")
+            lines.extend([f"{ind}  int local_channel_index = {' + '.join(lparts)};"])
         else:
-            lines.extend([f"{ind}  int global_channel_index = c;"])
-        q_rhs = f"{ctx.outer_q_var} * {ctx.N_Q_sp}" if ctx.outer_q_var else "0"
+            lines.extend([f"{ind}  int global_channel_index = c;",
+                          f"{ind}  int local_channel_index = c;"])
+        # tile-local, same reason as the SA path: a loop above the buffer
+        # selects WHICH tile is resident, not a position inside it.
+        q_rhs = f"{ctx.buf_q_var} * {ctx.N_Q_sp}" if ctx.buf_q_var else "0"
         lines.append(f"{ind}  int output_col_base = {q_rhs};")
 
-    p_row = f"({ctx.outer_p_var} + {r_var})" if ctx.outer_p_var else r_var
+    p_row = f"({ctx.buf_p_var} + {r_var})" if ctx.buf_p_var else r_var
 
     lines += [
         f"{indent}// SARows C:{ctx.C_sa} -- sequential (reduction)",
@@ -410,7 +430,7 @@ def _emit_seq_compute_body(ctx: _SACtx, r_var: str, indent: str) -> List[str]:
         seq += "  "
     lines += [
         f"{seq}DTYPE weight_value = {ctx.buf_prefix}_weight[{m_total}][global_channel_index][{r_var}][{s_seq_expr}];",
-        f"{seq}DTYPE input_value = {ctx.buf_prefix}_input[global_channel_index][{p_row}][output_col_base + {q_flat} + {s_seq_expr}];",
+        f"{seq}DTYPE input_value = {ctx.buf_prefix}_input[local_channel_index][{p_row}][output_col_base + {q_flat} + {s_seq_expr}];",
         f"{seq}accumulator{''.join(f'[{sp[0]}]' for sp in ctx.acc_extra_specs)}[{bank_expr}] += weight_value * input_value;",
     ]
     for (var, fac), (dim, _, _) in reversed(list(zip(out_loop_vars_f, spec.out_dims))):
@@ -506,7 +526,7 @@ def _emit_gb_static_decls(ctx: _SACtx) -> str:
     return (
         f"// Internal scratchpads — filled once per top_level call from AXI ports\n"
         f"static DTYPE {ctx.buf_prefix}_weight[{ctx.M}][{ctx.C}][{ctx.R}][{ctx.S}];\n"
-        f"static DTYPE {ctx.buf_prefix}_input[{ctx.C}][{ctx.H}][{ctx.W}];"
+        f"static DTYPE {ctx.buf_prefix}_input[{ctx.buf_C}][{ctx.buf_H}][{ctx.buf_W}];"
         + ("\n" + "\n".join(_emit_buf_output_decl(ctx)) if ctx.gb_out_specs else "")
     )
 
@@ -537,20 +557,42 @@ def _emit_weight_gb_preload(ctx: _SACtx, indent: str) -> List[str]:
 
 
 def _emit_input_gb_preload(ctx: _SACtx, indent: str) -> List[str]:
-    """Fill the on-chip input scratchpad from AXI input ports — exactly in_ideal = C*H*W AXI reads."""
+    """Fill ONE input tile from AXI, using global source addresses.
+
+    Emitted inside the buffer-level loops, so it reloads per tile instead of
+    staging the whole tensor once. Size comes from the mapping: everything at or
+    below the buffer level, plus the convolution halo (a P tile of n rows with an
+    R-tap filter touches n + R - 1 input rows).
+
+    ex12_u55c: [64][58][58] = 215,296 operands -> [64][16][10] = 10,240 (21x).
+    Global address = base * tile_extent + local, where `base` is the composite
+    over loops ABOVE the buffer -- those pick which tile is resident.
+    """
     ip = ctx.input_ports
+    p_base = f"({ctx.buf_p_base}) * {ctx.buf_P} + " if ctx.buf_p_base else ""
+    c_base = f"({ctx.buf_c_base}) * {ctx.buf_C} + " if ctx.buf_c_base else ""
+    q_base = f"({ctx.buf_q_base}) * {ctx.buf_Q} + " if ctx.buf_q_base else ""
     lines = [
-        f"{indent}// ---- GlobalBuffer input preload: in_ideal = {ctx.C}*{ctx.H}*{ctx.W} AXI reads ----",
-        f"{indent}for (int _gc = 0; _gc < {ctx.C}; ++_gc) {{",
-        f"{indent}  for (int _gr = 0; _gr < {ctx.H}; ++_gr) {{",
-        f"{indent}    for (int _gw = 0; _gw < {ctx.W}; ++_gw) {{",
-        f"{indent}      int input_port_index = _gc % {ip};",
-        f"{indent}      int _cb = _gc / {ip};",
-        f"{indent}      int _ia = _cb * ({ctx.H} * {ctx.W}) + _gr * {ctx.W} + _gw;",
+        f"{indent}// ---- input tile preload: [{ctx.buf_C}][{ctx.buf_H}][{ctx.buf_W}] "
+        f"= {ctx.buf_C * ctx.buf_H * ctx.buf_W} elems (full tensor would be "
+        f"{ctx.C * ctx.H * ctx.W}) ----",
+        f"{indent}for (int _gc = 0; _gc < {ctx.buf_C}; ++_gc) {{",
+        f"{indent}  for (int _gr = 0; _gr < {ctx.buf_H}; ++_gr) {{",
+        f"{indent}    for (int _gw = 0; _gw < {ctx.buf_W}; ++_gw) {{",
+        f"{indent}      int _sr = {p_base}_gr;   // global input row",
+        f"{indent}      int _sw = {q_base}_gw;   // global input col",
+        f"{indent}      if (_sr < {ctx.H} && _sw < {ctx.W}) {{",
+        f"{indent}        int _sc = {c_base}_gc;   // global channel",
+        f"{indent}        int input_port_index = _sc % {ip};",
+        f"{indent}        int _cb = _sc / {ip};",
+        f"{indent}        int _ia = _cb * ({ctx.H} * {ctx.W}) + _sr * {ctx.W} + _sw;",
     ]
     lines += _emit_input_port_switch("input_port_index", ip, "_ia",
-                                      f"{ctx.buf_prefix}_input[_gc][_gr][_gw]", "", f"{indent}      ")
+                                      f"{ctx.buf_prefix}_input[_gc][_gr][_gw]", "", f"{indent}        ")
     lines += [
+        f"{indent}      }} else {{",
+        f"{indent}        {ctx.buf_prefix}_input[_gc][_gr][_gw] = 0.0f;  // halo past the edge",
+        f"{indent}      }}",
         f"{indent}    }}",
         f"{indent}  }}",
         f"{indent}}}",
@@ -716,8 +758,9 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
     code.append("")
 
     indent = "    "
+    # Weights: no loop above the buffer carries a weight dim in the mappings we
+    # target, so the scratchpad holds the whole tensor and is filled once here.
     code.extend(_emit_weight_gb_preload(ctx, indent))
-    code.extend(_emit_input_gb_preload(ctx, indent))
 
     # ---- Emit the temporal nest in FACTORFLOW'S LEVEL ORDER ---------------
     # The generator used to emit loops by ROLE (all output dims, then all
@@ -753,6 +796,16 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
 
     def _open(i):
         nonlocal indent
+        # The input tile preload goes immediately before the FIRST buffer-level
+        # loop, whichever emission phase that falls in. It must come after every
+        # above-buffer loop (they select which tile is resident and appear in its
+        # address expressions) and before the buffer-level loops (it walks the
+        # whole tile via its own counters). Keying it off the loop index rather
+        # than a phase boundary matters: on eyeriss-conv the buffer starts BELOW
+        # the outermost reduction (nest dram_0(Q:2) dram_1(C:4) globalbuffer_0...),
+        # and emitting it at the phase boundary referenced dram_1 before it existed.
+        if i == _in_at:
+            code.extend(_emit_input_gb_preload(ctx, indent))
         v, f, c, _d, _l = nest[i]
         code.extend([f"{indent}// {c}", f"{indent}#pragma GCC nounroll",
                      f"{indent}for (int {v} = 0; {v} < {f}; ++{v}) {{"])
@@ -764,6 +817,14 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
         code.append(f"{indent}}}  // {nest[i][0]}")
 
     extra_pos = [i for i in range(run_end + 1, len(nest)) if ctx.ff_roles[i] == 'out']
+
+    # Input tile: load once per resident tile. It must sit AFTER the loops above
+    # the buffer (they select which tile) but BEFORE the buffer-level loops (the
+    # preload walks the whole tile via its own _gr/_gw counters, so repeating it
+    # inside them would reload the same data -- placing it one level too deep on
+    # ex12_u55c would cost 12M AXI reads against FF's 237,568).
+    _buf_pos = [i for i, sp in enumerate(nest) if sp[4] == ctx.buf_level]
+    _in_at = _buf_pos[0] if _buf_pos else len(nest)
 
     for i in range(reset):
         _open(i)
@@ -780,9 +841,38 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
     for i in extra_pos:
         _open(i)
 
-    r_var = ctx.inner_r_var or "filter_row_offset"
-    if not ctx.inner_r_var:
-        code.append(f"{indent}int filter_row_offset = 0;  // R=1 or no inner sequential R loop")
+    if _in_at >= len(nest):
+        code.extend(_emit_input_gb_preload(ctx, indent))
+
+    # ---- Temporal R index ------------------------------------------------
+    # FactorFlow may place R BELOW the SA (an inner_mem loop, e.g. WRegister
+    # R:3) or AT the buffer level (a temporal loop above the SA, e.g.
+    # alveo-u55c ex1/ex3/ex8: BRAM -> R:3). Only the inner one was ever wired
+    # up: with R at the buffer, the loop was emitted and iterated, but nothing
+    # connected it to the filter row, so every pass read row 0 and the kernel
+    # computed R x (r=0 term) instead of sum-over-r. Silent, plausible-looking
+    # wrong numbers -- 21 golden mismatches on all three shapes.
+    #
+    # S already had exactly this composition (`s_seq_expr` / `s_total_expr`);
+    # R did not. This is the same fusion, applied to R.
+    #
+    # The composed index is BOTH global and tile-local, because ctx's buf_R
+    # guard rejects a mapping that splits R above the buffer -- which is what
+    # the two consumers need: the weight subscript wants the global filter row,
+    # the input row `buf_p_var + r` wants the tile-local one.
+    _r_parts = []
+    if ctx.outer_r_var:
+        _r_parts.append(f"{ctx.outer_r_var} * {ctx.inner_r_factor}"
+                        if ctx.inner_r_factor > 1 else f"{ctx.outer_r_var}")
+    if ctx.inner_r_var:
+        _r_parts.append(f"{ctx.inner_r_var}")
+    if not _r_parts:
+        r_var = "filter_row_offset"
+        code.append(f"{indent}int filter_row_offset = 0;  // R=1: no R loop at any level")
+    elif len(_r_parts) == 1:
+        r_var = _r_parts[0]
+    else:
+        r_var = f"({' + '.join(_r_parts)})"
 
     code.extend(_emit_sa_compute_body(ctx, r_var, indent, hoisted=hoist) if unroll
                 else _emit_seq_compute_body(ctx, r_var, indent))
