@@ -231,14 +231,13 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
           }  // sacols_0 (reduction)
 
           // accumulate this pass into the partial-sum buffer
-          globalbuffer_output[outregister_0][0][0] += reduced_output[0][0];
-          globalbuffer_output[outregister_0][0][1] += reduced_output[0][1];
-          globalbuffer_output[outregister_0][1][0] += reduced_output[1][0];
-          globalbuffer_output[outregister_0][1][1] += reduced_output[1][1];
-          globalbuffer_output[outregister_0][2][0] += reduced_output[2][0];
-          globalbuffer_output[outregister_0][2][1] += reduced_output[2][1];
-          globalbuffer_output[outregister_0][3][0] += reduced_output[3][0];
-          globalbuffer_output[outregister_0][3][1] += reduced_output[3][1];
+          #pragma GCC unroll 4
+          for (int a_sacols_0 = 0; a_sacols_0 < 4; ++a_sacols_0) {
+            #pragma GCC unroll 2
+            for (int a_sacols_1 = 0; a_sacols_1 < 2; ++a_sacols_1) {
+              globalbuffer_output[outregister_0][a_sacols_0][a_sacols_1] += reduced_output[a_sacols_0][a_sacols_1];
+            }
+          }
 
         }  // outregister_0
         // drain partial-sum buffer -> DRAM (32 elems)
@@ -248,14 +247,24 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
           int output_row_tile = globalbuffer_0;
           int output_col_tile = dram_0;
           int output_dram_offset = (output_filter_tile * Ptiles + output_row_tile) * Qtiles + output_col_tile;
-          dram_output_p0[output_dram_offset] = globalbuffer_output[outregister_0][0][0];
-          dram_output_p1[output_dram_offset] = globalbuffer_output[outregister_0][0][1];
-          dram_output_p2[output_dram_offset] = globalbuffer_output[outregister_0][1][0];
-          dram_output_p3[output_dram_offset] = globalbuffer_output[outregister_0][1][1];
-          dram_output_p4[output_dram_offset] = globalbuffer_output[outregister_0][2][0];
-          dram_output_p5[output_dram_offset] = globalbuffer_output[outregister_0][2][1];
-          dram_output_p6[output_dram_offset] = globalbuffer_output[outregister_0][3][0];
-          dram_output_p7[output_dram_offset] = globalbuffer_output[outregister_0][3][1];
+          #pragma GCC unroll 4
+          for (int d_sacols_0 = 0; d_sacols_0 < 4; ++d_sacols_0) {
+            #pragma GCC unroll 2
+            for (int d_sacols_1 = 0; d_sacols_1 < 2; ++d_sacols_1) {
+              int output_bank = d_sacols_0*2 + d_sacols_1;
+              int output_port_index = output_bank % 8;
+              switch(output_port_index) {
+                case 0: dram_output_p0[output_dram_offset] = globalbuffer_output[outregister_0][d_sacols_0][d_sacols_1]; break;
+                case 1: dram_output_p1[output_dram_offset] = globalbuffer_output[outregister_0][d_sacols_0][d_sacols_1]; break;
+                case 2: dram_output_p2[output_dram_offset] = globalbuffer_output[outregister_0][d_sacols_0][d_sacols_1]; break;
+                case 3: dram_output_p3[output_dram_offset] = globalbuffer_output[outregister_0][d_sacols_0][d_sacols_1]; break;
+                case 4: dram_output_p4[output_dram_offset] = globalbuffer_output[outregister_0][d_sacols_0][d_sacols_1]; break;
+                case 5: dram_output_p5[output_dram_offset] = globalbuffer_output[outregister_0][d_sacols_0][d_sacols_1]; break;
+                case 6: dram_output_p6[output_dram_offset] = globalbuffer_output[outregister_0][d_sacols_0][d_sacols_1]; break;
+                case 7: dram_output_p7[output_dram_offset] = globalbuffer_output[outregister_0][d_sacols_0][d_sacols_1]; break;
+              }
+            }
+          }
         }
 
       }  // globalbuffer_0

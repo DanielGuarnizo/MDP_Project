@@ -149,22 +149,13 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
     #pragma GCC nounroll
     for (int bram_1 = 0; bram_1 < 4; ++bram_1) {
       // accumulate this pass into the partial-sum buffer
-      bram_output[bram_1][0][0] += accumulator[bram_1][0];
-      bram_output[bram_1][0][1] += accumulator[bram_1][1];
-      bram_output[bram_1][0][2] += accumulator[bram_1][2];
-      bram_output[bram_1][0][3] += accumulator[bram_1][3];
-      bram_output[bram_1][1][0] += accumulator[bram_1][4];
-      bram_output[bram_1][1][1] += accumulator[bram_1][5];
-      bram_output[bram_1][1][2] += accumulator[bram_1][6];
-      bram_output[bram_1][1][3] += accumulator[bram_1][7];
-      bram_output[bram_1][2][0] += accumulator[bram_1][8];
-      bram_output[bram_1][2][1] += accumulator[bram_1][9];
-      bram_output[bram_1][2][2] += accumulator[bram_1][10];
-      bram_output[bram_1][2][3] += accumulator[bram_1][11];
-      bram_output[bram_1][3][0] += accumulator[bram_1][12];
-      bram_output[bram_1][3][1] += accumulator[bram_1][13];
-      bram_output[bram_1][3][2] += accumulator[bram_1][14];
-      bram_output[bram_1][3][3] += accumulator[bram_1][15];
+      #pragma GCC unroll 4
+      for (int a_sacols_0 = 0; a_sacols_0 < 4; ++a_sacols_0) {
+        #pragma GCC unroll 4
+        for (int a_sacols_1 = 0; a_sacols_1 < 4; ++a_sacols_1) {
+          bram_output[bram_1][a_sacols_0][a_sacols_1] += accumulator[bram_1][a_sacols_0*4 + a_sacols_1];
+        }
+      }
 
     }  // bram_1
     // drain partial-sum buffer -> DRAM (64 elems)
@@ -174,22 +165,32 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
       int output_row_tile = bram_1;
       int output_col_tile = 0;
       int output_dram_offset = (output_filter_tile * Ptiles + output_row_tile) * Qtiles + output_col_tile;
-      dram_output_p0[output_dram_offset] = bram_output[bram_1][0][0];
-      dram_output_p1[output_dram_offset] = bram_output[bram_1][0][1];
-      dram_output_p2[output_dram_offset] = bram_output[bram_1][0][2];
-      dram_output_p3[output_dram_offset] = bram_output[bram_1][0][3];
-      dram_output_p4[output_dram_offset] = bram_output[bram_1][1][0];
-      dram_output_p5[output_dram_offset] = bram_output[bram_1][1][1];
-      dram_output_p6[output_dram_offset] = bram_output[bram_1][1][2];
-      dram_output_p7[output_dram_offset] = bram_output[bram_1][1][3];
-      dram_output_p8[output_dram_offset] = bram_output[bram_1][2][0];
-      dram_output_p9[output_dram_offset] = bram_output[bram_1][2][1];
-      dram_output_p10[output_dram_offset] = bram_output[bram_1][2][2];
-      dram_output_p11[output_dram_offset] = bram_output[bram_1][2][3];
-      dram_output_p12[output_dram_offset] = bram_output[bram_1][3][0];
-      dram_output_p13[output_dram_offset] = bram_output[bram_1][3][1];
-      dram_output_p14[output_dram_offset] = bram_output[bram_1][3][2];
-      dram_output_p15[output_dram_offset] = bram_output[bram_1][3][3];
+      #pragma GCC unroll 4
+      for (int d_sacols_0 = 0; d_sacols_0 < 4; ++d_sacols_0) {
+        #pragma GCC unroll 4
+        for (int d_sacols_1 = 0; d_sacols_1 < 4; ++d_sacols_1) {
+          int output_bank = d_sacols_0*4 + d_sacols_1;
+          int output_port_index = output_bank % 16;
+          switch(output_port_index) {
+            case 0: dram_output_p0[output_dram_offset] = bram_output[bram_1][d_sacols_0][d_sacols_1]; break;
+            case 1: dram_output_p1[output_dram_offset] = bram_output[bram_1][d_sacols_0][d_sacols_1]; break;
+            case 2: dram_output_p2[output_dram_offset] = bram_output[bram_1][d_sacols_0][d_sacols_1]; break;
+            case 3: dram_output_p3[output_dram_offset] = bram_output[bram_1][d_sacols_0][d_sacols_1]; break;
+            case 4: dram_output_p4[output_dram_offset] = bram_output[bram_1][d_sacols_0][d_sacols_1]; break;
+            case 5: dram_output_p5[output_dram_offset] = bram_output[bram_1][d_sacols_0][d_sacols_1]; break;
+            case 6: dram_output_p6[output_dram_offset] = bram_output[bram_1][d_sacols_0][d_sacols_1]; break;
+            case 7: dram_output_p7[output_dram_offset] = bram_output[bram_1][d_sacols_0][d_sacols_1]; break;
+            case 8: dram_output_p8[output_dram_offset] = bram_output[bram_1][d_sacols_0][d_sacols_1]; break;
+            case 9: dram_output_p9[output_dram_offset] = bram_output[bram_1][d_sacols_0][d_sacols_1]; break;
+            case 10: dram_output_p10[output_dram_offset] = bram_output[bram_1][d_sacols_0][d_sacols_1]; break;
+            case 11: dram_output_p11[output_dram_offset] = bram_output[bram_1][d_sacols_0][d_sacols_1]; break;
+            case 12: dram_output_p12[output_dram_offset] = bram_output[bram_1][d_sacols_0][d_sacols_1]; break;
+            case 13: dram_output_p13[output_dram_offset] = bram_output[bram_1][d_sacols_0][d_sacols_1]; break;
+            case 14: dram_output_p14[output_dram_offset] = bram_output[bram_1][d_sacols_0][d_sacols_1]; break;
+            case 15: dram_output_p15[output_dram_offset] = bram_output[bram_1][d_sacols_0][d_sacols_1]; break;
+          }
+        }
+      }
     }
 
 }

@@ -661,24 +661,38 @@ def _emit_buf_output_accumulate(ctx: _SACtx, unroll: bool, indent: str) -> List[
     Sources differ by path: the unrolled SA path has just run its reduction tree
     into `reduced_output`, while the sequential path accumulates straight into a
     flat `accumulator[]` and has no reduction tree at all.
+
+    EMITTED AS A LOOP NEST, not one statement per lane. The flat form cost
+    ex12_u55c (4096 PE) 3533 s in Bambu's Frontend::IrLowering against 0.93 s
+    for ex5_u55c (2560 PE) -- 3800x for 1.6x the PEs. The difference is that
+    ex12_u55c is the first kernel at scale with a partial-sum buffer at all, and
+    the flat form wrote 514 distinct constant-subscript accesses into a `static`
+    array; lowering those appears to be superlinear. _emit_buf_output_zero above
+    already used loops, which is why zeroing the same buffer was never slow.
+    The `#pragma GCC unroll` keeps the spatial lanes parallel, exactly as before.
     """
     if not ctx.gb_out_specs:
         return []
     spec = ctx.spec
-    factors = [f for _, f, _ in spec.out_dims]
+    out_v = [v for v, (dm, _, _) in zip(ctx.lvars, spec.all_dims) if dm in {'M', 'P', 'Q'}]
     bidx_pre = "".join(f"[{sp[0]}]" for sp in ctx.gb_out_specs)
+
     lines = [f"{indent}// accumulate this pass into the partial-sum buffer"]
-    for combo in iprod(*[range(f) for f in factors]):
-        bank = 0
-        for i, idx in enumerate(combo):
-            stride = 1
-            for j in range(i + 1, len(factors)):
-                stride *= factors[j]
-            bank += idx * stride
-        cidx = "".join(f"[{i}]" for i in combo)
+    cur = indent
+    for v, (_dm, fac, _l) in zip(out_v, spec.out_dims):
+        lines += [f"{cur}#pragma GCC unroll {fac}",
+                  f"{cur}for (int a_{v} = 0; a_{v} < {fac}; ++a_{v}) {{"]
+        cur += "  "
+    cidx = "".join(f"[a_{v}]" for v in out_v)
+    if unroll:
+        src = f"reduced_output{cidx}"
+    else:
         _ex = "".join(f"[{sp[0]}]" for sp in ctx.acc_extra_specs)
-        src = f"reduced_output{cidx}" if unroll else f"accumulator{_ex}[{bank}]"
-        lines.append(f"{indent}{ctx.buf_prefix}_output{bidx_pre}{cidx} += {src};")
+        bank = _mixed_radix([(f"a_{v}", f) for v, (_dm, f, _l) in zip(out_v, spec.out_dims)])
+        src = f"accumulator{_ex}[{bank}]"
+    lines.append(f"{cur}{ctx.buf_prefix}_output{bidx_pre}{cidx} += {src};")
+    for _ in out_v:
+        cur = cur[:-2]; lines.append(f"{cur}}}")
     lines.append("")
     return lines
 
@@ -712,17 +726,26 @@ def _emit_buf_output_drain(ctx: _SACtx, indent: str) -> List[str]:
         f"{cur}int output_dram_offset = (output_filter_tile * Ptiles + output_row_tile) * Qtiles + output_col_tile;",
     ]
     bidx_pre = "".join(f"[{s[0]}]" for s in ctx.gb_out_specs)
-    for combo in iprod(*[range(f) for f in factors]):
-        bank = 0
-        for i, idx in enumerate(combo):
-            stride = 1
-            for j in range(i + 1, len(factors)):
-                stride *= factors[j]
-            bank += idx * stride
-        port, fold_off = bank % op, bank // op
-        addr = "output_dram_offset" if fold == 1 else f"output_dram_offset * {fold} + {fold_off}"
-        val = f"{ctx.buf_prefix}_output{bidx_pre}{''.join(f'[{i}]' for i in combo)}"
-        lines.append(f"{cur}dram_output_p{port}[{addr}] = {val};")
+    # Loop nest rather than one store per lane, for the same reason as
+    # _emit_buf_output_accumulate: 256 flat constant-subscript reads of a static
+    # array is what made Bambu's IrLowering superlinear on ex12_u55c. The port a
+    # lane belongs to is now a runtime switch -- the same shape the AXI preloads
+    # already use -- so this emits `op` cases instead of one store per lane.
+    for v, (_dm, fac, _l) in zip(out_vars, spec.out_dims):
+        lines += [f"{cur}#pragma GCC unroll {fac}",
+                  f"{cur}for (int d_{v} = 0; d_{v} < {fac}; ++d_{v}) {{"]
+        cur += "  "
+    bank_expr = _mixed_radix([(f"d_{v}", f) for v, (_dm, f, _l) in zip(out_vars, spec.out_dims)])
+    val = f"{ctx.buf_prefix}_output{bidx_pre}" + "".join(f"[d_{v}]" for v in out_vars)
+    lines.append(f"{cur}int output_bank = {bank_expr};")
+    lines.append(f"{cur}int output_port_index = output_bank % {op};")
+    addr = "output_dram_offset" if fold == 1 else f"output_dram_offset * {fold} + output_bank / {op}"
+    lines.append(f"{cur}switch(output_port_index) {{")
+    for pi in range(op):
+        lines.append(f"{cur}  case {pi}: dram_output_p{pi}[{addr}] = {val}; break;")
+    lines.append(f"{cur}}}")
+    for _ in out_vars:
+        cur = cur[:-2]; lines.append(f"{cur}}}")
     for _ in ctx.gb_out_specs:
         cur = cur[:-2]; lines.append(f"{cur}}}")
     lines.append("")
