@@ -159,7 +159,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
                 #pragma GCC nounroll
                 for (int wregister_0 = 0; wregister_0 < 16; ++wregister_0) {
                   // OutRegister_0 = M:10
-                  #pragma GCC nounroll
+                  #pragma GCC unroll 10
                   for (int outregister_0 = 0; outregister_0 < 10; ++outregister_0) {
                     // ---- Phase 1: preload weights — 50 elems, no Q loop ----
                     // weight_tile[2][5][5]: level-indexed, Q absent (weight is Q-independent)
@@ -231,7 +231,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
                 }  // wregister_0
 
                 // OutRegister_0 = M:10
-                #pragma GCC nounroll
+                #pragma GCC unroll 10
                 for (int outregister_0 = 0; outregister_0 < 10; ++outregister_0) {
                   // ---- reduction: 100 acc → 10 outputs (10 inputs each) ----
                   DTYPE reduced_output[2][5];

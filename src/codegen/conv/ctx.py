@@ -76,6 +76,27 @@ class _SACtx:
 # accumulator that already scalarises cleanly on ex12_u55c (3,072 registers).
 _DEFAULT_WEIGHT_BUDGET_ELEMS = 8192
 
+# Cap on the per-PE accumulator, in DTYPE elements = N_PE * prod(acc_extra factors).
+#
+# The accumulator MUST live in registers: every access needs compile-time-constant
+# indices so GCC SRA scalarises it. That is why the acc_extra loops are emitted
+# `#pragma GCC unroll` (emit_kernel.py `_open`/`_emit_acc_init`) -- but unrolling
+# them also replicates the whole compute body and reduction tree once per
+# iteration, so a mapping with a large output loop inside the inner reduction run
+# multiplies BOTH the register count and the code size.
+#
+# Above this cap the mapping is not register-realisable on the device, and the
+# failure mode is silent and expensive: SRA gives up, Bambu puts the accumulator
+# in BRAM, every PE accumulate serialises through one memory port, and Bambu's
+# frontend goes quadratic on the resulting alias sets (measured on ex12_u55c
+# before this was fixed: 101,026,752 vuse entries, a 4.4 GB IR dump, and
+# VirtualAggregateDataFlowAnalysis running >31 h without finishing). Fail loudly
+# instead.
+#
+# 16,384 sits at 2x the largest current experiment (ex12_u55c: 4096 PE x M:2 =
+# 8,192) and well above the rest (eyeriss ex11/ex12: 2,688; ex5_u55c: 2,560).
+_DEFAULT_ACC_BUDGET_ELEMS = 16384
+
 
 def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
                   weight_budget_elems: int | None = None) -> _SACtx:
@@ -325,6 +346,18 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
     # the per-PE accumulator spans output loops inside the inner reduction run
     acc_extra_specs = [s for i, s in enumerate(ff_nest)
                        if i > inner_run_end and _roles[i] == 'out']
+    _acc_extra_fac = math.prod(s[1] for s in acc_extra_specs) if acc_extra_specs else 1
+    _acc_elems = spec.N_PE * _acc_extra_fac
+    if _acc_elems > _DEFAULT_ACC_BUDGET_ELEMS:
+        raise NotImplementedError(
+            f"accumulator would need {_acc_elems:,} registers "
+            f"(N_PE {spec.N_PE:,} x {_acc_extra_fac} from output loops "
+            f"{[s[0] for s in acc_extra_specs]} inside the inner reduction run), "
+            f"over the {_DEFAULT_ACC_BUDGET_ELEMS:,}-element budget. Unrolling those "
+            f"loops keeps the accumulator in registers but replicates the compute "
+            f"body {_acc_extra_fac}x; not unrolling them spills it to BRAM and "
+            f"serialises every PE accumulate. See _DEFAULT_ACC_BUDGET_ELEMS."
+        )
     _sa_out = math.prod(f for dm, f, _ in spec.all_dims if dm in _OUTPUT_DIMS) or 1
     gb_out_elems = math.prod(s[1] for s in gb_out_specs) * _sa_out
 

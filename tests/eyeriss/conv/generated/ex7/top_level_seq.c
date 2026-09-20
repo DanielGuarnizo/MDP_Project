@@ -144,7 +144,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
                 #pragma GCC nounroll
                 for (int wregister_0 = 0; wregister_0 < 16; ++wregister_0) {
                   // OutRegister_0 = M:10
-                  #pragma GCC nounroll
+                  #pragma GCC unroll 10
                   for (int outregister_0 = 0; outregister_0 < 10; ++outregister_0) {
                     // SARows C:5 -- sequential (reduction)
                     #pragma GCC nounroll
@@ -172,7 +172,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
                 }  // wregister_0
 
                 // OutRegister_0 = M:10
-                #pragma GCC nounroll
+                #pragma GCC unroll 10
                 for (int outregister_0 = 0; outregister_0 < 10; ++outregister_0) {
                   // accumulate this pass into the partial-sum buffer
                   #pragma GCC unroll 2

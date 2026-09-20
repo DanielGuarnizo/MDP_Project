@@ -830,7 +830,27 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
         if i == _in_at:
             code.extend(_emit_input_gb_preload(ctx, indent))
         v, f, c, _d, _l = nest[i]
-        code.extend([f"{indent}// {c}", f"{indent}#pragma GCC nounroll",
+        # The accumulator's OWN extra dimensions (extra_pos == acc_extra_specs)
+        # must be UNROLLED, not nounrolled. Every access to `accumulator` has to
+        # carry compile-time-constant indices; one variable subscript makes GCC
+        # SRA refuse to scalarize the whole array, Bambu puts it in BRAM, and
+        # all N_PE accumulates serialize through one memory port. That is the
+        # trap _emit_acc_init already guards against -- it emits `unroll` for
+        # exactly these specs -- but this generic nest opener hardcoded
+        # `nounroll` for every level, so the zero-init was scalarized while the
+        # compute (`accumulator[outregister_0][...] += ...`) and the reduction
+        # tree were not. The array was half in registers and half in memory.
+        #
+        # It also made ex12_u55c uncompilable. With an unknown offset, GCC's
+        # alias oracle says every accumulator access may alias every other, and
+        # Bambu's GCC plugin emits one `vuse` per aliasing reaching def for every
+        # load (dumpGimple.c, walk_aliased_vdefs with no limit). Measured on the
+        # 4096-PE kernel: 101,026,752 vuses and a 4.4 GB IR dump, against 12,532
+        # vuses for a healthy kernel. Frontend passes that are quadratic in that
+        # fan-out then ran 70x-7000x slower; VirtualAggregateDataFlowAnalysis
+        # went from 96 s to >31 h without finishing.
+        _pragma = f"#pragma GCC unroll {f}" if i in extra_pos else "#pragma GCC nounroll"
+        code.extend([f"{indent}// {c}", f"{indent}{_pragma}",
                      f"{indent}for (int {v} = 0; {v} < {f}; ++{v}) {{"])
         indent += "  "
 
