@@ -32,9 +32,20 @@ def parse_output_port_mapping(c_src_path: str) -> list:
     """
     content = open(c_src_path).read()
 
+    # The drain reads `reduced_output` when the SA writes each output exactly
+    # once, and `<buffer>_output` (e.g. `bram_output`) when FactorFlow's mapping
+    # puts a reduction dim ABOVE the buffer level and partial sums must survive
+    # the outermost reduction loop. In the latter case the buffer carries extra
+    # LEADING subscripts for the loops above the SA (e.g. `bram_output[bram_1]
+    # [outregister_0][i][j][k]`), which may be loop variables rather than
+    # literals. Only the TRAILING numeric indices describe the spatial lane, so
+    # match the source name loosely and anchor on the trailing literals.
+    _SRC = r'(?:reduced_output|[A-Za-z_][A-Za-z_0-9]*_output)'
+    _PRE = r'(?:\[[A-Za-z_][A-Za-z_0-9]*\])*'      # leading loop-variable subscripts
+
     # Try 3D first (M split across SACols AND SARows)
     pat3 = (r'dram_output_p(\d+)\[.*?\]\s*=\s*'
-            r'reduced_output\[(\d+)\]\[(\d+)\]\[(\d+)\]')
+            + _SRC + _PRE + r'\[(\d+)\]\[(\d+)\]\[(\d+)\](?!\s*\[)')
     entries3: dict = {}
     for port_s, i_s, j_s, k_s in re.findall(pat3, content):
         port = int(port_s)
@@ -60,7 +71,7 @@ def parse_output_port_mapping(c_src_path: str) -> list:
     # offset = p*Qtiles + q_temporal = p*Q + q, which matches the actual linear buffer
     # layout for all sub-slot cases with all-M-in-SACols.
     pat2 = (r'dram_output_p(\d+)\[.*?\]\s*=\s*'
-            r'reduced_output\[(\d+)\]\[(\d+)\](?!\s*\[)')
+            + _SRC + _PRE + r'\[(\d+)\]\[(\d+)\](?!\s*\[)')
     entries2: dict = {}
     for port_s, i_s, j_s in re.findall(pat2, content):
         port = int(port_s)
@@ -75,8 +86,9 @@ def parse_output_port_mapping(c_src_path: str) -> list:
         return result
 
     raise ValueError(
-        f"No 'dram_output_pN = reduced_output[...]' lines found in {c_src_path}. "
-        "Is this a conv top_level_sa.c with per-port output writes?"
+        f"No 'dram_output_pN = <...>_output[...]' lines found in {c_src_path}. "
+        "Expected literal per-port stores reading reduced_output or a partial-sum "
+        "buffer such as bram_output. Is this a conv top_level_sa.c?"
     )
 
 

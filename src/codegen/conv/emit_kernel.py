@@ -726,26 +726,34 @@ def _emit_buf_output_drain(ctx: _SACtx, indent: str) -> List[str]:
         f"{cur}int output_dram_offset = (output_filter_tile * Ptiles + output_row_tile) * Qtiles + output_col_tile;",
     ]
     bidx_pre = "".join(f"[{s[0]}]" for s in ctx.gb_out_specs)
-    # Loop nest rather than one store per lane, for the same reason as
-    # _emit_buf_output_accumulate: 256 flat constant-subscript reads of a static
-    # array is what made Bambu's IrLowering superlinear on ex12_u55c. The port a
-    # lane belongs to is now a runtime switch -- the same shape the AXI preloads
-    # already use -- so this emits `op` cases instead of one store per lane.
-    for v, (_dm, fac, _l) in zip(out_vars, spec.out_dims):
-        lines += [f"{cur}#pragma GCC unroll {fac}",
-                  f"{cur}for (int d_{v} = 0; d_{v} < {fac}; ++d_{v}) {{"]
-        cur += "  "
-    bank_expr = _mixed_radix([(f"d_{v}", f) for v, (_dm, f, _l) in zip(out_vars, spec.out_dims)])
-    val = f"{ctx.buf_prefix}_output{bidx_pre}" + "".join(f"[d_{v}]" for v in out_vars)
-    lines.append(f"{cur}int output_bank = {bank_expr};")
-    lines.append(f"{cur}int output_port_index = output_bank % {op};")
-    addr = "output_dram_offset" if fold == 1 else f"output_dram_offset * {fold} + output_bank / {op}"
-    lines.append(f"{cur}switch(output_port_index) {{")
-    for pi in range(op):
-        lines.append(f"{cur}  case {pi}: dram_output_p{pi}[{addr}] = {val}; break;")
-    lines.append(f"{cur}}}")
-    for _ in out_vars:
-        cur = cur[:-2]; lines.append(f"{cur}}}")
+    # ONE EXPLICIT STORE PER LANE -- deliberately NOT a loop with a runtime
+    # `switch` on the port index.
+    #
+    # A loop form was tried (commit 40c6edf) on the theory that flat
+    # constant-subscript stores drove Bambu's frontend blow-up. That was
+    # REFUTED: the cause was the accumulator losing SRA scalarisation (2d913b7),
+    # and the loop form measured a no-op at the IR level -- GCC unrolls it
+    # straight back, 53,920 vs 53,926 GIMPLE statements, identical memory-ref
+    # counts.
+    #
+    # It also broke a real downstream contract. HACC's deploy generator recovers
+    # the port -> (m, q_spatial) table by reading these literal assignments
+    # (hacc_gen/gen_verify.py::parse_output_port_mapping). With a runtime switch
+    # the mapping is no longer in the source and verify.py cannot be generated,
+    # so a board run has nothing to check its results against.
+    #
+    # `_emit_buf_output_accumulate` keeps its loop form -- nothing parses it.
+    for combo in iprod(*[range(f) for f in factors]):
+        bank = 0
+        for i, idx in enumerate(combo):
+            stride = 1
+            for j in range(i + 1, len(factors)):
+                stride *= factors[j]
+            bank += idx * stride
+        port, fold_off = bank % op, bank // op
+        addr = "output_dram_offset" if fold == 1 else f"output_dram_offset * {fold} + {fold_off}"
+        val = f"{ctx.buf_prefix}_output{bidx_pre}{''.join(f'[{i}]' for i in combo)}"
+        lines.append(f"{cur}dram_output_p{port}[{addr}] = {val};")
     for _ in ctx.gb_out_specs:
         cur = cur[:-2]; lines.append(f"{cur}}}")
     lines.append("")
