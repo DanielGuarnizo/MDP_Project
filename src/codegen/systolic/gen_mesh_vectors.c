@@ -48,8 +48,11 @@ int main(void)
     /* Small exact-in-float values: any mismatch is then a real dataflow bug,
      * not rounding. Same reasoning as sim_dataflow.c. */
     for (int r = 0; r < ROWS; ++r) {
-        for (int k = 0; k < NSTEP; ++k) a[r][k] = (float)(rand() % 17) / 4.0f;
-        for (int c = 0; c < COLS; ++c)  w[r][c] = (float)(rand() % 13) / 4.0f;
+        /* NEVER zero. A 1x1 mesh once drew w = 0, every expected value was 0,
+         * and the testbench "passed" while proving nothing. Non-zero operands
+         * make a pass mean something. Still quarter-integers, so exact. */
+        for (int k = 0; k < NSTEP; ++k) a[r][k] = (float)(1 + rand() % 16) / 4.0f;
+        for (int c = 0; c < COLS; ++c)  w[r][c] = (float)(1 + rand() % 12) / 4.0f;
     }
     for (int c = 0; c < COLS; ++c)
         for (int k = 0; k < NSTEP; ++k) {
