@@ -77,3 +77,25 @@ def test_conv_top_wires_every_mesh_edge():
         assert f".psum_north_{i}_din(pn{i}_din)" in v
         assert f".psum_south_{i}_dout(ps{i}_dout)" in v
     assert "assign done_port = feeder_done & drain_done;" in v
+
+
+def test_mesh_fill_model_matches_simulation():
+    """The fill model is calibrated against two measured xsim passes.
+
+    A mapper that ignores fill will pick a short innermost stream and lose half
+    the machine: at 512 steps the 16x16 mesh runs at 44% of its ceiling, at
+    2,048 at 76%. These are the numbers from docs/BOTTLENECK_LOG.md #40.
+    """
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parents[1] / "FactorFlow"))
+    from resource_model import mesh_efficiency, mesh_pass_cycles
+
+    for steps, measured in ((512, 1160), (2048, 2696)):
+        predicted = mesh_pass_cycles(steps, 16, 16)
+        assert abs(predicted - measured) / measured < 0.05, (steps, predicted, measured)
+
+    # Longer passes must always be more efficient, and never exceed the ceiling.
+    effs = [mesh_efficiency(n, 16, 16) for n in (512, 2048, 8192)]
+    assert effs == sorted(effs)
+    assert all(0.0 < e < 1.0 for e in effs)
