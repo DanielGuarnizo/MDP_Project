@@ -191,7 +191,13 @@ def gen_mesh(rows: int, cols: int, pe_module: str = "pe",
     for r in range(rows):
         for c in range(cols):
             idx = r * cols + c
-            L.append(f"    {pe_module} pe_{r}_{c} (.clock(clock), .reset(reset), .start_port(start_port), .n_w(n_w), .n(n),")
+            # n_w must SHRINK by one per row. pe.c keeps w_in[0] and forwards
+            # w_in[1..n_w-1], so a PE in row r is handed rows-r weights and
+            # passes rows-r-1 south. Wiring the same n_w to every PE starves the
+            # column: row 1 would wait for a weight row 0 never sends. This
+            # deadlocks in simulation but routes perfectly, so only an RTL run
+            # catches it (docs/BOTTLENECK_LOG.md #32).
+            L.append(f"    {pe_module} pe_{r}_{c} (.clock(clock), .reset(reset), .start_port(start_port), .n_w(n_w - 32'd{r}), .n(n),")
             L.append(f"        .a_in_dout(a_{r}_{c}_dout), .a_in_empty_n(a_{r}_{c}_empty_n), .a_in_read(a_{r}_{c}_read),")
             L.append(f"        .w_in_dout(w_{r}_{c}_dout), .w_in_empty_n(w_{r}_{c}_empty_n), .w_in_read(w_{r}_{c}_read),")
             L.append(f"        .psum_in_dout(p_{r}_{c}_dout), .psum_in_empty_n(p_{r}_{c}_empty_n), .psum_in_read(p_{r}_{c}_read),")
