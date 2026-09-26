@@ -177,7 +177,7 @@ def parse_ff_output(path: str) -> MappingInfo:
     info.ff_mops = _parse_ff_mops("".join(lines))
 
     # Block unsupported arch combinations
-    if info.arch not in ("eyeriss", "alveo-u55c"):
+    if info.arch not in ("eyeriss", "alveo-u55c", "alveo-u55c-routable"):
         raise RuntimeError(f"Unsupported arch: {info.arch_workload!r}")
 
     return info

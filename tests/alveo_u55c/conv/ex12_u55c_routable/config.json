@@ -1,0 +1,29 @@
+{
+  "factorflow": {
+    "main_cli": "./FactorFlow/main_cli.py",
+    "architecture": "alveo-u55c-routable-conv",
+    "args": [
+      64,
+      56,
+      56,
+      64,
+      3,
+      3
+    ],
+    "force": true
+  },
+  "bambu": {
+    "clock_period": 8,
+    "compiler": "I386_GCC8",
+    "opt_level": 3,
+    "device": {
+      "name": "xcu55c-2Lfsvh2892-VVD",
+      "physical_ports": 32
+    },
+    "channels_number": 8,
+    "range_analysis_mode": "skip"
+  },
+  "layout": {
+    "ff_output_dir": "FF_output"
+  }
+}
