@@ -38,6 +38,7 @@ ex12_u55c_routable that is SACols(Q:2,M:8)=16 by SARows(C:8,M:2)=16 = 256 PEs.
 """
 from __future__ import annotations
 from typing import List
+import re
 
 
 def _fifo_module(name: str = "sfifo") -> str:
@@ -212,3 +213,230 @@ def mesh_shape_from_mapping(tiling: dict) -> tuple:
     cols = math.prod(tiling.get("SACols", {}).values()) or 1
     rows = math.prod(tiling.get("SARows", {}).values()) or 1
     return rows, cols
+
+
+def _distributor(name: str, fanout: int, width: int = 32) -> str:
+    """Round-robin one stream into `fanout` edge FIFOs.
+
+    The feeder produces a single ordered stream; the mesh needs one FIFO per row
+    (activations) or per column (weights, psum seeds). A counter routes
+    successive elements to successive edges. This is a few LUTs and keeps the
+    feeder simple -- the alternative, one feeder per edge, would cost `fanout`
+    AXI masters.
+    """
+    aw = max(1, (fanout - 1).bit_length())
+    L = [f"module {name} #(parameter WIDTH = {width}) (",
+         "    input  wire clock, input  wire reset,",
+         "    input  wire [WIDTH-1:0] din, input wire write, output wire full_n,"]
+    for i in range(fanout):
+        L.append(f"    output wire [WIDTH-1:0] o{i}_din, output wire o{i}_write, input wire o{i}_full_n,")
+    L[-1] = L[-1].rstrip(',')
+    L += [");", f"    reg [{aw}:0] sel;",
+          "    always @(posedge clock) if (!reset) sel <= 0;",
+          f"        else if (write && full_n) sel <= (sel == {fanout-1}) ? 0 : sel + 1'b1;"]
+    for i in range(fanout):
+        L += [f"    assign o{i}_din   = din;",
+              f"    assign o{i}_write = write && (sel == {i});"]
+    conds = " : ".join([f"(sel == {i}) ? o{i}_full_n" for i in range(fanout)])
+    L += [f"    assign full_n = {conds} : 1'b1;", "endmodule", ""]
+    return "\n".join(L)
+
+
+def _collector(name: str, fanin: int, width: int = 32) -> str:
+    """Round-robin `fanin` edge FIFOs into one stream, for the drain."""
+    aw = max(1, (fanin - 1).bit_length())
+    L = [f"module {name} #(parameter WIDTH = {width}) (",
+         "    input  wire clock, input wire reset,",
+         "    output wire [WIDTH-1:0] dout, output wire empty_n, input wire read,"]
+    for i in range(fanin):
+        L.append(f"    input wire [WIDTH-1:0] i{i}_dout, input wire i{i}_empty_n, output wire i{i}_read,")
+    L[-1] = L[-1].rstrip(',')
+    L += [");", f"    reg [{aw}:0] sel;",
+          "    always @(posedge clock) if (!reset) sel <= 0;",
+          f"        else if (read && empty_n) sel <= (sel == {fanin-1}) ? 0 : sel + 1'b1;"]
+    dsel = " : ".join([f"(sel == {i}) ? i{i}_dout" for i in range(fanin)])
+    esel = " : ".join([f"(sel == {i}) ? i{i}_empty_n" for i in range(fanin)])
+    L += [f"    assign dout    = {dsel} : {{WIDTH{{1'b0}}}};",
+          f"    assign empty_n = {esel} : 1'b0;"]
+    for i in range(fanin):
+        L.append(f"    assign i{i}_read = read && (sel == {i});")
+    L += ["endmodule", ""]
+    return "\n".join(L)
+
+_FIFO_EDGE_PREFIXES = ("a_west", "w_north", "ps_north", "ps_south")
+_V95_DECL = re.compile(r'^\s*(input|output)\s+(\[[^\]]*\]\s*)?([A-Za-z_][A-Za-z_0-9]*)\s*;', re.M)
+
+
+def _parse_ports(path: str, top: str) -> "List[tuple]":
+    """Read the Verilog-95 port declarations of module `top` inside a Bambu file.
+
+    The module must be located by name, not by "everything before the first
+    endmodule": Bambu emits its component library FIRST and the top LAST, so
+    slicing at the first endmodule parses a library module instead and picks up
+    parameterised widths like [BITSIZE_out1-1:0] that mean nothing at the top.
+
+    We promote the AXI masters verbatim rather than retyping them -- Bambu
+    chooses the id/user widths from --channels-number and the bus settings, so a
+    hand-written copy would silently drift the next time those change.
+    """
+    src = open(path).read()
+    m = re.search(r'^module\s+' + re.escape(top) + r'\s*[(#]', src, re.M)
+    if m is None:
+        raise ValueError(f"module {top!r} not found in {path}")
+    body = src[m.start():]
+    e = body.find("endmodule")
+    body = body[:e] if e != -1 else body
+    seen, uniq = set(), []
+    for d, rng, name in _V95_DECL.findall(body):
+        if name in seen:
+            continue
+        seen.add(name)
+        uniq.append((d, (rng or "").strip(), name))
+    return uniq
+
+
+def gen_conv_top(rows: int, cols: int, feeder_v: str, drain_v: str,
+                 width: int = 32) -> str:
+    """Complete accelerator: feeder (HBM->FIFO) + systolic mesh + drain (FIFO->HBM).
+
+    Everything stays inside our own flow. FactorFlow chooses the mapping, our
+    codegen emits the PE / feeder / drain C, Bambu compiles each one to RTL with
+    m_axi and FIFO interfaces, and this function composes them structurally.
+    The AXI masters are promoted to the top so the existing HACC wrapper
+    consumes this exactly as it consumes today's top_level.v.
+
+    The feeder produces one ordered stream per tensor; the mesh needs one FIFO
+    per edge, so a round-robin distributor fans each stream out and a collector
+    funnels the south edge back. That costs a handful of LUTs and keeps the
+    feeder to three AXI masters instead of 3*N.
+    """
+    fports = _parse_ports(feeder_v, "feeder")
+    dports = _parse_ports(drain_v, "drain")
+
+    def is_edge(n):
+        return any(n.startswith(p + "_") for p in _FIFO_EDGE_PREFIXES)
+
+    skip = {"clock", "reset", "start_port", "done_port", "cache_reset"}
+    top, taken = [], set()
+    for d, rng, n in fports + dports:
+        if n in skip or is_edge(n) or n in taken:
+            continue
+        taken.add(n)
+        top.append((d, rng, n))
+
+    L = ["// AUTO-GENERATED by src/codegen/systolic/mesh.py -- do not edit.",
+         f"// conv_top: feeder -> {rows}x{cols} systolic mesh -> drain.",
+         "// Rationale and measurements: docs/BOTTLENECK_LOG.md findings #22-#28.",
+         "`timescale 1ns/1ps",
+         _distributor("dist_rows", rows, width),
+         _distributor("dist_cols", cols, width),
+         _distributor("dist_cols_ps", cols, width),
+         _collector("coll_cols", cols, width),
+         "module conv_top(",
+         "    input  wire clock,",
+         "    input  wire reset,",
+         "    input  wire start_port,",
+         "    output wire done_port,",
+         "    input  wire [31:0] n_w,",
+         "    input  wire [31:0] n,"]
+    for d, rng, n in top:
+        L.append(f"    {d:<6} wire {rng + ' ' if rng else ''}{n},")
+    L[-1] = L[-1].rstrip(',')
+    L.append(");")
+
+    # ---- internal FIFO edges -------------------------------------------------
+    L.append("    // feeder -> distributor")
+    for s in ("fa", "fw", "fp"):
+        L += [f"    wire [{width-1}:0] {s}_din; wire {s}_write; wire {s}_full_n;"]
+    for tag, cnt in (("aw", rows), ("wn", cols), ("pn", cols)):
+        for i in range(cnt):
+            L.append(f"    wire [{width-1}:0] {tag}{i}_din; wire {tag}{i}_write; wire {tag}{i}_full_n;")
+    for i in range(cols):
+        L.append(f"    wire [{width-1}:0] ps{i}_dout; wire ps{i}_empty_n; wire ps{i}_read;")
+    L += [f"    wire [{width-1}:0] cs_dout; wire cs_empty_n; wire cs_read;",
+          "    wire feeder_done, drain_done;",
+          "    assign done_port = feeder_done & drain_done;"]
+
+    def hookup(inst, mod, cnt, tag, pfx, out=False):
+        a = [f"    {mod} #(.WIDTH({width})) {inst} (.clock(clock), .reset(reset),"]
+        if out:
+            a.append(f"        .dout(cs_dout), .empty_n(cs_empty_n), .read(cs_read),")
+            for i in range(cnt):
+                a.append(f"        .i{i}_dout(ps{i}_dout), .i{i}_empty_n(ps{i}_empty_n), .i{i}_read(ps{i}_read),")
+        else:
+            a.append(f"        .din({pfx}_din), .write({pfx}_write), .full_n({pfx}_full_n),")
+            for i in range(cnt):
+                a.append(f"        .o{i}_din({tag}{i}_din), .o{i}_write({tag}{i}_write), .o{i}_full_n({tag}{i}_full_n),")
+        a[-1] = a[-1].rstrip(',')
+        a.append("    );")
+        return a
+
+    L += hookup("u_dist_a", "dist_rows", rows, "aw", "fa")
+    L += hookup("u_dist_w", "dist_cols", cols, "wn", "fw")
+    L += hookup("u_dist_p", "dist_cols_ps", cols, "pn", "fp")
+    L += hookup("u_coll", "coll_cols", cols, "", "", out=True)
+
+    # ---- feeder --------------------------------------------------------------
+    f = ["    feeder u_feeder (.clock(clock), .reset(reset), .start_port(start_port),",
+         "        .done_port(feeder_done), .cache_reset(1'b0),",
+         "        .a_west_din(fa_din), .a_west_write(fa_write), .a_west_full_n(fa_full_n),",
+         "        .w_north_din(fw_din), .w_north_write(fw_write), .w_north_full_n(fw_full_n),",
+         "        .ps_north_din(fp_din), .ps_north_write(fp_write), .ps_north_full_n(fp_full_n),"]
+    for d, rng, n in fports:
+        if n in skip or is_edge(n):
+            continue
+        f.append(f"        .{n}({n}),")
+    f[-1] = f[-1].rstrip(',')
+    f.append("    );")
+    L += f
+
+    # ---- mesh ----------------------------------------------------------------
+    m = [f"    systolic_mesh #(.WIDTH({width})) u_mesh (.clock(clock), .reset(reset),",
+         "        .start_port(start_port), .n_w(n_w), .n(n),"]
+    for i in range(rows):
+        m.append(f"        .a_west_{i}_din(aw{i}_din), .a_west_{i}_write(aw{i}_write), .a_west_{i}_full_n(aw{i}_full_n),")
+    for i in range(cols):
+        m.append(f"        .w_north_{i}_din(wn{i}_din), .w_north_{i}_write(wn{i}_write), .w_north_{i}_full_n(wn{i}_full_n),")
+        m.append(f"        .psum_north_{i}_din(pn{i}_din), .psum_north_{i}_write(pn{i}_write), .psum_north_{i}_full_n(pn{i}_full_n),")
+        m.append(f"        .psum_south_{i}_dout(ps{i}_dout), .psum_south_{i}_empty_n(ps{i}_empty_n), .psum_south_{i}_read(ps{i}_read),")
+    m[-1] = m[-1].rstrip(',')
+    m.append("    );")
+    L += m
+
+    # ---- drain ---------------------------------------------------------------
+    dr = ["    drain u_drain (.clock(clock), .reset(reset), .start_port(start_port),",
+          "        .done_port(drain_done), .cache_reset(1'b0),",
+          "        .ps_south_dout(cs_dout), .ps_south_empty_n(cs_empty_n), .ps_south_read(cs_read),"]
+    for d, rng, n in dports:
+        if n in skip or is_edge(n):
+            continue
+        dr.append(f"        .{n}({n}),")
+    dr[-1] = dr[-1].rstrip(',')
+    dr.append("    );")
+    L += dr
+
+    L += ["endmodule", ""]
+    return "\n".join(L)
+
+
+def namespace_modules(src_path: str, out_path: str, prefix: str, keep_top: str) -> int:
+    """Rename every module in a Bambu output except `keep_top`, adding `prefix`.
+
+    Bambu emits its whole component library (MUX_GATE, register_STD,
+    MinimalAXI4AdapterSingleBeat, ...) into EVERY generated file, because
+    `--top-fname` is singular and each run is self-contained. Composing several
+    kernels therefore collides: feeder.v and drain.v share 27 module names, and
+    feeder.v shares 31 with pe.v. Vivado rejects duplicate definitions, and
+    silently keeping "the first one" would be worse -- the copies are emitted
+    with different baked-in parameters per kernel.
+
+    Namespacing each file sidesteps both. The top keeps its name so existing
+    instantiations (systolic_mesh instantiates `pe`) still resolve.
+    """
+    src = open(src_path).read()
+    names = [n for n in set(re.findall(r'^module\s+([A-Za-z_][A-Za-z_0-9]*)', src, re.M))
+             if n != keep_top]
+    for n in sorted(names, key=len, reverse=True):
+        src = re.sub(r'\b' + re.escape(n) + r'\b', prefix + n, src)
+    open(out_path, 'w').write(src)
+    return len(names)

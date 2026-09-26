@@ -1,0 +1,79 @@
+"""Structural checks on the systolic composition.
+
+These do not simulate -- they guard the three properties whose violation cost a
+Vivado run each (see docs/BOTTLENECK_LOG.md #29-#30):
+
+  1. the top's ports are parsed from the NAMED module, not from whatever module
+     happens to precede the first `endmodule` (Bambu emits the top LAST, so the
+     naive slice yields a library module and leaks `[BITSIZE_out1-1:0]` widths
+     into the top, which Vivado rejects);
+  2. namespacing actually removes the cross-file module collisions;
+  3. every mesh edge is driven -- a missing `a_west_15` would elaborate happily
+     and produce silent garbage.
+"""
+import os
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
+
+from codegen.systolic.mesh import (
+    _collector, _distributor, _parse_ports, gen_conv_top, namespace_modules,
+)
+
+BUILD = "/home/dguarnizo/workspace/systolic_conv"
+FEEDER, DRAIN = os.path.join(BUILD, "feeder.v"), os.path.join(BUILD, "drain.v")
+needs_build = pytest.mark.skipif(
+    not (os.path.exists(FEEDER) and os.path.exists(DRAIN)),
+    reason="Bambu-generated feeder.v/drain.v not present",
+)
+
+
+def test_distributor_drives_every_edge():
+    v = _distributor("dist_rows", 16)
+    for i in range(16):
+        assert f"assign o{i}_write = write && (sel == {i});" in v
+    assert v.count("assign o") == 32          # din + write per edge
+
+
+def test_collector_reads_every_edge():
+    v = _collector("coll_cols", 16)
+    for i in range(16):
+        assert f"assign i{i}_read = read && (sel == {i});" in v
+
+
+@needs_build
+def test_parse_ports_finds_the_named_top_not_a_library_module():
+    ports = _parse_ports(FEEDER, "feeder")
+    names = {n for _, _, n in ports}
+    assert {"dram_in", "dram_w", "n_steps", "m_axi_gmem_0_araddr"} <= names
+    # the failure mode this guards: parameterised widths from a library module
+    assert not any("BITSIZE" in r or "PORTSIZE" in r for _, r, _ in ports)
+
+
+@needs_build
+def test_namespacing_removes_all_cross_file_collisions(tmp_path):
+    mods = {}
+    for src, pfx, top in ((os.path.join(BUILD, "pe.v"), "pe_", "pe"),
+                          (FEEDER, "fd_", "feeder"), (DRAIN, "dr_", "drain")):
+        out = tmp_path / f"{top}_ns.v"
+        namespace_modules(src, str(out), pfx, top)
+        mods[top] = set(re.findall(r"^module\s+(\w+)", out.read_text(), re.M))
+        assert top in mods[top], "the top must keep its name so callers still resolve"
+    assert not mods["pe"] & mods["feeder"]
+    assert not mods["pe"] & mods["drain"]
+    assert not mods["feeder"] & mods["drain"]
+
+
+@needs_build
+def test_conv_top_wires_every_mesh_edge():
+    v = gen_conv_top(16, 16, FEEDER, DRAIN)
+    for i in range(16):
+        assert f".a_west_{i}_din(aw{i}_din)" in v
+        assert f".w_north_{i}_din(wn{i}_din)" in v
+        assert f".psum_north_{i}_din(pn{i}_din)" in v
+        assert f".psum_south_{i}_dout(ps{i}_dout)" in v
+    assert "assign done_port = feeder_done & drain_done;" in v
