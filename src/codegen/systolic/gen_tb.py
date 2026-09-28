@@ -137,7 +137,7 @@ _AXI_W = ["awid", "awaddr", "awlen", "awsize", "awburst", "awvalid", "awready",
 
 
 def gen_top_tb(params: dict, vec_dir: str = "vec", top: str = "conv_top",
-               max_cycles: int = 400000, progress: int = 20000) -> str:
+               max_cycles: int = 400000, progress: int = 20000, dw: int = 512) -> str:
     """Testbench for the COMPOSED top: feeder + mesh + drain over three AXI masters.
 
     This is the seam that was never tested. The mesh was verified standalone and
@@ -163,10 +163,12 @@ module tb_top;
     wire done_port;
 """]
     # AXI wire declarations
+    # rdata/wdata/wstrb follow the master width: with the AXI cache enabled
+    # Bambu emits 512-bit ports, and a mismatch here reads zeros silently.
     widths = {"arid": 6, "araddr": 32, "arlen": 8, "arsize": 3, "arburst": 2,
-              "rid": 6, "rdata": 32, "rresp": 2, "awid": 6, "awaddr": 32,
-              "awlen": 8, "awsize": 3, "awburst": 2, "wdata": 32, "wstrb": 4,
-              "bid": 6, "bresp": 2}
+              "rid": 6, "rdata": dw, "rresp": 2, "awid": 6, "awaddr": 32,
+              "awlen": 8, "awsize": 3, "awburst": 2, "wdata": dw,
+              "wstrb": dw // 8, "bid": 6, "bresp": 2}
     for i in range(3):
         for n in _AXI_R + _AXI_W:
             w = widths.get(n)
@@ -177,7 +179,7 @@ module tb_top;
     inits = [f'"{vec_dir}/dram_in.hex"', f'"{vec_dir}/dram_w.hex"', '""']
     sizes = [p["in_words"], p["w_words"], p["out_words"]]
     for i in range(3):
-        L.append(f"    axi_mem #(.WORDS({max(sizes[i], 1024)}), .INIT({inits[i]})) mem{i} (")
+        L.append(f"    axi_mem #(.WORDS({max(sizes[i] + 4096, 8192)}), .INIT({inits[i]})) mem{i} (")
         L.append("        .clock(clock), .reset(reset),")
         L.append("        " + ", ".join(f".{n}({sig(i, n)})" for n in _AXI_R) + ",")
         L.append("        " + ", ".join(f".{n}({sig(i, n)})" for n in _AXI_W))

@@ -75,7 +75,11 @@ def test_conv_top_wires_every_mesh_edge():
     for i in range(16):
         assert f".a_west_{i}_din(aw{i}_din)" in v
         assert f".w_north_{i}_din(wn{i}_din)" in v
-        assert f".psum_north_{i}_din(pn{i}_din)" in v
+        # psum_north is gone: every pass seeds the chain with zero, so the
+        # mesh drives its own north edge and the feeder no longer streams them
+        # (BOTTLENECK_LOG #44). Assert it stays gone -- re-adding it would put a
+        # third of the feeder's writes back on the critical path.
+        assert "psum_north" not in v
         assert f".psum_south_{i}_dout(ps{i}_dout)" in v
     # Bambu emits done_port as a ONE-CYCLE PULSE, and the feeder and drain
     # finish at different times. ANDing the raw signals leaves done_port low

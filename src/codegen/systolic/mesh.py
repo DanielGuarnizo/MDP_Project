@@ -87,7 +87,8 @@ endmodule
 
 
 def gen_mesh(rows: int, cols: int, pe_module: str = "pe",
-             width: int = 32, fifo_depth: int = 4) -> str:
+             width: int = 32, fifo_depth: int = 4,
+             psum_seed_internal: bool = True) -> str:
     """Emit a structural `systolic_mesh` of rows x cols weight-stationary PEs.
 
     DATAFLOW (derived from FactorFlow's mapping, not chosen arbitrarily):
@@ -134,9 +135,10 @@ def gen_mesh(rows: int, cols: int, pe_module: str = "pe",
         L += [f"    input  wire [WIDTH-1:0] w_north_{c}_din,",
               f"    input  wire             w_north_{c}_write,",
               f"    output wire             w_north_{c}_full_n,",
-              f"    input  wire [WIDTH-1:0] psum_north_{c}_din,",
-              f"    input  wire             psum_north_{c}_write,",
-              f"    output wire             psum_north_{c}_full_n,",
+              *([] if psum_seed_internal else [
+                  f"    input  wire [WIDTH-1:0] psum_north_{c}_din,",
+                  f"    input  wire             psum_north_{c}_write,",
+                  f"    output wire             psum_north_{c}_full_n,"]),
               f"    output wire [WIDTH-1:0] psum_south_{c}_dout,",
               f"    output wire             psum_south_{c}_empty_n,",
               f"    input  wire             psum_south_{c}_read,"]
@@ -166,9 +168,19 @@ def gen_mesh(rows: int, cols: int, pe_module: str = "pe",
               f"    assign w_0_{c}_write = w_north_{c}_write;",
               f"    assign w_north_{c}_full_n = w_0_{c}_full_n;",
               f"    assign w_{rows}_{c}_read = 1'b1;   // weight chain spill drained",
-              f"    assign p_0_{c}_din   = psum_north_{c}_din;",
-              f"    assign p_0_{c}_write = psum_north_{c}_write;",
-              f"    assign psum_north_{c}_full_n = p_0_{c}_full_n;",
+              *([
+                  # Every pass seeds the psum chain with ZERO, so streaming those
+                  # values in from the feeder is pure waste: it was one third of
+                  # everything the feeder emitted, and the feeder's emission rate
+                  # is the bottleneck once the AXI cache lands (#44). Drive the
+                  # north edge from a constant instead -- always ready, never
+                  # empty, costs nothing.
+                  f"    assign p_0_{c}_din   = {{WIDTH{{1'b0}}}};",
+                  f"    assign p_0_{c}_write = p_0_{c}_full_n;",
+              ] if psum_seed_internal else [
+                  f"    assign p_0_{c}_din   = psum_north_{c}_din;",
+                  f"    assign p_0_{c}_write = psum_north_{c}_write;",
+                  f"    assign psum_north_{c}_full_n = p_0_{c}_full_n;"]),
               f"    assign psum_south_{c}_dout    = p_{rows}_{c}_dout;",
               f"    assign psum_south_{c}_empty_n = p_{rows}_{c}_empty_n;",
               f"    assign p_{rows}_{c}_read      = psum_south_{c}_read;"]
@@ -360,7 +372,6 @@ def gen_conv_top(rows: int, cols: int, feeder_v: str, drain_v: str,
          "`timescale 1ns/1ps",
          _distributor("dist_rows", rows, width),
          _distributor("dist_cols", cols, width),
-         _distributor("dist_cols_ps", cols, width),
          _collector("coll_cols", cols, width),
          f"module {top_name}(" + ",\n  ".join(n for _, _, n in allp) + ");"]
     L.append("  // IN")
@@ -374,9 +385,9 @@ def gen_conv_top(rows: int, cols: int, feeder_v: str, drain_v: str,
 
     # ---- internal FIFO edges -------------------------------------------------
     L.append("    // feeder -> distributor")
-    for s in ("fa", "fw", "fp"):
+    for s in ("fa", "fw"):
         L += [f"    wire [{width-1}:0] {s}_din; wire {s}_write; wire {s}_full_n;"]
-    for tag, cnt in (("aw", rows), ("wn", cols), ("pn", cols)):
+    for tag, cnt in (("aw", rows), ("wn", cols)):
         for i in range(cnt):
             L.append(f"    wire [{width-1}:0] {tag}{i}_din; wire {tag}{i}_write; wire {tag}{i}_full_n;")
     for i in range(cols):
@@ -413,15 +424,13 @@ def gen_conv_top(rows: int, cols: int, feeder_v: str, drain_v: str,
 
     L += hookup("u_dist_a", "dist_rows", rows, "aw", "fa")
     L += hookup("u_dist_w", "dist_cols", cols, "wn", "fw")
-    L += hookup("u_dist_p", "dist_cols_ps", cols, "pn", "fp")
     L += hookup("u_coll", "coll_cols", cols, "", "", out=True)
 
     # ---- feeder --------------------------------------------------------------
     f = ["    feeder u_feeder (.clock(clock), .reset(reset), .start_port(start_port),",
          "        .done_port(feeder_done), .cache_reset(cache_reset),",
          "        .a_west_din(fa_din), .a_west_write(fa_write), .a_west_full_n(fa_full_n),",
-         "        .w_north_din(fw_din), .w_north_write(fw_write), .w_north_full_n(fw_full_n),",
-         "        .ps_north_din(fp_din), .ps_north_write(fp_write), .ps_north_full_n(fp_full_n),"]
+         "        .w_north_din(fw_din), .w_north_write(fw_write), .w_north_full_n(fw_full_n),"]
     for d, rng, n in fports:
         if n in skip or is_edge(n):
             continue
@@ -437,7 +446,6 @@ def gen_conv_top(rows: int, cols: int, feeder_v: str, drain_v: str,
         m.append(f"        .a_west_{i}_din(aw{i}_din), .a_west_{i}_write(aw{i}_write), .a_west_{i}_full_n(aw{i}_full_n),")
     for i in range(cols):
         m.append(f"        .w_north_{i}_din(wn{i}_din), .w_north_{i}_write(wn{i}_write), .w_north_{i}_full_n(wn{i}_full_n),")
-        m.append(f"        .psum_north_{i}_din(pn{i}_din), .psum_north_{i}_write(pn{i}_write), .psum_north_{i}_full_n(pn{i}_full_n),")
         m.append(f"        .psum_south_{i}_dout(ps{i}_dout), .psum_south_{i}_empty_n(ps{i}_empty_n), .psum_south_{i}_read(ps{i}_read),")
     m[-1] = m[-1].rstrip(',')
     m.append("    );")
@@ -611,51 +619,60 @@ endmodule
     return "\n".join(L)
 
 
-def gen_axi_slave(name: str = "axi_mem") -> str:
+def gen_axi_slave(name: str = "axi_mem", dw: int = 512) -> str:
     """A minimal AXI4 slave backed by a memory array, for simulating the top.
 
     WHY THIS IS NEEDED
-      The mesh is verified standalone and the dataflow is verified in C, but
-      feeder + mesh + drain had NEVER been simulated as one unit -- and that seam
-      is precisely where the bugs were (docs/BOTTLENECK_LOG.md #42): the feeder
-      emitted n_steps times more weights than the PE consumes, and the drain
-      overwrote instead of accumulating. Neither is visible to place-and-route.
+      The mesh is verified standalone and the dataflow in C, but feeder + mesh +
+      drain had NEVER been simulated as one unit -- and that seam is precisely
+      where the bugs were (docs/BOTTLENECK_LOG.md #42). Simulating the composed
+      top needs something on the other side of the three AXI masters.
 
-      Simulating the composed top needs something on the other side of the three
-      AXI masters. This models just enough of AXI4 to do that: single outstanding
-      transaction, incrementing burst, 32-bit data, always-ready. It is a test
-      fixture, not a memory controller -- it deliberately does not model HBM
-      latency, reordering or backpressure, because the question here is
-      FUNCTIONAL (are the right values read and written), not timing.
+    WIDTH
+      `dw` must match the masters. With the AXI cache enabled Bambu emits
+      512-bit ports, so one beat carries 16 float words; the backing store stays
+      word-addressed and a beat assembles/selects 16 of them. A width mismatch
+      here would silently read zeros rather than fail loudly.
+
+      This is a test fixture, not a memory controller: single outstanding
+      transaction, INCR bursts, always ready. It deliberately models no HBM
+      latency or reordering, because the question is FUNCTIONAL.
     """
+    wpb = dw // 32                      # 32-bit words per beat
+    sel = (wpb - 1).bit_length()
     return f"""
 // ---------------------------------------------------------------------------
-// {name}: AXI4 slave test fixture. Word-addressed, 32-bit, INCR bursts.
+// {name}: AXI4 slave test fixture, {dw}-bit data ({wpb} words per beat).
 // ---------------------------------------------------------------------------
 `timescale 1ns/1ps
 module {name} #(parameter WORDS = 65536, parameter INIT = "") (
-    input  wire        clock, input wire reset,
-    input  wire [5:0]  arid,   input wire [31:0] araddr, input wire [7:0] arlen,
-    input  wire [2:0]  arsize, input wire [1:0]  arburst, input wire arvalid,
-    output wire        arready,
-    output reg  [5:0]  rid,    output reg [31:0] rdata,  output reg [1:0] rresp,
-    output reg         rlast,  output reg rvalid,        input  wire rready,
-    input  wire [5:0]  awid,   input wire [31:0] awaddr, input wire [7:0] awlen,
-    input  wire [2:0]  awsize, input wire [1:0]  awburst, input wire awvalid,
-    output wire        awready,
-    input  wire [31:0] wdata,  input wire [3:0] wstrb, input wire wlast,
-    input  wire        wvalid, output wire wready,
-    output reg  [5:0]  bid,    output reg [1:0] bresp, output reg bvalid,
-    input  wire        bready
+    input  wire         clock, input wire reset,
+    input  wire [5:0]   arid,   input wire [31:0] araddr, input wire [7:0] arlen,
+    input  wire [2:0]   arsize, input wire [1:0]  arburst, input wire arvalid,
+    output wire         arready,
+    output reg  [5:0]   rid,    output reg [{dw-1}:0] rdata, output reg [1:0] rresp,
+    output reg          rlast,  output reg rvalid,          input  wire rready,
+    input  wire [5:0]   awid,   input wire [31:0] awaddr, input wire [7:0] awlen,
+    input  wire [2:0]   awsize, input wire [1:0]  awburst, input wire awvalid,
+    output wire         awready,
+    input  wire [{dw-1}:0] wdata, input wire [{dw//8-1}:0] wstrb, input wire wlast,
+    input  wire         wvalid, output wire wready,
+    output reg  [5:0]   bid,    output reg [1:0] bresp, output reg bvalid,
+    input  wire         bready
 );
     reg [31:0] mem [0:WORDS-1];
-    initial if (INIT != "") $readmemh(INIT, mem);
+    integer gi;
+    initial begin
+        for (gi = 0; gi < WORDS; gi = gi + 1) mem[gi] = 32'h0;
+        if (INIT != "") $readmemh(INIT, mem);
+    end
 
     // ---- read channel -----------------------------------------------------
     reg        rbusy;
-    reg [31:0] raddr;      // BYTE address; the masters issue byte addresses
+    reg [31:0] raddr;                 // byte address
     reg [8:0]  rbeats;
     reg [5:0]  rid_q;
+    integer    b;
 
     assign arready = !rbusy;
 
@@ -668,12 +685,14 @@ module {name} #(parameter WORDS = 65536, parameter INIT = "") (
                 rvalid <= 0;
             end else if (rbusy && (!rvalid || rready)) begin
                 if (rbeats != 0) begin
-                    rdata  <= mem[raddr[31:2]];
+                    // One beat carries {wpb} consecutive words, little-endian.
+                    for (b = 0; b < {wpb}; b = b + 1)
+                        rdata[b*32 +: 32] <= mem[(raddr >> 2) + b];
                     rid    <= rid_q;
                     rresp  <= 2'b00;
                     rlast  <= (rbeats == 1);
                     rvalid <= 1;
-                    raddr  <= raddr + 32'd4;
+                    raddr  <= raddr + 32'd{dw//8};
                     rbeats <= rbeats - 1;
                 end else begin
                     rvalid <= 0; rlast <= 0; rbusy <= 0;
@@ -686,6 +705,7 @@ module {name} #(parameter WORDS = 65536, parameter INIT = "") (
     reg        wbusy;
     reg [31:0] waddr;
     reg [5:0]  wid_q;
+    integer    c;
 
     assign awready = !wbusy;
     assign wready  = wbusy;
@@ -698,8 +718,11 @@ module {name} #(parameter WORDS = 65536, parameter INIT = "") (
             if (!wbusy && awvalid) begin
                 wbusy <= 1; waddr <= awaddr; wid_q <= awid;
             end else if (wbusy && wvalid) begin
-                mem[waddr[31:2]] <= wdata;
-                waddr <= waddr + 32'd4;
+                // wstrb selects which words in the beat are live; a partial
+                // line write-back must not clobber its neighbours.
+                for (c = 0; c < {wpb}; c = c + 1)
+                    if (wstrb[c*4]) mem[(waddr >> 2) + c] <= wdata[c*32 +: 32];
+                waddr <= waddr + 32'd{dw//8};
                 if (wlast) begin
                     wbusy <= 0; bid <= wid_q; bresp <= 2'b00; bvalid <= 1;
                 end
