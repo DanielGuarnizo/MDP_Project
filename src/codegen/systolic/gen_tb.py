@@ -137,7 +137,8 @@ _AXI_W = ["awid", "awaddr", "awlen", "awsize", "awburst", "awvalid", "awready",
 
 
 def gen_top_tb(params: dict, vec_dir: str = "vec", top: str = "conv_top",
-               max_cycles: int = 400000, progress: int = 20000, dw: int = 512) -> str:
+               max_cycles: int = 400000, progress: int = 20000, dw: int = 512,
+               scalars: list = None) -> str:
     """Testbench for the COMPOSED top: feeder + mesh + drain over three AXI masters.
 
     This is the seam that was never tested. The mesh was verified standalone and
@@ -187,11 +188,14 @@ module tb_top;
     L.append("")
 
     # DUT
-    scalars = [("n_w", p["n_w"]), ("n", p["n"]), ("n_pass", p["n_pass"]),
-               ("H", p["H"]), ("W", p["W"]), ("Cc", p["Cc"]), ("Rk", p["Rk"]),
-               ("Sk", p["Sk"]), ("P", p["P"]), ("Q", p["Q"]),
-               ("n_mb", p["n_mb"]), ("n_chunk", p["n_chunk"]), ("n_pos", p["n_pos"]),
-               ("dram_in", 0), ("dram_w", 0), ("dram_out", 0)]
+    # `scalars` lets the caller drive a different top: the structural feeder
+    # takes Crs and drops Cc, so the list is not fixed.
+    if scalars is None:
+        scalars = [("n_w", p["n_w"]), ("n", p["n"]), ("n_pass", p["n_pass"]),
+                   ("H", p["H"]), ("W", p["W"]), ("Cc", p["Cc"]), ("Rk", p["Rk"]),
+                   ("Sk", p["Sk"]), ("P", p["P"]), ("Q", p["Q"]),
+                   ("n_mb", p["n_mb"]), ("n_chunk", p["n_chunk"]), ("n_pos", p["n_pos"]),
+                   ("dram_in", 0), ("dram_w", 0), ("dram_out", 0)]
     L.append(f"    {top} dut (")
     L.append("        .clock(clock), .reset(reset), .start_port(start_port), .done_port(done_port),")
     for n, v in scalars:
