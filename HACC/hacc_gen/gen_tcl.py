@@ -1,7 +1,15 @@
 from .models import Interface
 
 
-def gen_script_to_xo(iface: Interface) -> str:
+def gen_script_to_xo(iface: Interface, extra_sources=None, ip_xci=None) -> str:
+    """Emit script_to_xo.tcl.
+
+    `extra_sources` / `ip_xci` exist because a Bambu top is self-contained but a
+    STRUCTURALLY generated one is not: the systolic accelerator is five Verilog
+    files plus the floating_point FMA core it is built around. Hard-coding the
+    four-file list silently dropped them, which shows up as an unresolved module
+    at synthesis rather than as a packaging error.
+    """
     BASE, STEP = 0x10, 0x04
     addr_map = {arg: BASE + i * STEP for i, arg in enumerate(iface.scalar_args)}
 
@@ -34,6 +42,23 @@ def gen_script_to_xo(iface: Interface) -> str:
             )
     reg_busif = "\n\n".join(reg_busif_blocks)
 
+    # Files are copied into src/ by the caller, so they are referenced the same
+    # way as the generated ones. The IP is read by .xci and its synthesis target
+    # generated here, so package_project carries it into the .xo.
+    extra_files = "".join(
+        f"  [file join $SRC_DIR {f}] \\\n" for f in (extra_sources or [])
+    )
+    ip_block = ""
+    if ip_xci:
+        ip_block = (
+            f"\n# Floating-point FMA core the systolic PE is built around.\n"
+            f"# generate_target only: synth_ip is not supported in project mode\n"
+            f"# (Vivado 12-5447), and the .xci travels inside the XO, so v++\n"
+            f"# synthesises the core out-of-context during the link.\n"
+            f"read_ip [file join $SRC_DIR {ip_xci}]\n"
+            f"generate_target all [get_ips]\n"
+        )
+
     return f"""\
 # script_to_xo.tcl
 # Packages the generated panda_wrapper + top_level as a Vitis XO kernel.
@@ -56,8 +81,9 @@ add_files -norecurse [list \\
   [file join $SRC_DIR top_level_translator.v] \\
   [file join $SRC_DIR panda_wrapper.v] \\
   [file join $SRC_DIR panda_libtech.v] \\
-]
+{extra_files}]
 update_compile_order -fileset sources_1
+{ip_block}
 set_property top panda [current_fileset]
 update_compile_order -fileset sources_1
 

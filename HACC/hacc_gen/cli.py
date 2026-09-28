@@ -60,6 +60,14 @@ def main() -> None:
                             'Explore', 'WLDrivenBlockPlacement', 'Default'],
                    help='Vivado place_design directive (default: none = Vivado default placement). '
                         'Pass AltSpreadLogic_high to spread logic when routing congestion is severe.')
+    p.add_argument('--extra-source', default=[], nargs='*', metavar='PATH',
+                   help='Additional Verilog files to package alongside top_level.v. '
+                        'A Bambu top is self-contained; a STRUCTURALLY generated one is '
+                        'not (the systolic accelerator is pe/mesh/feeder/drain), and '
+                        'omitting them fails at synthesis, not at packaging.')
+    p.add_argument('--ip-xci', default=None, metavar='PATH',
+                   help='Vivado IP .xci to read and synthesise into the XO '
+                        '(e.g. the floating_point FMA core the systolic PE uses).')
     p.add_argument('--c-source', default=None, metavar='PATH',
                    help='Path to top_level_sa.c — enables per-deploy verify.py '
                         'with exact PORT_TO_MQ table baked in (no formula inference).')
@@ -135,6 +143,25 @@ def main() -> None:
     shutil.copy(lib_path,     src / 'panda_libtech.v')
     print("Copied top_level.v + panda_libtech.v")
 
+    extra_names = []
+    for f in args.extra_source:
+        fp = Path(f)
+        if not fp.exists():
+            sys.exit(f"ERROR: --extra-source not found: {fp}")
+        shutil.copy(fp, src / fp.name)
+        extra_names.append(fp.name)
+    if extra_names:
+        print(f"Copied extra sources: {', '.join(extra_names)}")
+
+    ip_name = None
+    if args.ip_xci:
+        ipp = Path(args.ip_xci)
+        if not ipp.exists():
+            sys.exit(f"ERROR: --ip-xci not found: {ipp}")
+        shutil.copy(ipp, src / ipp.name)
+        ip_name = ipp.name
+        print(f"Copied IP: {ip_name}")
+
     hw_profile = args.hw_profile
 
     (src / 'top_level_translator.v').write_text(gen_translator_v(iface, hw_profile=hw_profile))
@@ -143,7 +170,8 @@ def main() -> None:
     (src / 'panda_wrapper.v').write_text(gen_wrapper_v(iface, hw_profile=hw_profile))
     print("Generated panda_wrapper.v")
 
-    (out / 'script_to_xo.tcl').write_text(gen_script_to_xo(iface))
+    (out / 'script_to_xo.tcl').write_text(
+        gen_script_to_xo(iface, extra_sources=extra_names, ip_xci=ip_name))
     print("Generated script_to_xo.tcl")
 
     xo_sh = out / 'xo_to_xclbin.sh'
