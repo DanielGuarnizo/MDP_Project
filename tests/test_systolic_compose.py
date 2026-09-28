@@ -49,7 +49,8 @@ def test_collector_reads_every_edge():
 def test_parse_ports_finds_the_named_top_not_a_library_module():
     ports = _parse_ports(FEEDER, "feeder")
     names = {n for _, _, n in ports}
-    assert {"dram_in", "dram_w", "n_steps", "m_axi_gmem_0_araddr"} <= names
+    assert {"dram_in", "dram_w", "n_pos", "n_chunk", "n_mb",
+            "m_axi_gmem_0_araddr"} <= names
     # the failure mode this guards: parameterised widths from a library module
     assert not any("BITSIZE" in r or "PORTSIZE" in r for _, r, _ in ports)
 
@@ -76,7 +77,14 @@ def test_conv_top_wires_every_mesh_edge():
         assert f".w_north_{i}_din(wn{i}_din)" in v
         assert f".psum_north_{i}_din(pn{i}_din)" in v
         assert f".psum_south_{i}_dout(ps{i}_dout)" in v
-    assert "assign done_port = feeder_done & drain_done;" in v
+    # Bambu emits done_port as a ONE-CYCLE PULSE, and the feeder and drain
+    # finish at different times. ANDing the raw signals leaves done_port low
+    # forever even after every output is written (BOTTLENECK_LOG #42), so both
+    # must be latched.
+    assert "if (feeder_done) fd_done_q <= 1'b1;" in v
+    assert "if (drain_done)  dr_done_q <= 1'b1;" in v
+    assert "assign done_port = fd_done_q & dr_done_q;" in v
+    assert "feeder_done & drain_done" not in v, "raw pulses ANDed again"
 
 
 def test_mesh_fill_model_matches_simulation():
