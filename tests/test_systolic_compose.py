@@ -107,3 +107,38 @@ def test_mesh_fill_model_matches_simulation():
     effs = [mesh_efficiency(n, 16, 16) for n in (512, 2048, 8192)]
     assert effs == sorted(effs)
     assert all(0.0 < e < 1.0 for e in effs)
+
+
+@needs_build
+def test_top_declares_every_port_the_hacc_wrapper_drives(tmp_path):
+    """The generated top must match panda_wrapper.v's instantiation exactly.
+
+    A port the wrapper names but the top does not declare fails at SYNTHESIS,
+    hours into a v++ link, as `named port connection 'X' does not exist`. That
+    happened with cache_reset (BOTTLENECK_LOG #43): it is driven by the wrapper
+    for Bambu's AXI cache, and tying it off internally passed packaging and
+    every local route before dying in the link.
+    """
+    import re
+    sys.path.insert(0, str(Path(__file__).parents[1] / "HACC"))
+    from hacc_gen.gen_wrapper import gen_wrapper_v
+    from hacc_gen.parser import parse_interface
+
+    top_v = tmp_path / "top_level.v"
+    top_v.write_text(gen_conv_top(16, 16, FEEDER, DRAIN, top_name="top_level"))
+    iface = parse_interface(str(top_v))
+    wrapper = gen_wrapper_v(iface)
+
+    inst = re.search(r"\bcore\s*\((.*?)\);", wrapper, re.S)
+    assert inst, "wrapper does not instantiate the top as `core`"
+    wrapper_ports = set(re.findall(r"\.([A-Za-z_][A-Za-z_0-9]*)\s*\(", inst.group(1)))
+
+    body = top_v.read_text()
+    body = body[re.search(r"^module\s+top_level\s*\(", body, re.M).start():]
+    body = body[:body.index("endmodule")]
+    top_ports = set(re.findall(
+        r"^\s*(?:input|output)\s+(?:\[[^\]]*\]\s*)?([A-Za-z_][A-Za-z_0-9]*)\s*;",
+        body, re.M))
+
+    assert not (wrapper_ports - top_ports), \
+        f"wrapper drives ports the top lacks: {sorted(wrapper_ports - top_ports)}"

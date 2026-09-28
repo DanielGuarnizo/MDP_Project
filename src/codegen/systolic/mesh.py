@@ -340,8 +340,15 @@ def gen_conv_top(rows: int, cols: int, feeder_v: str, drain_v: str,
     # flow parses exactly that shape (HACC/hacc_gen/parser.py), and it is the
     # same shape we parse OUT of feeder.v and drain.v. ANSI-style headers parse
     # as zero scalar args and zero AXI bundles, silently.
+    # cache_reset is driven by the HACC wrapper (panda_wrapper.v instantiates the
+    # top with it), because Bambu's AXI cache needs it. Tying it off internally
+    # and leaving it off the port list makes Vivado fail the LINK, not the
+    # packaging: "named port connection 'cache_reset' does not exist".
+    # It is 1-bit, so the scalar-arg parser (which matches `input [31:0]`) does
+    # not mistake it for a kernel argument.
     fixed = [("input", "", "clock"), ("input", "", "reset"),
              ("input", "", "start_port"), ("output", "", "done_port"),
+             ("input", "", "cache_reset"),
              ("input", "[31:0]", "n_w"), ("input", "[31:0]", "n"),
              ("input", "[31:0]", "n_pass")]
     allp = fixed + top
@@ -411,7 +418,7 @@ def gen_conv_top(rows: int, cols: int, feeder_v: str, drain_v: str,
 
     # ---- feeder --------------------------------------------------------------
     f = ["    feeder u_feeder (.clock(clock), .reset(reset), .start_port(start_port),",
-         "        .done_port(feeder_done), .cache_reset(1'b0),",
+         "        .done_port(feeder_done), .cache_reset(cache_reset),",
          "        .a_west_din(fa_din), .a_west_write(fa_write), .a_west_full_n(fa_full_n),",
          "        .w_north_din(fw_din), .w_north_write(fw_write), .w_north_full_n(fw_full_n),",
          "        .ps_north_din(fp_din), .ps_north_write(fp_write), .ps_north_full_n(fp_full_n),"]
@@ -438,7 +445,7 @@ def gen_conv_top(rows: int, cols: int, feeder_v: str, drain_v: str,
 
     # ---- drain ---------------------------------------------------------------
     dr = ["    drain u_drain (.clock(clock), .reset(reset), .start_port(start_port),",
-          "        .done_port(drain_done), .cache_reset(1'b0),",
+          "        .done_port(drain_done), .cache_reset(cache_reset),",
           "        .ps_south_dout(cs_dout), .ps_south_empty_n(cs_empty_n), .ps_south_read(cs_read),"]
     for d, rng, n in dports:
         if n in skip or is_edge(n):
