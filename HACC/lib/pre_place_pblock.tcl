@@ -1,127 +1,72 @@
-# pre_place_pblock.tcl  v3
+# pre_place_pblock.tcl  v6 -- structural systolic accelerator
 # Runs before place_design via STEPS.PLACE_DESIGN.TCL.PRE.
-# Splits Controller_i (left half) and Datapath_i (right half) within
-# pblock_dynamic_SLR0 to prevent routing conflicts from co-location.
 #
-# v3 changes vs v2:
-#   - Queries pblock_dynamic_SLR0 for actual SLICE/DSP/BRAM/URAM bounds
-#     instead of hardcoding Y0, so cells cannot land below the Vitis shell floor.
-#   - Adds DSP48E2, RAMB18, RAMB36, URAM288 ranges to each sub-pblock so
-#     ALL resource types (not just SLICEs) are bounded → fixes HDPR-29.
+# WHY: v3 failed routing with "Design is not legally routed. There are 89 node
+# overlaps". Nine of the ten conflicted nets were our own inter-PE FIFOs
+# (u_mesh/fa_*, u_mesh/fp_*); the tenth was the platform's triple_slr crossing
+# in hmss_0. The kernel had spread across the SLR boundary and was competing
+# with the shell for crossing resources. At ~20% device LUT it fits in one SLR.
+#
+# TWO BUGS IN THE PREVIOUS VERSION, both of which produced NO warning:
+#   1. It read the dynamic pblock's RECTANGLE property, which came back EMPTY,
+#      so `foreach r $rect` added no ranges: the pblock existed with no region
+#      and constrained nothing.
+#   2. Its final diagnostic used `get_cells -hierarchical ... -of_objects`,
+#      which Vivado rejects, killing the whole pre-place step over a log line.
+#
+# So this version derives the range from several candidate properties, and
+# ERRORS OUT if it cannot find one. A constraint script that silently does
+# nothing is worse than no script: the build still runs and the result gets
+# attributed to a constraint that was never applied.
 
-# ── Helpers ────────────────────────────────────────────────────────────
-proc parse_range_bounds {rect tag} {
-    # Extract Xa Yb Xc Yd from the first occurrence of "TAG_XaYb:TAG_XcYd" in rect.
-    if {[regexp "${tag}_X(\\d+)Y(\\d+):${tag}_X(\\d+)Y(\\d+)" $rect -> x0 y0 x1 y1]} {
-        return [list $x0 $y0 $x1 $y1]
-    }
-    return {}
+set core_cell "level0_i/ulp/panda_1/inst/core"
+
+if {[llength [get_cells -quiet $core_cell]] == 0} {
+    error "pre_place_pblock: $core_cell not found -- hierarchy changed?"
 }
 
-proc midpoint {a b} { return [expr {($a + $b) / 2}] }
-
-# ── Find the SLR0 dynamic pblock ────────────────────────────────────────
 set dr_name ""
 foreach candidate {pblock_dynamic_SLR0 pblock_dynamic_region} {
-    if {[llength [get_pblocks $candidate]] > 0} {
-        set dr_name $candidate
+    if {[llength [get_pblocks -quiet $candidate]] > 0} { set dr_name $candidate; break }
+}
+if {$dr_name eq ""} {
+    error "pre_place_pblock: no dynamic region pblock found"
+}
+
+# RECTANGLE was empty on this platform; GRID_RANGES / DERIVED_RANGES carry the
+# real site ranges. Try each and report which one supplied them.
+set ranges {}
+foreach prop {GRID_RANGES DERIVED_RANGES RECTANGLE} {
+    set v [get_property -quiet $prop [get_pblocks $dr_name]]
+    if {$v ne ""} {
+        set ranges $v
+        puts "INFO: pre_place_pblock -- using $prop from $dr_name: $v"
         break
     }
 }
 
-if {$dr_name eq ""} {
-    puts "WARNING: pre_place_pblock — no dynamic pblock found; skipping"
-    return
-}
+set pb pblock_panda_core
+if {[llength [get_pblocks -quiet $pb]] > 0} { delete_pblocks $pb }
+create_pblock $pb
+add_cells_to_pblock $pb [get_cells $core_cell]
 
-set rect [get_property RECTANGLE [get_pblocks $dr_name]]
-puts "INFO: pre_place_pblock — $dr_name RECTANGLE = $rect"
-
-# ── Parse per-resource bounds ───────────────────────────────────────────
-set slice_b [parse_range_bounds $rect "SLICE"]
-set dsp_b   [parse_range_bounds $rect "DSP48E2"]
-set rb18_b  [parse_range_bounds $rect "RAMB18"]
-set rb36_b  [parse_range_bounds $rect "RAMB36"]
-set uram_b  [parse_range_bounds $rect "URAM288"]
-
-if {[llength $slice_b] == 0} {
-    puts "WARNING: pre_place_pblock — cannot parse SLICE bounds; skipping"
-    return
-}
-lassign $slice_b sx0 sy0 sx1 sy1
-set sxmid [midpoint $sx0 $sx1]
-
-# Build resource range strings for left and right halves
-proc make_ranges {bounds tag xmid side} {
-    if {[llength $bounds] == 0} { return {} }
-    lassign $bounds x0 y0 x1 y1
-    # Clamp xmid to within [x0, x1]
-    set xm [expr {min(max($xmid, $x0), $x1)}]
-    if {$side eq "left"} {
-        if {$xm < $x0} { return {} }
-        return "${tag}_X${x0}Y${y0}:${tag}_X${xm}Y${y1}"
-    } else {
-        set xl [expr {$xm + 1}]
-        if {$xl > $x1} { return {} }
-        return "${tag}_X${xl}Y${y0}:${tag}_X${x1}Y${y1}"
-    }
-}
-
-# SLICE xmid drives the split for all resource types
-# DSP columns are ~8x narrower — find DSP xmid proportionally
-set dsp_xmid ""
-if {[llength $dsp_b] > 0} {
-    lassign $dsp_b dx0 dy0 dx1 dy1
-    # Map SLICE midpoint ratio to DSP column space
-    set ratio [expr {double($sxmid - $sx0) / double($sx1 - $sx0 + 1)}]
-    set dsp_xmid [expr {int($dx0 + $ratio * ($dx1 - $dx0 + 1))}]
-}
-set rb18_xmid ""
-if {[llength $rb18_b] > 0} {
-    lassign $rb18_b bx0 by0 bx1 by1
-    set ratio [expr {double($sxmid - $sx0) / double($sx1 - $sx0 + 1)}]
-    set rb18_xmid [expr {int($bx0 + $ratio * ($bx1 - $bx0 + 1))}]
-}
-set rb36_xmid $rb18_xmid   ;# RAMB36 and RAMB18 share columns
-set uram_xmid ""
-if {[llength $uram_b] > 0} {
-    lassign $uram_b ux0 uy0 ux1 uy1
-    set ratio [expr {double($sxmid - $sx0) / double($sx1 - $sx0 + 1)}]
-    set uram_xmid [expr {int($ux0 + $ratio * ($ux1 - $ux0 + 1))}]
-}
-
-foreach side {left right} {
-    set ranges {}
-    lappend ranges [make_ranges $slice_b "SLICE"   $sxmid    $side]
-    if {$dsp_xmid  ne ""} { lappend ranges [make_ranges $dsp_b  "DSP48E2" $dsp_xmid  $side] }
-    if {$rb18_xmid ne ""} { lappend ranges [make_ranges $rb18_b "RAMB18"  $rb18_xmid $side] }
-    if {$rb36_xmid ne ""} { lappend ranges [make_ranges $rb36_b "RAMB36"  $rb36_xmid $side] }
-    if {$uram_xmid ne ""} { lappend ranges [make_ranges $uram_b "URAM288" $uram_xmid $side] }
-    set ranges [lsearch -all -inline -not $ranges ""]
-    set "${side}_ranges" $ranges
-    puts "INFO: pre_place_pblock — $side ranges: $ranges"
-}
-
-# ── Create sub-pblocks ──────────────────────────────────────────────────
-set ctrl [get_cells -hierarchical -filter {NAME =~ *Controller_i*}]
-set dp   [get_cells -hierarchical -filter {NAME =~ *Datapath_i*}]
-
-if {[llength $ctrl] > 0} {
-    create_pblock pb_ctrl
-    add_cells_to_pblock pb_ctrl $ctrl
-    foreach r $left_ranges { resize_pblock pb_ctrl -add $r }
-    puts "INFO: pre_place_pblock — [llength $ctrl] Controller_i cells -> left"
+if {[llength $ranges] > 0} {
+    foreach r $ranges { resize_pblock $pb -add $r }
 } else {
-    puts "WARNING: pre_place_pblock — no *Controller_i* cells found"
+    # Fall back to the SLR itself. Still a real constraint, unlike doing nothing.
+    puts "WARNING: pre_place_pblock -- no range property on $dr_name; using SLR0"
+    resize_pblock $pb -add [get_slrs -quiet SLR0]
 }
 
-if {[llength $dp] > 0} {
-    create_pblock pb_dp
-    add_cells_to_pblock pb_dp $dp
-    foreach r $right_ranges { resize_pblock pb_dp -add $r }
-    puts "INFO: pre_place_pblock — [llength $dp] Datapath_i cells -> right"
-} else {
-    puts "WARNING: pre_place_pblock — no *Datapath_i* cells found"
+set applied [get_property -quiet GRID_RANGES [get_pblocks $pb]]
+if {$applied eq ""} {
+    error "pre_place_pblock: $pb ended up with NO ranges -- refusing to continue,\
+           the build would otherwise proceed unconstrained and the result would be\
+           attributed to a constraint that was never applied."
 }
 
-puts "INFO: pre_place_pblock.tcl done"
+set_property CONTAIN_ROUTING false [get_pblocks $pb]
+set_property EXCLUDE_PLACEMENT false [get_pblocks $pb]
+
+puts "INFO: pre_place_pblock -- $pb ranges = $applied"
+puts "INFO: pre_place_pblock -- confined $core_cell successfully"
