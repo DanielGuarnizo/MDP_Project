@@ -5,6 +5,22 @@ def gen_translator_v(iface: Interface, hw_profile: bool = False) -> str:
     BASE, STEP = 0x10, 0x04
     addr_map = {arg: BASE + i * STEP for i, arg in enumerate(iface.scalar_args)}
 
+    # Register names are uppercased into ADDR_<ARG>, so two scalar args that
+    # differ only in case collide into one localparam. Vivado reports it as
+    # "'ADDR_Q' is already declared" ~40 minutes into synthesis, with nothing
+    # pointing back at the kernel's argument names. Catch it here instead.
+    _seen = {}
+    for _a in iface.scalar_args:
+        _u = _a.upper()
+        if _u in _seen:
+            raise ValueError(
+                f"scalar args {_seen[_u]!r} and {_a!r} both map to ADDR_{_u}. "
+                f"Kernel arguments must not differ only by case -- rename one in "
+                f"the C source. (Vivado would otherwise fail this at synthesis "
+                f"with \"'ADDR_{_u}' is already declared\".)"
+            )
+        _seen[_u] = _a
+
     localparam_lines = ["    ADDR_AP_CTRL = 8'h00"]
     for arg in iface.scalar_args:
         localparam_lines.append(f"    ADDR_{arg.upper()} = 8'h{addr_map[arg]:02X}")
