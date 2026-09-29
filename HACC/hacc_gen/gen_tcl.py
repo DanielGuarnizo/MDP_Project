@@ -267,6 +267,7 @@ def gen_xo_to_xclbin(iface: Interface, platform: str, target: str, hbm_bank: str
             # empty device) and Vivado's own error message asks for exactly this
             # report. Export HACC_STOP_AFTER_PLACE=1 to abort once they are written,
             # turning a ~5 h build into a ~1-2 h diagnostic probe.
+            '  --vivado.prop run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE="${SCRIPT_DIR}/pre_place_pblock.tcl" \\',
             '  --vivado.prop run.impl_1.STEPS.PLACE_DESIGN.TCL.POST="${SCRIPT_DIR}/post_place.tcl" \\',
         ]
         if _use_pblock:
