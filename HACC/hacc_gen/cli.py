@@ -65,6 +65,12 @@ def main() -> None:
                         'A Bambu top is self-contained; a STRUCTURALLY generated one is '
                         'not (the systolic accelerator is pe/mesh/feeder/drain), and '
                         'omitting them fails at synthesis, not at packaging.')
+    p.add_argument('--mem-file', default=[], nargs='*', metavar='PATH',
+                   help='Bambu .mem memory-initialisation files. Bambu emits these '
+                        'for any initialised or large static array and references them '
+                        'by BARE FILENAME in $readmemh. They are NOT optional: without '
+                        'them the memory reads X in hardware and the kernel silently '
+                        'computes nothing (BOTTLENECK_LOG #47).')
     p.add_argument('--ip-xci', default=None, metavar='PATH',
                    help='Vivado IP .xci to read and synthesise into the XO '
                         '(e.g. the floating_point FMA core the systolic PE uses).')
@@ -153,6 +159,16 @@ def main() -> None:
     if extra_names:
         print(f"Copied extra sources: {', '.join(extra_names)}")
 
+    mem_names = []
+    for f in args.mem_file:
+        fp = Path(f)
+        if not fp.exists():
+            sys.exit(f"ERROR: --mem-file not found: {fp}")
+        shutil.copy(fp, src / fp.name)
+        mem_names.append(fp.name)
+    if mem_names:
+        print(f"Copied memory init files: {', '.join(mem_names)}")
+
     ip_name = None
     if args.ip_xci:
         ipp = Path(args.ip_xci)
@@ -171,7 +187,8 @@ def main() -> None:
     print("Generated panda_wrapper.v")
 
     (out / 'script_to_xo.tcl').write_text(
-        gen_script_to_xo(iface, extra_sources=extra_names, ip_xci=ip_name))
+        gen_script_to_xo(iface, extra_sources=extra_names, ip_xci=ip_name,
+                         mem_files=mem_names))
     print("Generated script_to_xo.tcl")
 
     xo_sh = out / 'xo_to_xclbin.sh'

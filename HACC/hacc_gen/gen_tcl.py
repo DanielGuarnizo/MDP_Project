@@ -1,7 +1,8 @@
 from .models import Interface
 
 
-def gen_script_to_xo(iface: Interface, extra_sources=None, ip_xci=None) -> str:
+def gen_script_to_xo(iface: Interface, extra_sources=None, ip_xci=None,
+                     mem_files=None) -> str:
     """Emit script_to_xo.tcl.
 
     `extra_sources` / `ip_xci` exist because a Bambu top is self-contained but a
@@ -48,6 +49,17 @@ def gen_script_to_xo(iface: Interface, extra_sources=None, ip_xci=None) -> str:
     extra_files = "".join(
         f"  [file join $SRC_DIR {f}] \\\n" for f in (extra_sources or [])
     )
+    # Bambu references .mem files by bare filename in $readmemh, so they must be
+    # added to the project AND live beside the sources. Omitting them does not
+    # fail the build -- the memory simply reads X and the kernel computes
+    # nothing, which is exactly how it presented: every partial sum consumed,
+    # zero AXI writes issued.
+    mem_block = "".join(
+        f"add_files -norecurse -fileset sources_1 [file join $SRC_DIR {m}]\n"
+        f"set_property file_type {{Memory Initialization Files}} "
+        f"[get_files [file join $SRC_DIR {m}]]\n"
+        for m in (mem_files or [])
+    )
     ip_block = ""
     if ip_xci:
         ip_block = (
@@ -83,7 +95,7 @@ add_files -norecurse [list \\
   [file join $SRC_DIR panda_libtech.v] \\
 {extra_files}]
 update_compile_order -fileset sources_1
-{ip_block}
+{mem_block}{ip_block}
 set_property top panda [current_fileset]
 update_compile_order -fileset sources_1
 
