@@ -65,6 +65,10 @@ def main() -> None:
                         'A Bambu top is self-contained; a STRUCTURALLY generated one is '
                         'not (the systolic accelerator is pe/mesh/feeder/drain), and '
                         'omitting them fails at synthesis, not at packaging.')
+    p.add_argument('--kernel-mhz', type=int, default=None, metavar='MHZ',
+                   help='Kernel clock in MHz. The platform default is 250 (4 ns). '
+                        'Lowering it is often the difference between a router that '
+                        'converges and one that grinds for a day (BOTTLENECK_LOG #51).')
     p.add_argument('--mem-file', default=[], nargs='*', metavar='PATH',
                    help='Bambu .mem memory-initialisation files. Bambu emits these '
                         'for any initialised or large static array and references them '
@@ -193,7 +197,8 @@ def main() -> None:
 
     xo_sh = out / 'xo_to_xclbin.sh'
     xo_sh.write_text(gen_xo_to_xclbin(iface, args.platform, args.target, args.hbm_bank,
-                                       args.routing_directive, args.placement_directive))
+                                      args.routing_directive, args.placement_directive,
+                                      kernel_mhz=args.kernel_mhz))
     xo_sh.chmod(0o755)
     print("Generated xo_to_xclbin.sh")
 

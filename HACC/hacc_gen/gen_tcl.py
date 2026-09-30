@@ -210,7 +210,8 @@ echo "=== BUILD COMPLETE $(date) ==="
 
 def gen_xo_to_xclbin(iface: Interface, platform: str, target: str, hbm_bank: str,
                      routing_directive: str = "AggressiveExplore",
-                     placement_directive: str = None) -> str:
+                     placement_directive: str = None,
+                     kernel_mhz: int = None) -> str:
     import re as _re
     # Spread each AXI master across sequential even HBM banks to reduce routing congestion.
     # e.g. HBM[0] base → gmem_0:HBM[0], gmem_1:HBM[2], gmem_2:HBM[4], ...
@@ -279,6 +280,12 @@ def gen_xo_to_xclbin(iface: Interface, platform: str, target: str, hbm_bank: str
             hw_opts_lines.insert(0,
                 f"  --vivado.prop run.impl_1.STEPS.PLACE_DESIGN.ARGS.DIRECTIVE={placement_directive} \\"
             )
+    # The platform default is 250 MHz (4 ns). Lowering it is often the
+    # difference between a router that converges and one that grinds for a day
+    # on paths it cannot close -- 20% of peak throughput is a cheap price for a
+    # bitstream that exists (BOTTLENECK_LOG #51).
+    if kernel_mhz:
+        hw_opts_lines.append(f'  --kernel_frequency {kernel_mhz} \\')
     hw_opts = ("\n" + "\n".join(hw_opts_lines)) if hw_opts_lines else ""
     profile_line = ""  # Hardware APM profiling removed (see note above)
     return f"""\
@@ -318,4 +325,10 @@ v++ -t {target} \\
   -o "${{SCRIPT_DIR}}/xo/panda.xclbin"
 
 echo "Generated: ${{SCRIPT_DIR}}/xo/panda.xclbin"
+
+# NOTE for whoever tees this script's output: send the log to ${{SCRIPT_DIR}}/build
+# (i.e. scratch), NOT into the deploy directory on home. When the home quota
+# filled mid-run, tee could no longer write and the log froze at that instant
+# while Vivado -- writing to scratch -- carried on for another day. The build
+# looked dead in every log-based check and was not (BOTTLENECK_LOG #49).
 """
