@@ -137,6 +137,26 @@ def _match_args_to_bundles(scalar_args: List[str], axi_bundles: List[str]) -> Di
     # (output_pN reuses gmem_{N % n_bundles}, sharing the AXI master with the input/weight
     # that uses that port during the read phase, since reads and writes don't overlap).
     remaining = [b for b in sorted_bundles if b not in used]
+    # Only MEMORY POINTERS may take an AXI bundle. The old code zipped bundles
+    # onto the first unmatched args in declaration order, which silently bound
+    # gmem_0/1/2 to the loop counters n_w/n/n_pass on a structural top whose
+    # pointers appear later -- producing a kernel.xml where n_w was a void* on
+    # m_axi_gmem_0 and dram_in was an ap_uint<32> on s_axi_control. The design
+    # routed and the bitstream looked valid; it could never have computed
+    # anything (BOTTLENECK_LOG #52). The `dram_` prefix is the same signal this
+    # function already strips above to match names against bundles.
+    pointer_like = [a for a in unmatched if a.startswith('dram_')]
+    if pointer_like:
+        non_output = [a for a in pointer_like if 'out' not in a.lower()]
+        output_unmatched = [a for a in pointer_like if 'out' in a.lower()]
+        for arg, bundle in zip(non_output, remaining):
+            result[arg] = bundle
+            used.add(bundle)
+        rem2 = [b for b in sorted_bundles if b not in used]
+        for arg, bundle in zip(output_unmatched, rem2):
+            result[arg] = bundle
+            used.add(bundle)
+        return result
     non_output = [a for a in unmatched if 'out' not in a.lower()]
     output_unmatched = [a for a in unmatched if 'out' in a.lower()]
 
