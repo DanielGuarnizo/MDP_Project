@@ -863,6 +863,7 @@ module sfeed #(parameter WIDTH = {width}) (
     assign wrready  = 1'b1;
     reg [WIDTH-1:0] wbuf [0:{cols * rows - 1}];
     reg [31:0] wcol, wpush;
+    reg [31:0] wbase;          // running weight word-address, per pass
     integer wi;
 
     // Advance ONLY when every lane can accept. The previous version advanced q
@@ -912,7 +913,7 @@ module sfeed #(parameter WIDTH = {width}) (
             end
             mul_t <= 0; mul_ph <= 1'b0;
             mb <= 0; ch <= 0; p <= 0; q <= 0; beat <= 0; lane <= 0;
-            wcol <= 0; wpush <= 0; warvalid <= 1'b0;
+            wcol <= 0; wpush <= 0; warvalid <= 1'b0; wbase <= 0;
         end else begin
             case (state)
             S_IDLE: if (start_port) begin
@@ -944,14 +945,23 @@ module sfeed #(parameter WIDTH = {width}) (
                         else jr <= jr + 1;
                     end else js <= js + 1;
                     if (lane + 1 >= {rows}) begin
+                        // COLS and ROWS are literals, so mb*COLS and ch*ROWS are
+                        // shifts; this leaves exactly one multiply, once per
+                        // pass, with 2*ROWS cycles of setup to absorb it.
+                        wbase <= (dram_w >> 2) + (mb*{cols})*Crs + ch*{rows};
                         lane <= 0; p <= 0; wcol <= 0; state <= S_WFETCH;
                     end else lane <= lane + 1;
                 end
             end
 
             // One beat per column: addr = (mb*COLS + c)*Crs + ch*ROWS.
+            // Same strength reduction as the activation path: wcol advances by
+            // 1, so waraddr(wcol+1) - waraddr(wcol) = Crs exactly. A plain add
+            // replaces the multiply, which was the critical path once the
+            // activation side was fixed (u_sfeed/wcol_reg -> waraddr_reg).
             S_WFETCH: begin
-                waraddr  <= ((dram_w >> 2) + (mb*{cols} + wcol)*Crs + ch*{rows}) << 2;
+                waraddr  <= wbase << 2;
+                wbase    <= wbase + Crs;
                 warvalid <= 1'b1;
                 state    <= S_WWAIT;
             end
