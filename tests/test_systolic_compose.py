@@ -88,6 +88,11 @@ def test_conv_top_wires_every_mesh_edge():
     assert "if (feeder_done) fd_done_q <= 1'b1;" in v
     assert "if (drain_done)  dr_done_q <= 1'b1;" in v
     assert "assign done_port = fd_done_q & dr_done_q;" in v
+    # The latches must also clear on start_port. Clearing only on reset made the
+    # kernel run exactly ONCE per bitstream load: XRT saw every later run finish
+    # instantly and the host read back stale HBM that looked like real output
+    # (BOTTLENECK_LOG #53).
+    assert "else if (start_port) begin fd_done_q <= 1'b0; dr_done_q <= 1'b0; end" in v
     assert "feeder_done & drain_done" not in v, "raw pulses ANDed again"
 
 
