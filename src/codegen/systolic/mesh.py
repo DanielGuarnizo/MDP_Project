@@ -849,6 +849,9 @@ module sfeed #(parameter WIDTH = {width}) (
     reg [31:0] rk_r   [0:{rows-1}];
     reg [31:0] s_r    [0:{rows-1}];
     reg [31:0] base_r [0:{rows-1}];              // word address of q=0
+    reg [31:0] lane_base [0:{rows-1}];           // base for p = 0, fixed per pass
+    reg [31:0] mul_t;                            // split multiply, stage 1
+    reg        mul_ph;                           // which half of the lane setup
     reg [31:0] nbeats;
     integer i;
 
@@ -905,30 +908,45 @@ module sfeed #(parameter WIDTH = {width}) (
             state <= S_IDLE; done_port <= 1'b0; arvalid <= 1'b0;
             for (i = 0; i < {rows}; i = i + 1) begin
                 c_in_r[i] <= 0; rk_r[i] <= 0; s_r[i] <= 0; base_r[i] <= 0;
+                lane_base[i] <= 0;
             end
+            mul_t <= 0; mul_ph <= 1'b0;
             mb <= 0; ch <= 0; p <= 0; q <= 0; beat <= 0; lane <= 0;
             wcol <= 0; wpush <= 0; warvalid <= 1'b0;
         end else begin
             case (state)
             S_IDLE: if (start_port) begin
-                mb <= 0; ch <= 0; state <= S_LANE; lane <= 0;
+                mb <= 0; ch <= 0; state <= S_LANE; lane <= 0; mul_ph <= 1'b0;
                 // j = ch*ROWS -> (c_in, rk, s), walked incrementally below
                 jc <= 0; jr <= 0; js <= 0;
             end
 
             // Latch each lane's (c_in, rk, s) by walking j one step at a time.
+            // Two cycles per lane so only ONE multiply is in flight at a time.
+            // The old single-cycle form chained c_in*H and *W across all ROWS
+            // lanes and was the critical path: DSP -> base_r at -3.205 ns
+            // out-of-context, 27,950 failing endpoints (BOTTLENECK_LOG #50).
+            // 2*ROWS cycles per pass is nothing against n_pos = P*Q of streaming.
             S_LANE: begin
-                c_in_r[lane[{(rows-1).bit_length()-1}:0]] <= jc;
-                rk_r  [lane[{(rows-1).bit_length()-1}:0]] <= jr;
-                s_r   [lane[{(rows-1).bit_length()-1}:0]] <= js;
-                if (js + 1 >= Sk) begin
-                    js <= 0;
-                    if (jr + 1 >= Rk) begin jr <= 0; jc <= jc + 1; end
-                    else jr <= jr + 1;
-                end else js <= js + 1;
-                if (lane + 1 >= {rows}) begin
-                    lane <= 0; p <= 0; wcol <= 0; state <= S_WFETCH;
-                end else lane <= lane + 1;
+                if (!mul_ph) begin
+                    mul_t  <= jc*H + jr;                 // stage 1: one multiply
+                    mul_ph <= 1'b1;
+                end else begin
+                    lane_base[lane[{(rows-1).bit_length()-1}:0]] <=
+                        (dram_in >> 2) + mul_t*W + js;   // stage 2: one multiply
+                    c_in_r[lane[{(rows-1).bit_length()-1}:0]] <= jc;
+                    rk_r  [lane[{(rows-1).bit_length()-1}:0]] <= jr;
+                    s_r   [lane[{(rows-1).bit_length()-1}:0]] <= js;
+                    mul_ph <= 1'b0;
+                    if (js + 1 >= Sk) begin
+                        js <= 0;
+                        if (jr + 1 >= Rk) begin jr <= 0; jc <= jc + 1; end
+                        else jr <= jr + 1;
+                    end else js <= js + 1;
+                    if (lane + 1 >= {rows}) begin
+                        lane <= 0; p <= 0; wcol <= 0; state <= S_WFETCH;
+                    end else lane <= lane + 1;
+                end
             end
 
             // One beat per column: addr = (mb*COLS + c)*Crs + ch*ROWS.
@@ -961,9 +979,12 @@ module sfeed #(parameter WIDTH = {width}) (
             end
 
             // Compute this output row's base address for every lane.
+            // base(p+1) - base(p) = W exactly, because p appears only inside
+            // the *W term. So the per-row update is a plain ADD and no
+            // multiplier is on this path at all.
             S_ROW: begin
                 for (i = 0; i < {rows}; i = i + 1)
-                    base_r[i] <= (dram_in >> 2) + (c_in_r[i]*H + p + rk_r[i])*W + s_r[i];
+                    base_r[i] <= (p == 0) ? lane_base[i] : base_r[i] + W;
                 lane <= 0; beat <= 0;
                 nbeats <= ((Q + {wpb-1}) / {wpb}) + 1;   // +1 covers misalignment
                 state <= S_FILL_REQ;
@@ -1001,9 +1022,9 @@ module sfeed #(parameter WIDTH = {width}) (
                     if (ch + 1 >= n_chunk) begin
                         ch <= 0;
                         if (mb + 1 >= n_mb) state <= S_DONE;
-                        else begin mb <= mb + 1; lane <= 0; jc <= 0; jr <= 0; js <= 0; state <= S_LANE; end
+                        else begin mb <= mb + 1; lane <= 0; jc <= 0; jr <= 0; js <= 0; mul_ph <= 1'b0; state <= S_LANE; end
                     end else begin
-                        ch <= ch + 1; lane <= 0; state <= S_LANE;
+                        ch <= ch + 1; lane <= 0; mul_ph <= 1'b0; state <= S_LANE;
                     end
                 end else begin p <= p + 1; state <= S_ROW; end
             end
