@@ -289,16 +289,31 @@ set -eo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"
 
+# Keep the build tree OFF the home filesystem. The home NFS quota is invisible
+# to df (df reports terabytes free while writes fail with "Disk quota
+# exceeded"), and a single link produces a multi-GB tree plus a ~1 GB Vitis IP
+# cache. Exceeding it does not just fail the build -- it breaks VS Code Remote
+# SSH, which cannot write its server files either.
+SCRATCH_ROOT="${{HACC_SCRATCH_ROOT:-/scratch/$(whoami)}}"
+BUILD_DIR="${{SCRATCH_ROOT}}/$(basename "${{SCRIPT_DIR}}")_build"
+if [ ! -e "${{SCRIPT_DIR}}/build" ]; then
+    mkdir -p "${{BUILD_DIR}}"
+    ln -sfn "${{BUILD_DIR}}" "${{SCRIPT_DIR}}/build"
+    echo "build tree -> ${{BUILD_DIR}}"
+fi
+
 mkdir -p "${{SCRIPT_DIR}}/build/vpp/logs" \
          "${{SCRIPT_DIR}}/build/vpp/tmp" \
-         "${{SCRIPT_DIR}}/build/vpp/reports"
+         "${{SCRIPT_DIR}}/build/vpp/reports" \
+         "${{SCRIPT_DIR}}/build/.ipcache"
 
 v++ -t {target} \\
   --platform {platform} \\
   --link "${{SCRIPT_DIR}}/xo/panda.xo" \\
   --log_dir    "${{SCRIPT_DIR}}/build/vpp/logs" \\
   --temp_dir   "${{SCRIPT_DIR}}/build/vpp/tmp" \\
-  --report_dir "${{SCRIPT_DIR}}/build/vpp/reports" \\{hw_opts}
+  --report_dir "${{SCRIPT_DIR}}/build/vpp/reports" \\
+  --remote_ip_cache "${{SCRIPT_DIR}}/build/.ipcache" \\{hw_opts}
 {sp_lines} \\{profile_line}
   -o "${{SCRIPT_DIR}}/xo/panda.xclbin"
 
