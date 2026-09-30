@@ -619,7 +619,7 @@ endmodule
     return "\n".join(L)
 
 
-def gen_axi_slave(name: str = "axi_mem", dw: int = 512) -> str:
+def gen_axi_slave(name: str = "axi_mem", dw: int = 512, latency: int = 0) -> str:
     """A minimal AXI4 slave backed by a memory array, for simulating the top.
 
     WHY THIS IS NEEDED
@@ -634,9 +634,14 @@ def gen_axi_slave(name: str = "axi_mem", dw: int = 512) -> str:
       word-addressed and a beat assembles/selects 16 of them. A width mismatch
       here would silently read zeros rather than fail loudly.
 
-      This is a test fixture, not a memory controller: single outstanding
-      transaction, INCR bursts, always ready. It deliberately models no HBM
-      latency or reordering, because the question is FUNCTIONAL.
+      LATENCY
+      `latency` inserts that many cycles between AR acceptance and the first
+      beat. This is NOT cosmetic: with latency 0 the first board run was 32x
+      slower than simulation predicted AND produced misaligned results, because
+      a fixture that answers in one cycle hides both the cost of a serialised
+      fill and any timing-dependent misalignment (BOTTLENECK_LOG #53). Real HBM
+      is ~100+ cycles. Always simulate with a realistic value before believing a
+      cycle count or a PASS.
     """
     wpb = dw // 32                      # 32-bit words per beat
     sel = (wpb - 1).bit_length()
@@ -645,7 +650,8 @@ def gen_axi_slave(name: str = "axi_mem", dw: int = 512) -> str:
 // {name}: AXI4 slave test fixture, {dw}-bit data ({wpb} words per beat).
 // ---------------------------------------------------------------------------
 `timescale 1ns/1ps
-module {name} #(parameter WORDS = 65536, parameter INIT = "") (
+module {name} #(parameter WORDS = 65536, parameter INIT = "",
+                parameter LATENCY = {latency}) (
     input  wire         clock, input wire reset,
     input  wire [5:0]   arid,   input wire [31:0] araddr, input wire [7:0] arlen,
     input  wire [2:0]   arsize, input wire [1:0]  arburst, input wire arvalid,
@@ -672,6 +678,7 @@ module {name} #(parameter WORDS = 65536, parameter INIT = "") (
     reg [31:0] raddr;                 // byte address
     reg [8:0]  rbeats;
     reg [5:0]  rid_q;
+    reg [15:0] rlat;                  // cycles left before the first beat
     integer    b;
 
     assign arready = !rbusy;
@@ -681,8 +688,19 @@ module {name} #(parameter WORDS = 65536, parameter INIT = "") (
             rbusy <= 0; rvalid <= 0; rlast <= 0; rresp <= 0;
         end else begin
             if (!rbusy && arvalid) begin
+                // A {dw}-bit burst must start on a {dw//8}-byte boundary. Real HBM
+                // aligns the address DOWN and silently returns the wrong words;
+                // this model used to honour the raw address, so an unaligned
+                // weight fetch passed in simulation and failed on the board
+                // (BOTTLENECK_LOG #54). Fail loudly instead.
+                if (araddr[{(dw//8-1).bit_length()-1}:0] != 0) begin
+                    $display("AXI_MEM ERROR: unaligned read addr=0x%08x (needs {dw//8}-byte alignment)", araddr);
+                    $finish;
+                end
                 rbusy  <= 1; raddr <= araddr; rbeats <= arlen + 1; rid_q <= arid;
-                rvalid <= 0;
+                rvalid <= 0; rlat <= LATENCY[15:0];
+            end else if (rbusy && rlat != 0) begin
+                rlat <= rlat - 1;          // model the HBM access delay
             end else if (rbusy && (!rvalid || rready)) begin
                 if (rbeats != 0) begin
                     // One beat carries {wpb} consecutive words, little-endian.
@@ -841,7 +859,8 @@ module sfeed #(parameter WIDTH = {width}) (
     assign rready  = 1'b1;
 
     localparam S_IDLE=0, S_LANE=1, S_WFETCH=2, S_WWAIT=3, S_WPUSH=4, S_ROW=5,
-               S_FILL_REQ=6, S_FILL_WAIT=7, S_DRAIN=8, S_NEXT=9, S_DONE=10;
+               S_FILL_REQ=6, S_FILL_WAIT=7, S_DRAIN=8, S_NEXT=9, S_DONE=10,
+               S_WSEL=11;
     reg [3:0]  state;
     reg [31:0] mb, ch, p, q, beat, lane;
     reg [31:0] jc, jr, js;                       // running (c_in, rk, s)
@@ -857,11 +876,13 @@ module sfeed #(parameter WIDTH = {width}) (
 
     // Weight side: one beat per column holds that column's ROWS weights in r
     // order, which is exactly what PE(0,c) consumes.
-    assign warlen   = 8'd0;
+    assign warlen   = 8'd1;      // two beats: ROWS words may straddle a boundary
     assign warsize  = 3'd{(dw // 8 - 1).bit_length()};
     assign warburst = 2'b01;
     assign wrready  = 1'b1;
     reg [WIDTH-1:0] wbuf [0:{cols * rows - 1}];
+    reg [WIDTH-1:0] wraw [0:{2*wpb - 1}];   // two-beat fetch window
+    reg [31:0] woff, wbeat;
     reg [31:0] wcol, wpush;
     reg [31:0] wbase;          // running weight word-address, per pass
     integer wi;
@@ -914,6 +935,7 @@ module sfeed #(parameter WIDTH = {width}) (
             mul_t <= 0; mul_ph <= 1'b0;
             mb <= 0; ch <= 0; p <= 0; q <= 0; beat <= 0; lane <= 0;
             wcol <= 0; wpush <= 0; warvalid <= 1'b0; wbase <= 0;
+            woff <= 0; wbeat <= 0;
         end else begin
             case (state)
             S_IDLE: if (start_port) begin
@@ -959,9 +981,14 @@ module sfeed #(parameter WIDTH = {width}) (
             // 1, so waraddr(wcol+1) - waraddr(wcol) = Crs exactly. A plain add
             // replaces the multiply, which was the critical path once the
             // activation side was fixed (u_sfeed/wcol_reg -> waraddr_reg).
+            // Align the burst down and index `wbase % wpb` inside it. ROWS words
+            // starting at an arbitrary offset can straddle two beats, so fetch
+            // two and assemble.
             S_WFETCH: begin
-                waraddr  <= wbase << 2;
+                waraddr  <= (wbase & ~32'd{wpb-1}) << 2;
+                woff     <= wbase[{(wpb-1).bit_length()-1}:0];
                 wbase    <= wbase + Crs;
+                wbeat    <= 0;
                 warvalid <= 1'b1;
                 state    <= S_WWAIT;
             end
@@ -969,14 +996,24 @@ module sfeed #(parameter WIDTH = {width}) (
             S_WWAIT: begin
                 if (warvalid && warready) warvalid <= 1'b0;
                 if (wrvalid) begin
-                    for (wi = 0; wi < {rows}; wi = wi + 1)
-                        wbuf[wcol*{rows} + wi] <= wrdata[wi*32 +: 32];
-                    if (wcol + 1 >= {cols}) begin
-                        wcol <= 0; wpush <= 0; state <= S_WPUSH;
-                    end else begin
-                        wcol  <= wcol + 1;
-                        state <= S_WFETCH;
-                    end
+                    for (wi = 0; wi < {wpb}; wi = wi + 1)
+                        wraw[wbeat*{wpb} + wi] <= wrdata[wi*32 +: 32];
+                    if (wbeat == 1) begin
+                        wbeat <= 0;
+                        state <= S_WSEL;
+                    end else wbeat <= wbeat + 1;
+                end
+            end
+
+            // Copy the ROWS words this column needs out of the two-beat window.
+            S_WSEL: begin
+                for (wi = 0; wi < {rows}; wi = wi + 1)
+                    wbuf[wcol*{rows} + wi] <= wraw[woff + wi];
+                if (wcol + 1 >= {cols}) begin
+                    wcol <= 0; wpush <= 0; state <= S_WPUSH;
+                end else begin
+                    wcol  <= wcol + 1;
+                    state <= S_WFETCH;
                 end
             end
 
