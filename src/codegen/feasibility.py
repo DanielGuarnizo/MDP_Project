@@ -37,6 +37,45 @@ PLATFORM_LUT = 107_889        # "fixed" column of the in-shell routed reports
 # has succeeded. 30% is the conservative line between those observations.
 ROUTABLE_LUT_FRACTION = 0.30
 
+# ── Cost of ONE processing element, by arithmetic precision ─────────────────
+# A PE is NOT a DSP. Measured by synthesising a single PE out of context on
+# xcu55c-fsvh2892-2L-e:
+#     fp_mac IP alone : 749 LUT, 1,118 FF,  4 DSP
+#     full PE          : 950 LUT, 1,333 FF, 4 DSP   (plumbing is only 21% of LUTs)
+# So the ARITHMETIC dominates, and precision is the dominant lever on how many
+# PEs fit -- not the systolic structure. This is why FactorFlow's 64x64 = 4,096
+# lanes is infeasible in fp32 (16,384 DSP and 3.9M LUT needed) yet would be
+# unremarkable in int8.
+PE_COST = {
+    # precision: (lut_per_pe, dsp_per_pe, measured?)
+    "fp32": (950, 4, True),
+    # UNMEASURED. A DSP48E2 is a 27x18 integer multiplier, so an 8x8 product
+    # fits in one and AMD documents packing two int8 MACs per DSP. The numbers
+    # below are inference from that width, NOT synthesis results, so the gate
+    # refuses to use them unless explicitly allowed.
+    "int8": (120, 1, False),
+    "fp16": (300, 1, False),
+}
+
+
+def pe_cost(precision: str = "fp32", allow_unmeasured: bool = False):
+    """LUT and DSP per PE for a precision, refusing unmeasured ones by default.
+
+    Silently substituting an inferred cost is how a gate starts producing
+    confident numbers it has no basis for -- the failure this module exists to
+    prevent.
+    """
+    if precision not in PE_COST:
+        raise ValueError(f"unknown precision {precision!r}; known: {sorted(PE_COST)}")
+    lut, dsp, measured = PE_COST[precision]
+    if not measured and not allow_unmeasured:
+        raise ValueError(
+            f"{precision} per-PE cost is inferred from the DSP48E2 width, not measured. "
+            f"Synthesise one PE at this precision, or pass allow_unmeasured=True and "
+            f"treat the verdict as provisional.")
+    return lut, dsp
+
+
 # ── Measured points (routed, in-shell unless noted) ─────────────────────────
 #   4x4 structural @200MHz : 161,241 LUT total - 107,889 platform =  53,352 kernel
 #   8x8 structural @200MHz : 220,022 LUT total - 107,889 platform = 112,133 kernel
@@ -83,7 +122,8 @@ def estimate(pes: int, cols: int) -> dict:
     }
 
 
-def check(rows: int, cols: int, device: dict = None, routability: bool = True) -> Verdict:
+def check(rows: int, cols: int, device: dict = None, routability: bool = True,
+          precision: str = "fp32", allow_unmeasured: bool = False) -> Verdict:
     """Can a rows x cols FP32 systolic mesh be built AND routed on this device?
 
     `routability=True` applies the measured LUT ceiling rather than raw
@@ -93,6 +133,11 @@ def check(rows: int, cols: int, device: dict = None, routability: bool = True) -
     device = device or DEVICE
     pes = rows * cols
     need = estimate(pes, cols)
+    if precision != "fp32":
+        lut_pe, dsp_pe = pe_cost(precision, allow_unmeasured)
+        need = dict(need)
+        need["lut"] = CALIB["lut_fixed"] + lut_pe * pes
+        need["dsp"] = dsp_pe * pes
     if routability:
         need = dict(need)
         need["lut"] += PLATFORM_LUT          # the kernel does not get the whole device
