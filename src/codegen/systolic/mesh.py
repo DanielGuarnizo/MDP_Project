@@ -680,6 +680,16 @@ module {name} #(parameter WORDS = 65536, parameter INIT = "",
     end
 
     // ---- read channel -----------------------------------------------------
+    // AR queue: AXI returns beats for a given ID in order, so a simple FIFO of
+    // accepted requests reproduces real behaviour and lets a master overlap
+    // latency across lanes.
+    localparam AR_Q = 32;
+    reg [31:0] q_addr [0:AR_Q-1];
+    reg [8:0]  q_len  [0:AR_Q-1];
+    reg [5:0]  q_id   [0:AR_Q-1];
+    reg [5:0]  q_wr, q_rd;
+    wire       q_empty = (q_wr == q_rd);
+    wire       q_full  = ((q_wr + 1) % AR_Q) == q_rd;
     reg        rbusy;
     reg [31:0] raddr;                 // byte address
     reg [8:0]  rbeats;
@@ -687,23 +697,26 @@ module {name} #(parameter WORDS = 65536, parameter INIT = "",
     reg [15:0] rlat;                  // cycles left before the first beat
     integer    b;
 
-    assign arready = !rbusy;
+    assign arready = !q_full;          // accept while the queue has room
 
     always @(posedge clock) begin
         if (!reset) begin
             rbusy <= 0; rvalid <= 0; rlast <= 0; rresp <= 0;
+            q_wr <= 0; q_rd <= 0;
         end else begin
-            if (!rbusy && arvalid) begin
-                // A {dw}-bit burst must start on a {dw//8}-byte boundary. Real HBM
-                // aligns the address DOWN and silently returns the wrong words;
-                // this model used to honour the raw address, so an unaligned
-                // weight fetch passed in simulation and failed on the board
-                // (BOTTLENECK_LOG #54). Fail loudly instead.
+            // enqueue every accepted AR, regardless of what is in flight
+            if (arvalid && !q_full) begin
                 if (araddr[{(dw//8-1).bit_length()-1}:0] != 0) begin
                     $display("AXI_MEM ERROR: unaligned read addr=0x%08x (needs {dw//8}-byte alignment)", araddr);
                     $finish;
                 end
-                rbusy  <= 1; raddr <= araddr; rbeats <= arlen + 1; rid_q <= arid;
+                q_addr[q_wr] <= araddr; q_len[q_wr] <= arlen + 1; q_id[q_wr] <= arid;
+                q_wr <= (q_wr + 1) % AR_Q;
+            end
+            if (!rbusy && !q_empty) begin
+                rbusy  <= 1; raddr <= q_addr[q_rd]; rbeats <= q_len[q_rd];
+                rid_q  <= q_id[q_rd];
+                q_rd   <= (q_rd + 1) % AR_Q;
                 rvalid <= 0; rlat <= LATENCY[15:0];
             end else if (rbusy && rlat != 0) begin
                 rlat <= rlat - 1;          // model the HBM access delay
@@ -758,7 +771,7 @@ endmodule
 
 
 def gen_feeder_struct(rows: int, cols: int = None, width: int = 32, dw: int = 512,
-                      bufw: int = 128) -> str:
+                      bufw: int = 128, mapping=None) -> str:
     """Structural activation feeder: ROWS lanes, one element per lane per cycle.
 
     WHY BAMBU CANNOT DO THIS (docs/BOTTLENECK_LOG.md #35, #44)
@@ -828,6 +841,20 @@ endmodule
     # ---- the feeder top -----------------------------------------------------
     a_and = " & ".join(f"a{r}_full_n" for r in range(rows))
     w_and = " & ".join(f"w{c}_full_n" for c in range(cols))
+    # Mapping-driven lane decode. Without a mapping the generator keeps the
+    # flattened (C,R,S) walk, which is correct but implements a mapping of its
+    # own choosing rather than one FactorFlow produced.
+    if mapping is not None:
+        rd = mapping.levels.get("SARows", {})
+        _row_c = rd.get("C", 1)
+        _row_r = rd.get("R", 1)
+        _s_tmp = mapping.levels.get("BRAM", {}).get("S", 1)
+        _mapped = 1
+        if _row_c * _row_r != rows:
+            raise ValueError(
+                f"mapping SARows {rd} gives {_row_c*_row_r} rows, generator asked for {rows}")
+    else:
+        _row_c, _row_r, _s_tmp, _mapped = 1, 1, 1, 0
     L.append(f"""
 // ---------------------------------------------------------------------------
 // sfeed: walks passes -> output rows -> positions, filling then draining.
@@ -880,6 +907,11 @@ module sfeed #(parameter WIDTH = {width}) (
     reg [31:0] nbeats;
     integer i;
 
+    localparam MAPPED = {_mapped};
+    localparam ROW_C  = {_row_c};   // C factor carried by the mesh rows
+    localparam ROW_R  = {_row_r};   // R factor carried by the mesh rows
+    localparam S_TMP  = {_s_tmp};   // S factor carried temporally (BRAM level)
+
     // Weight side: one beat per column holds that column's ROWS weights in r
     // order, which is exactly what PE(0,c) consumes.
     assign warlen   = 8'd1;      // two beats: ROWS words may straddle a boundary
@@ -907,7 +939,8 @@ module sfeed #(parameter WIDTH = {width}) (
     // also what real HBM wants.
     assign arlen = nbeats[7:0] - 8'd1;
 
-    wire [31:0] cur_base = base_r[lane[{(rows-1).bit_length()-1}:0]];
+    reg [31:0] ar_lane, r_lane;          // issue pointer and receive pointer
+    wire [31:0] cur_base = base_r[ar_lane[{(rows-1).bit_length()-1}:0]];
     wire [31:0] cur_align = {{cur_base[31:{(wpb-1).bit_length()}], {(wpb-1).bit_length()}'d0}};
 
     // COMBINATIONAL, not registered: sfeed_lane latches fill_data on the same
@@ -916,7 +949,7 @@ module sfeed #(parameter WIDTH = {width}) (
     // still held; with a burst it shifted every lane by exactly one beat.
     wire [{ab-1}:0]   fill_idx_r = beat[{ab-1}:0] * {wpb};
     wire [{rows-1}:0] fill_we_r  =
-        (rvalid && (state == S_FILL_WAIT)) ? ({rows}'d1 << lane[{(rows-1).bit_length()-1}:0])
+        (rvalid && (state == S_FILL_WAIT)) ? ({rows}'d1 << r_lane[{(rows-1).bit_length()-1}:0])
                                           : {rows}'d0;
 """)
     for r in range(rows):
@@ -941,7 +974,7 @@ module sfeed #(parameter WIDTH = {width}) (
             mul_t <= 0; mul_ph <= 1'b0;
             mb <= 0; ch <= 0; p <= 0; q <= 0; beat <= 0; lane <= 0;
             wcol <= 0; wpush <= 0; warvalid <= 1'b0; wbase <= 0;
-            woff <= 0; wbeat <= 0;
+            woff <= 0; wbeat <= 0; ar_lane <= 0; r_lane <= 0;
         end else begin
             case (state)
             S_IDLE: if (start_port) begin
@@ -967,7 +1000,15 @@ module sfeed #(parameter WIDTH = {width}) (
                     rk_r  [lane[{(rows-1).bit_length()-1}:0]] <= jr;
                     s_r   [lane[{(rows-1).bit_length()-1}:0]] <= js;
                     mul_ph <= 1'b0;
-                    if (js + 1 >= Sk) begin
+                    if (MAPPED) begin
+                        // c_in = c_tmp*ROW_C + c_row ; rk = r_row ; s = s_tmp
+                        // with (c_row, r_row) from the row index and
+                        // (c_tmp, s_tmp) from the chunk -- exactly the
+                        // factorisation the FF mapping prescribes.
+                        jc <= (ch / S_TMP) * ROW_C + (lane / ROW_R);
+                        jr <= lane % ROW_R;
+                        js <= ch % S_TMP;
+                    end else if (js + 1 >= Sk) begin
                         js <= 0;
                         if (jr + 1 >= Rk) begin jr <= 0; jc <= jc + 1; end
                         else jr <= jr + 1;
@@ -1038,26 +1079,35 @@ module sfeed #(parameter WIDTH = {width}) (
             S_ROW: begin
                 for (i = 0; i < {rows}; i = i + 1)
                     base_r[i] <= (p == 0) ? lane_base[i] : base_r[i] + W;
-                lane <= 0; beat <= 0;
+                lane <= 0; beat <= 0; ar_lane <= 0; r_lane <= 0;
                 nbeats <= ((Q + {wpb-1}) / {wpb}) + 1;   // +1 covers misalignment
                 state <= S_FILL_REQ;
             end
 
+            // Issue every lane's AR back to back; the slave queues them and
+            // returns beats in order, so one latency covers all ROWS lanes.
             S_FILL_REQ: begin
                 araddr  <= cur_align << 2;      // burst start, line-aligned
                 arvalid <= 1'b1;
-                beat    <= 0;
-                state   <= S_FILL_WAIT;
+                if (arvalid && arready) begin
+                    if (ar_lane + 1 >= {rows}) begin
+                        arvalid <= 1'b0;
+                        state   <= S_FILL_WAIT;
+                    end else ar_lane <= ar_lane + 1;
+                end
             end
 
+            // Beats arrive in request order, so the receive pointer simply
+            // advances on each rlast.
             S_FILL_WAIT: begin
                 if (arvalid && arready) arvalid <= 1'b0;
                 if (rvalid) begin
                     beat <= beat + 1;
                     if (rlast) begin
                         beat <= 0;
-                        if (lane + 1 >= {rows}) begin q <= 0; state <= S_DRAIN; end
-                        else begin lane <= lane + 1; state <= S_FILL_REQ; end
+                        if (r_lane + 1 >= {rows}) begin
+                            q <= 0; state <= S_DRAIN;
+                        end else r_lane <= r_lane + 1;
                     end
                 end
             end
