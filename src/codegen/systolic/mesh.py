@@ -939,6 +939,15 @@ module sfeed #(parameter WIDTH = {width}) (
     // also what real HBM wants.
     assign arlen = nbeats[7:0] - 8'd1;
 
+    // Mapping decode for the lane being set up, derived combinationally from
+    // (ch, lane) so it is available in the SAME cycle it is latched.
+    wire [31:0] map_c = (ch / S_TMP) * ROW_C + (lane / ROW_R);
+    wire [31:0] map_r = lane % ROW_R;
+    wire [31:0] map_s = ch % S_TMP;
+    wire [31:0] cur_jc = MAPPED ? map_c : jc;
+    wire [31:0] cur_jr = MAPPED ? map_r : jr;
+    wire [31:0] cur_js = MAPPED ? map_s : js;
+
     reg [31:0] ar_lane, r_lane;          // issue pointer and receive pointer
     wire [31:0] cur_base = base_r[ar_lane[{(rows-1).bit_length()-1}:0]];
     wire [31:0] cur_align = {{cur_base[31:{(wpb-1).bit_length()}], {(wpb-1).bit_length()}'d0}};
@@ -991,23 +1000,17 @@ module sfeed #(parameter WIDTH = {width}) (
             // 2*ROWS cycles per pass is nothing against n_pos = P*Q of streaming.
             S_LANE: begin
                 if (!mul_ph) begin
-                    mul_t  <= jc*H + jr;                 // stage 1: one multiply
+                    mul_t  <= cur_jc*H + cur_jr;         // stage 1: one multiply
                     mul_ph <= 1'b1;
                 end else begin
                     lane_base[lane[{(rows-1).bit_length()-1}:0]] <=
-                        (dram_in >> 2) + mul_t*W + js;   // stage 2: one multiply
-                    c_in_r[lane[{(rows-1).bit_length()-1}:0]] <= jc;
-                    rk_r  [lane[{(rows-1).bit_length()-1}:0]] <= jr;
-                    s_r   [lane[{(rows-1).bit_length()-1}:0]] <= js;
+                        (dram_in >> 2) + mul_t*W + cur_js;   // stage 2: one multiply
+                    c_in_r[lane[{(rows-1).bit_length()-1}:0]] <= cur_jc;
+                    rk_r  [lane[{(rows-1).bit_length()-1}:0]] <= cur_jr;
+                    s_r   [lane[{(rows-1).bit_length()-1}:0]] <= cur_js;
                     mul_ph <= 1'b0;
                     if (MAPPED) begin
-                        // c_in = c_tmp*ROW_C + c_row ; rk = r_row ; s = s_tmp
-                        // with (c_row, r_row) from the row index and
-                        // (c_tmp, s_tmp) from the chunk -- exactly the
-                        // factorisation the FF mapping prescribes.
-                        jc <= (ch / S_TMP) * ROW_C + (lane / ROW_R);
-                        jr <= lane % ROW_R;
-                        js <= ch % S_TMP;
+                        // decode is combinational above; nothing to advance
                     end else if (js + 1 >= Sk) begin
                         js <= 0;
                         if (jr + 1 >= Rk) begin jr <= 0; jc <= jc + 1; end
