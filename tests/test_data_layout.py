@@ -80,3 +80,54 @@ def test_dataflow_model_reproduces_a_convolution():
               rows=rows, cols=cols, n_chunk=n_chunk, n_mb=n_mb)
     res = compare(got, golden, rel=1e-4)
     assert res["ok"], res
+
+
+def test_decode_generalises_to_any_sarows_assignment():
+    """Which reduction dim sits in the rows is the MAPPING's choice.
+
+    Removing the fictional BRAM level made FactorFlow move S into the rows and R
+    into time, exactly inverting the previous arrangement. A decode hardcoded to
+    one of them silently computes a different mapping (BOTTLENECK_LOG #69).
+    """
+    import re
+    from codegen.data_layout import reduction_tap, split_reduction
+    from codegen.systolic.mesh import gen_feeder_struct
+    with_bram = parse("""
+DRAM ----------> Q: 4, P: 7
+BRAM ----------> S: 3, C: 16, M: 8, Q: 14, P: 8
+SACols --------> M: 8
+SARows --------> C: 4, R: 3
+""", WL)
+    no_bram = parse("""
+DRAM ----------> R: 3, C: 16, M: 8, Q: 56, P: 56
+SACols --------> M: 8
+SARows --------> S: 3, C: 4
+""", WL)
+    for m in (with_bram, no_bram):
+        assert m.rows == 12 and m.cols == 8
+        sp = split_reduction(m)
+        n_chunk = sp["C"][1] * sp["R"][1] * sp["S"][1]
+        taps = {reduction_tap(m, ch, r) for ch in range(n_chunk) for r in range(m.rows)}
+        assert len(taps) == 64 * 3 * 3, "mapping must cover every reduction tap once"
+
+        # The emitted Verilog must reproduce the Python decode exactly.
+        v = gen_feeder_struct(m.rows, m.cols, mapping=m)
+        ex = dict(re.findall(r"wire \[31:0\] map_([crs]) = (.+?);", v))
+        for ch in range(n_chunk):
+            for r in range(m.rows):
+                got = tuple(eval(ex[k].replace("ch", str(ch)).replace("lane", str(r))
+                                      .replace("/", "//")) for k in "crs")
+                assert got == reduction_tap(m, ch, r), (ch, r, got)
+
+
+def test_a_unit_factor_decodes_to_zero_not_the_index():
+    # The first emitter returned the raw index when a factor was 1, disagreeing
+    # with the Python decode on 573 of 576 taps.
+    from codegen.systolic.mesh import gen_feeder_struct
+    m = parse("""
+DRAM ----------> R: 3, C: 16, M: 8, Q: 56, P: 56
+SACols --------> M: 8
+SARows --------> S: 3, C: 4
+""", WL)
+    v = gen_feeder_struct(m.rows, m.cols, mapping=m)
+    assert "map_r = (ch % 3) * 1 + 0;" in v, "unit row factor must contribute 0"

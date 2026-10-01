@@ -14,21 +14,56 @@ WHY
 from __future__ import annotations
 
 
+REDUCTION = ("C", "R", "S")
+
+
+def split_reduction(mapping) -> dict:
+    """How each reduction dimension is split between mesh rows and time.
+
+    Returns {dim: (row_factor, temporal_factor)}. Rows carry whatever SARows
+    assigns; everything else in that dimension is walked temporally as chunks.
+    Which dim sits where is the MAPPING's choice and changes between mappings --
+    with the fictional BRAM level removed, FactorFlow moved S into the rows and
+    R into time, exactly inverting the previous assignment (BOTTLENECK_LOG #69).
+    A decode hardcoded to one arrangement silently computes a different mapping.
+    """
+    rows = mapping.levels.get("SARows", {})
+    out = {}
+    for d in REDUCTION:
+        total = mapping.workload.get(d, 1)
+        r = rows.get(d, 1)
+        if total % r:
+            raise ValueError(f"SARows {d}:{r} does not divide {d}={total}")
+        out[d] = (r, total // r)
+    return out
+
+
 def reduction_tap(mapping, chunk: int, row: int) -> tuple:
     """Which (c_in, rk, s) the mapping assigns to this (chunk, mesh row).
 
-    Rows carry the SARows factors; the remaining reduction factors are walked
-    temporally as chunks. Keep this the single definition -- the Verilog decode
-    in gen_feeder_struct must agree with it exactly, or hardware and data
+    Both indices are mixed-radix. The row index decodes over the SARows factors
+    in the order FactorFlow printed them; the chunk index decodes over the
+    remaining factor of each reduction dimension. Keep this the single
+    definition -- the Verilog decode must agree exactly, or hardware and data
     disagree in a way no golden comparison can localise.
     """
-    row_c = mapping.levels.get("SARows", {}).get("C", 1)
-    row_r = mapping.levels.get("SARows", {}).get("R", 1)
-    s_tmp = mapping.levels.get("BRAM", {}).get("S", 1)
-    c_in = (chunk // s_tmp) * row_c + (row // row_r)
-    rk = row % row_r
-    s = chunk % s_tmp
-    return c_in, rk, s
+    split = split_reduction(mapping)
+    rows = mapping.levels.get("SARows", {})
+
+    # row index -> per-dim index, least significant last, matching Mapping.decode
+    r_idx, rem = {}, row
+    for d in reversed(list(rows)):
+        r_idx[d] = rem % rows[d]
+        rem //= rows[d]
+    # chunk index -> the temporal part of each reduction dim, same convention
+    t_idx, rem = {}, chunk
+    for d in reversed(REDUCTION):
+        t = split[d][1]
+        t_idx[d] = rem % t
+        rem //= t
+
+    val = {d: t_idx[d] * split[d][0] + r_idx.get(d, 0) for d in REDUCTION}
+    return val["C"], val["R"], val["S"]
 
 
 def permute_weights(flat, mapping, M: int, Cc: int, Rk: int, Sk: int,

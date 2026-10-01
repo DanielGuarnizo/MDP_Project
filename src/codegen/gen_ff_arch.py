@@ -70,7 +70,7 @@ def generate(template_path: str, out_path: str, *, device: dict = None,
              precision: str = "fp32", routability: bool = True,
              rows: int = None, cols: int = None, aspect: float = 1.0,
              allow_unmeasured: bool = False, bram_tiles: int = 0,
-             axi_bundles: int = 3) -> dict:
+             axi_bundles: int = 3, drop_bram: bool = False) -> dict:
     """Write an FF architecture whose search space is exactly what can be built."""
     device = device or DEVICE
     budget = max_pes(device, precision, routability, allow_unmeasured)
@@ -91,6 +91,8 @@ def generate(template_path: str, out_path: str, *, device: dict = None,
     # exist (BOTTLENECK_LOG #68). bram_tiles=0 is the honest default for a
     # design with no staging buffer -- the feeder reads HBM straight into
     # per-lane line buffers.
+    if drop_bram and bram_tiles:
+        raise ValueError("drop_bram and bram_tiles are mutually exclusive")
     bram_words = bram_tiles * WORDS_PER_RAMB36
     bram_bw = bram_bandwidth_limit(bram_words) if bram_tiles else 0
     if bram_tiles:
@@ -100,6 +102,18 @@ def generate(template_path: str, out_path: str, *, device: dict = None,
         src = re.sub(r'(name = "BRAM",.*?size = )\d+', rf'\g<1>{int(bram_words)}', src, count=1, flags=re.S)
         src = re.sub(r'(name = "BRAM",.*?read_bandwidth = )[\d.]+', rf'\g<1>{bram_bw:.1f}', src, count=1, flags=re.S)
         src = re.sub(r'(name = "BRAM",.*?write_bandwidth = )[\d.]+', rf'\g<1>{bram_bw:.1f}', src, count=1, flags=re.S)
+
+    if drop_bram:
+        # Remove the level outright. It declared a 213 KB staging buffer with a
+        # bandwidth 16x what its own size could provide, and nothing in this
+        # design corresponds to it: the feeder reads HBM straight into 6 KB of
+        # per-lane line buffers. Leaving it in means FF assigns temporal factors
+        # to a level the hardware cannot implement, which is exactly why the
+        # generated datapath ignored them (BOTTLENECK_LOG #68, #69).
+        m = re.search(r'\n    MemLevel\(\s*\n\s*name = "BRAM",.*?\n    \),', src, re.S)
+        if not m:
+            raise ValueError("could not locate the BRAM MemLevel to remove")
+        src = src[:m.start()] + src[m.end():]
 
     # DRAM bandwidth is a property of the AXI interface we actually instantiate.
     # The shipped value was derived for 8 bundles; this kernel has 3.

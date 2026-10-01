@@ -770,6 +770,13 @@ endmodule
 """
 
 
+def _prod(xs):
+    r = 1
+    for x in xs:
+        r *= x
+    return r
+
+
 def gen_feeder_struct(rows: int, cols: int = None, width: int = 32, dw: int = 512,
                       bufw: int = 128, mapping=None) -> str:
     """Structural activation feeder: ROWS lanes, one element per lane per cycle.
@@ -845,16 +852,51 @@ endmodule
     # flattened (C,R,S) walk, which is correct but implements a mapping of its
     # own choosing rather than one FactorFlow produced.
     if mapping is not None:
+        from ..data_layout import split_reduction
         rd = mapping.levels.get("SARows", {})
-        _row_c = rd.get("C", 1)
-        _row_r = rd.get("R", 1)
-        _s_tmp = mapping.levels.get("BRAM", {}).get("S", 1)
-        _mapped = 1
-        if _row_c * _row_r != rows:
+        if _prod(rd.values()) != rows:
             raise ValueError(
-                f"mapping SARows {rd} gives {_row_c*_row_r} rows, generator asked for {rows}")
+                f"mapping SARows {rd} gives {_prod(rd.values())} rows, generator asked for {rows}")
+        _split = split_reduction(mapping)
+        # Row index -> per-dim, least significant last (matches Mapping.decode
+        # and data_layout.reduction_tap). Which dim sits in the rows is the
+        # mapping's choice: dropping the fictional BRAM level moved S into the
+        # rows and R into time, inverting the previous arrangement, so this
+        # cannot be hardcoded (BOTTLENECK_LOG #69).
+        # Default every reduction dim to (divisor 1, modulus 1); SARows only
+        # names the ones it carries, and which those are varies by mapping.
+        _rowdec = {d: (1, 1) for d in ("C", "R", "S")}
+        div = 1
+        for d in reversed(list(rd)):
+            _rowdec[d] = (div, rd[d])
+            div *= rd[d]
+        _chkdec, div = {}, 1
+        for d in reversed(("C", "R", "S")):
+            _chkdec[d] = (div, _split[d][1])
+            div *= _split[d][1]
+        _mapped = 1
     else:
-        _row_c, _row_r, _s_tmp, _mapped = 1, 1, 1, 0
+        _split = {d: (1, 1) for d in ("C", "R", "S")}
+        _rowdec = _chkdec = {d: (1, 1) for d in ("C", "R", "S")}
+        _mapped = 0
+
+    def _dec(idx, table, dim):
+        """Mixed-radix digit, as a Verilog expression.
+
+        A factor of 1 means the digit is always ZERO, not the raw index -- the
+        first version returned the index and produced a decode that disagreed
+        with the Python definition on 573 of 576 taps.
+        """
+        div, mod = table[dim]
+        if mod == 1:
+            return "0"
+        e = idx if div == 1 else f"({idx} / {div})"
+        return f"({e} % {mod})"
+    decode_body = "\n".join(
+        f"    wire [31:0] map_{d.lower()} = {_dec('ch', _chkdec, d)} * {_split[d][0]}"
+        f" + {_dec('lane', _rowdec, d)};"
+        f"   // {d}: rows x{_split[d][0]}, time x{_split[d][1]}"
+        for d in ("C", "R", "S"))
     L.append(f"""
 // ---------------------------------------------------------------------------
 // sfeed: walks passes -> output rows -> positions, filling then draining.
@@ -908,9 +950,6 @@ module sfeed #(parameter WIDTH = {width}) (
     integer i;
 
     localparam MAPPED = {_mapped};
-    localparam ROW_C  = {_row_c};   // C factor carried by the mesh rows
-    localparam ROW_R  = {_row_r};   // R factor carried by the mesh rows
-    localparam S_TMP  = {_s_tmp};   // S factor carried temporally (BRAM level)
 
     // Weight side: one beat per column holds that column's ROWS weights in r
     // order, which is exactly what PE(0,c) consumes.
@@ -939,11 +978,9 @@ module sfeed #(parameter WIDTH = {width}) (
     // also what real HBM wants.
     assign arlen = nbeats[7:0] - 8'd1;
 
-    // Mapping decode for the lane being set up, derived combinationally from
-    // (ch, lane) so it is available in the SAME cycle it is latched.
-    wire [31:0] map_c = (ch / S_TMP) * ROW_C + (lane / ROW_R);
-    wire [31:0] map_r = lane % ROW_R;
-    wire [31:0] map_s = ch % S_TMP;
+    // Mapping decode, mixed-radix over the mapping's own factors, combinational
+    // so it is available in the SAME cycle it is latched.
+{decode_body}
     wire [31:0] cur_jc = MAPPED ? map_c : jc;
     wire [31:0] cur_jr = MAPPED ? map_r : jr;
     wire [31:0] cur_js = MAPPED ? map_s : js;
