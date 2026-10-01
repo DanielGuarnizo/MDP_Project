@@ -43,14 +43,27 @@ def test_permutation_rejects_a_mapping_that_double_counts():
 
 
 def test_hardware_decode_matches_the_host_permutation():
-    # The Verilog must use the same ROW_C / ROW_R / S_TMP the host permutes by.
+    """The emitted Verilog and the host permutation must share one definition.
+
+    They used to share it via ROW_C / ROW_R / S_TMP localparams, which encoded
+    one particular SARows arrangement. The decode is now mixed-radix over the
+    mapping's own factors, so the check is that the emitted expressions
+    reproduce reduction_tap() exactly -- a stronger property than matching three
+    constants.
+    """
+    import re
+    from codegen.data_layout import reduction_tap, split_reduction
     v = gen_feeder_struct(MP.rows, MP.cols, mapping=MP)
-    got = {k: int(re.search(rf"localparam {k}\s*=\s*(\d+)", v).group(1))
-           for k in ("ROW_C", "ROW_R", "S_TMP", "FF_MAPPED" if False else "MAPPED")}
-    assert got["MAPPED"] == 1
-    assert got["ROW_C"] == MP.levels["SARows"]["C"]
-    assert got["ROW_R"] == MP.levels["SARows"]["R"]
-    assert got["S_TMP"] == MP.levels["BRAM"]["S"]
+    assert "localparam MAPPED = 1;" in v
+    ex = dict(re.findall(r"wire \[31:0\] map_([crs]) = (.+?);", v))
+    assert set(ex) == {"c", "r", "s"}, ex
+    sp = split_reduction(MP)
+    n_chunk = sp["C"][1] * sp["R"][1] * sp["S"][1]
+    for ch in range(n_chunk):
+        for r in range(MP.rows):
+            got = tuple(eval(ex[k].replace("ch", str(ch)).replace("lane", str(r))
+                                  .replace("/", "//")) for k in "crs")
+            assert got == reduction_tap(MP, ch, r), (ch, r, got)
 
 
 def test_dataflow_model_reproduces_a_convolution():

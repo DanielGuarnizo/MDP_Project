@@ -26,8 +26,13 @@ def test_columns_accumulate_independently():
     assert "all_ready" not in v, "lockstep across columns ignores the systolic skew"
     for c in range(8):
         assert f"wire take{c} = (state == S_ACC) && ps{c}_empty_n;" in v
-        assert f"acc{c}[k{c}] <= (ch{c} == 0) ? ps{c}_dout : acc{c}[k{c}] + ps{c}_dout;" in v
         assert f"reg [31:0] ch{c};" in v          # per-column chunk counter too
+        # Accumulation goes through an FP adder, not `+`: a Verilog `+` on
+        # IEEE-754 bit patterns is an INTEGER add and produced 512/512 wrong
+        # (BOTTLENECK_LOG #67).
+        assert f"fp_mac u_add{c} (" in v
+        assert f"acc{c}[k{c}] + ps{c}_dout" not in v
+    assert "32'h3F800000" in v, "adder needs 1.0 as the multiplicand"
     # All columns may still accumulate in the same cycle when data is there --
     # that is the speedup; what is removed is the REQUIREMENT that they do.
     assert "all_done = (ch0 >= n_chunk)" in v
