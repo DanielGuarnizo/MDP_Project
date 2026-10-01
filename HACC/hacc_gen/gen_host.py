@@ -46,6 +46,7 @@ def gen_harness_cpp(hw_profile: bool = False) -> str:
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -71,8 +72,15 @@ struct BufferCfg {
     std::string axi_bundle;
 };
 
+struct ScalarCfg {
+    std::string name;
+    int         index = 0;      // kernel ARGUMENT index, same space as buffers
+    long        value = 0;
+};
+
 struct AccelCfg {
     std::string            kernel_name;
+    std::vector<ScalarCfg> scalars;
     std::vector<BufferCfg> buffers;
 };
 
@@ -122,6 +130,27 @@ static AccelCfg parse_config(const std::string& path) {
         size_t arr_end  = src.find(']', pos);
         if (next_obj == std::string::npos || next_obj > arr_end) break;
     }
+
+    // Scalars. This kernel takes 13 of them (dims and pass counts) alongside its
+    // 3 buffers; without them every dimension is zero and the kernel computes
+    // nothing while still reporting success.
+    size_t sp = src.find("\"scalars\"");
+    if (sp != std::string::npos) {
+        size_t s_arr_end = src.find(']', sp);
+        size_t q = sp;
+        while (true) {
+            q = src.find('{', q);
+            if (q == std::string::npos || q > s_arr_end) break;
+            size_t e = src.find('}', q);
+            std::string blk = src.substr(q, e - q + 1);
+            q = e + 1;
+            ScalarCfg sc;
+            sc.name  = json_string(blk, "name");
+            sc.index = static_cast<int>(json_long(blk, "index"));
+            sc.value = json_long(blk, "value");
+            if (!sc.name.empty()) cfg.scalars.push_back(sc);
+        }
+    }
     return cfg;
 }
 
@@ -148,6 +177,24 @@ static void write_bin(const std::string& path, const char* data, size_t n) {
 // ──────────────────────────────────────────────────────────────────────────────
 // Main
 // ──────────────────────────────────────────────────────────────────────────────
+
+// The kernel clock is NOT the requested frequency. Vitis emits
+// AUTO-FREQ-SCALING-04 and silently downscales when paths fail: every systolic
+// build so far requested 200 MHz and got 110-112 MHz. Reporting cycles against a
+// hardcoded constant overstated them by 2.7x, so read DATA_CLK out of the xclbin
+// we are about to load -- the only authoritative source at runtime.
+static double data_clk_mhz(const std::string& xclbin_path) {
+    std::ifstream f(xclbin_path, std::ios::binary);
+    if (!f) return 0.0;
+    std::string blob((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const std::string key = "<clock port=\"DATA_CLK\" frequency=\"";
+    size_t i = blob.find(key);
+    if (i == std::string::npos) return 0.0;
+    i += key.size();
+    size_t j = blob.find("MHz", i);
+    if (j == std::string::npos) return 0.0;
+    try { return std::stod(blob.substr(i, j - i)); } catch (...) { return 0.0; }
+}
 
 int main(int argc, char* argv[]) {
     if (argc < 5) {
@@ -211,6 +258,11 @@ int main(int argc, char* argv[]) {
     xrt::run run(krnl);
     for (size_t i = 0; i < cfg.buffers.size(); ++i)
         run.set_arg(cfg.buffers[i].group_id, bos[i]);
+    for (const auto& sc : cfg.scalars) {
+        run.set_arg(sc.index, static_cast<uint32_t>(sc.value));
+        std::cout << "    scalar[" << sc.index << "] " << sc.name
+                  << " = " << sc.value << "\n";
+    }
     run.start();
     run.wait();
     auto t_kernel_end = hrc::now();
@@ -236,12 +288,18 @@ int main(int argc, char* argv[]) {
     double kern_ms  = ms_d(t_kernel_end   - t_kernel_start).count();
     double f2h_ms   = ms_d(t_f2h_end      - t_kernel_end).count();
     double total_ms = ms_d(t_f2h_end      - t_h2f_start).count();
-    long long cycles = static_cast<long long>(kern_ms * 300000.0);  // 300 MHz platform clock
+    double fmhz = data_clk_mhz(xclbin);
     std::printf("\n[perf] CPU->FPGA transfer : %8.3f ms\n", h2f_ms);
     std::printf("[perf] Kernel execution   : %8.3f ms\n", kern_ms);
     std::printf("[perf] FPGA->CPU transfer : %8.3f ms\n", f2h_ms);
     std::printf("[perf] Total (steps 4-7)  : %8.3f ms\n", total_ms);
-    std::printf("[perf] Est. kernel cycles : %lld  (@ 300 MHz)\n", cycles);
+    if (fmhz > 0.0) {
+        std::printf("[perf] DATA_CLK achieved  : %8.3f MHz\n", fmhz);
+        std::printf("[perf] Kernel cycles      : %lld  (@ %.1f MHz)\n",
+                    static_cast<long long>(kern_ms * 1000.0 * fmhz), fmhz);
+    } else {
+        std::printf("[perf] DATA_CLK achieved  :  UNKNOWN - cycles not reported\n");
+    }
 
     return 0;
 }
