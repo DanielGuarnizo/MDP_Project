@@ -13,14 +13,24 @@ from codegen.systolic.mesh import gen_drain_struct, gen_conv_top_struct
 B = "/home/dguarnizo/workspace/systolic_conv/"
 
 
-def test_every_column_accumulates_in_the_same_cycle():
-    # This is the whole point: the Bambu drain read COLS psums serially at
-    # ~43.5 cycles each, which was the measured bottleneck.
+def test_columns_accumulate_independently():
+    """Each column needs its OWN position counter.
+
+    Activations flow west to east, so column c produces its k-th partial sum
+    about c*LAT cycles after column 0. A single shared position counter assigns
+    the wrong k to the skewed columns -- the lockstep version ran 1.71x faster
+    than the Bambu drain and got every one of 512 outputs wrong
+    (BOTTLENECK_LOG #66).
+    """
     v = gen_drain_struct(8, npos_max=64)
+    assert "all_ready" not in v, "lockstep across columns ignores the systolic skew"
     for c in range(8):
-        assert f"acc{c}[k] <= (ch == 0) ? ps{c}_dout : acc{c}[k] + ps{c}_dout;" in v
-        assert f"ps{c}_read = (state == S_ACC) && all_ready;" in v
-    assert "wire all_ready = ps0_empty_n & ps1_empty_n" in v
+        assert f"wire take{c} = (state == S_ACC) && ps{c}_empty_n;" in v
+        assert f"acc{c}[k{c}] <= (ch{c} == 0) ? ps{c}_dout : acc{c}[k{c}] + ps{c}_dout;" in v
+        assert f"reg [31:0] ch{c};" in v          # per-column chunk counter too
+    # All columns may still accumulate in the same cycle when data is there --
+    # that is the speedup; what is removed is the REQUIREMENT that they do.
+    assert "all_done = (ch0 >= n_chunk)" in v
 
 
 def test_write_strobe_covers_only_the_word_written():
