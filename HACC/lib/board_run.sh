@@ -22,6 +22,13 @@ ST=$(mktemp -d); mkdir -p "$ST/xo"
 cp "$D/xo/panda.xclbin" "$ST/xo/" && cp "$D/accel_config.json" "$ST/" && cp -r "$D/input_data" "$D/host" "$ST/"
 timeout 900 scp -q -o BatchMode=yes -r "$ST" "hacc-u55c-01:~/$TAG" || { say "scp FAILED"; exit 1; }
 rm -rf "$ST"
+# The harness opens the CU in exclusive mode, so two runs must not overlap.
+# Both builds finish within minutes of each other, so without a lock the second
+# would fail on a busy card and look like a design fault.
+LOCK=/tmp/alveo_u55c.lock
+say "waiting for exclusive board access ..."
+exec 9>"$LOCK"
+flock 9
 say "running on the Alveo ..."
 timeout 1800 ssh -o BatchMode=yes hacc-u55c-01 "bash -lc '
 source /opt/xilinx/xrt/setup.sh >/dev/null 2>&1
