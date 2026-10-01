@@ -58,6 +58,26 @@ PE_COST = {
 }
 
 
+def in_mesh_pe_cost(precision: str = "fp32", allow_unmeasured: bool = False,
+                    width_bits: dict = None):
+    """LUT and DSP per PE *as built in a mesh*, which is what sizing needs.
+
+    A lone PE synthesises to 950 LUT (fp32, measured OOC), but the marginal cost
+    inside a mesh is 1,224.6 -- derived from the 4x4 and 8x8 routed designs. The
+    difference is the inter-PE FIFOs and wiring, which a lone PE does not have.
+
+    Using the lone-PE figure to size a mesh under-counts by ~22% and produced a
+    budget the gate itself then rejected. ONE definition, used by both.
+    """
+    width_bits = width_bits or {"fp32": 32, "fp16": 16, "int8": 8}
+    lut, dsp = pe_cost(precision, allow_unmeasured)
+    # Plumbing scales with datapath width (FIFOs and the delay line carry one
+    # operand), so derive it from the fp32 calibration and scale.
+    plumb_fp32 = CALIB["lut_per_pe"] - PE_COST["fp32"][0]
+    plumb = plumb_fp32 * (width_bits.get(precision, 32) / 32.0)
+    return lut + plumb, dsp
+
+
 def pe_cost(precision: str = "fp32", allow_unmeasured: bool = False):
     """LUT and DSP per PE for a precision, refusing unmeasured ones by default.
 
@@ -134,7 +154,7 @@ def check(rows: int, cols: int, device: dict = None, routability: bool = True,
     pes = rows * cols
     need = estimate(pes, cols)
     if precision != "fp32":
-        lut_pe, dsp_pe = pe_cost(precision, allow_unmeasured)
+        lut_pe, dsp_pe = in_mesh_pe_cost(precision, allow_unmeasured)
         need = dict(need)
         need["lut"] = CALIB["lut_fixed"] + lut_pe * pes
         need["dsp"] = dsp_pe * pes
