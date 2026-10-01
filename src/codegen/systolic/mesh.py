@@ -868,7 +868,7 @@ module sfeed #(parameter WIDTH = {width}) (
     input  wire [31:0] Rk, input wire [31:0] Sk,
     input  wire [31:0] n_mb, input wire [31:0] n_chunk,
     // AXI4 read-only master
-    output reg  [31:0] araddr, output reg arvalid, input wire arready,
+    output wire [31:0] araddr, output reg arvalid, input wire arready,
     output wire [7:0]  arlen,  output wire [2:0] arsize, output wire [1:0] arburst,
     input  wire [{dw-1}:0] rdata, input wire rvalid, output wire rready, input wire rlast,
     // second read master: weights. A column's ROWS weights are CONSECUTIVE in
@@ -951,6 +951,10 @@ module sfeed #(parameter WIDTH = {width}) (
     reg [31:0] ar_lane, r_lane;          // issue pointer and receive pointer
     wire [31:0] cur_base = base_r[ar_lane[{(rows-1).bit_length()-1}:0]];
     wire [31:0] cur_align = {{cur_base[31:{(wpb-1).bit_length()}], {(wpb-1).bit_length()}'d0}};
+    // Combinational: with arvalid held high across back-to-back accepts, a
+    // registered address lags the issue pointer by a cycle, so the slave
+    // accepts the same burst twice and some lanes are never requested.
+    assign araddr = cur_align << 2;
 
     // COMBINATIONAL, not registered: sfeed_lane latches fill_data on the same
     // edge, so a registered index would pair beat n's index with beat n+1's
@@ -1090,7 +1094,6 @@ module sfeed #(parameter WIDTH = {width}) (
             // Issue every lane's AR back to back; the slave queues them and
             // returns beats in order, so one latency covers all ROWS lanes.
             S_FILL_REQ: begin
-                araddr  <= cur_align << 2;      // burst start, line-aligned
                 arvalid <= 1'b1;
                 if (arvalid && arready) begin
                     if (ar_lane + 1 >= {rows}) begin
