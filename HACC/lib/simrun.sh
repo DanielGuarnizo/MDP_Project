@@ -10,7 +10,12 @@ if [ "${1:-}" = "--stop" ]; then
 fi
 d="$1"; snap="$2"; log="$3"
 cd "$d" || exit 1
+# Vivado's settings64.sh dereferences unset variables, so `set -u` turns
+# sourcing it into a silent exit -- the script died here printing nothing
+# and left no simulation running.
+set +u
 source /tools/Xilinx/Vivado/2024.2/settings64.sh >/dev/null 2>&1
+set -u
 setsid xsim "$snap" -R -log "x_$snap.log" > "$log" 2>&1 &
 echo $! > "$d/.simpid"
 pgrep -P $! >> "$d/.simpid" 2>/dev/null
