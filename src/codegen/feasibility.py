@@ -1,0 +1,125 @@
+"""Gate a FactorFlow mapping against what the device can actually hold.
+
+WHY THIS EXISTS
+  FactorFlow optimises inside an architecture description, and nothing checked
+  that the description is physically realisable. `arch_alveo_u55c_conv` declares
+  SACols mesh=64 and SARows mesh=64 -- 4,096 spatial lanes. At the DSP cost per
+  FP32 MAC we measured on ROUTED designs that needs ~18,000-20,900 DSPs against
+  the 9,024 the U55C has. So every ex12_u55c cycle count FF has produced assumes
+  hardware that cannot be built, which makes "ex12_u55c beats ex12"
+  unfalsifiable rather than wrong (BOTTLENECK_LOG #55).
+
+  Days of build time went into a mapping that was infeasible from the start.
+  This check is pure arithmetic and runs in milliseconds.
+
+CALIBRATION PROVENANCE
+  Every number below comes from a design that actually routed on the U55C, not
+  from a datasheet or an estimate. Kernel-only figures: the in-shell reports
+  list the platform's own usage in a separate "fixed" column (107,889 LUTs),
+  which is subtracted.
+"""
+from __future__ import annotations
+from dataclasses import dataclass, field
+
+# ── Device (Vivado platform report for xcu55c-fsvh2892-2L-e) ────────────────
+DEVICE = {"lut": 1_303_680, "dsp": 9_024, "bram": 2_016, "uram": 960}
+
+# The Vitis shell occupies this before our kernel gets anything.
+PLATFORM_LUT = 107_889        # "fixed" column of the in-shell routed reports
+
+# CAPACITY IS NOT ROUTABILITY. Measured on this device with this design style:
+#    4x4   total 161,241 LUT = 12.4%  -> routed in ~2 h
+#    8x8   total 220,022 LUT = 16.9%  -> routed in ~2.5 h
+#   16x16  total ~455,000   = 34.9%  -> FAILED after 32 h (v6), and 89 node
+#                                        overlaps on an earlier attempt (v3)
+#   broadcast design        = 41.6%  -> "not routable", 86.85% vertical wires
+# Everything at or above ~35% total LUT has failed; everything at or below ~17%
+# has succeeded. 30% is the conservative line between those observations.
+ROUTABLE_LUT_FRACTION = 0.30
+
+# ── Measured points (routed, in-shell unless noted) ─────────────────────────
+#   4x4 structural @200MHz : 161,241 LUT total - 107,889 platform =  53,352 kernel
+#   8x8 structural @200MHz : 220,022 LUT total - 107,889 platform = 112,133 kernel
+#   8x8 DSP 326 / 64 PEs = 5.09 ; 16x16 OOC 1,129 / 256 PEs = 4.41
+CALIB = {
+    "lut_per_pe": (112_133 - 53_352) / (64 - 16),      # 1,224 LUT per FP32 PE
+    "lut_fixed":  53_352 - 16 * ((112_133 - 53_352) / (64 - 16)),  # feeder+drain+glue
+    "dsp_per_pe": 326 / 64,                             # 5.09, the conservative of the two
+    "bram_fixed": 219.5,                                # 4x4 routed; dominated by the drain accumulator
+    "bram_per_col": (231 - 219.5) / (8 - 4),            # accumulator grows with COLS
+}
+
+
+@dataclass
+class Verdict:
+    feasible: bool
+    pes: int
+    need: dict = field(default_factory=dict)
+    have: dict = field(default_factory=dict)
+    worst: str = ""
+    factor: float = 0.0
+    notes: list = field(default_factory=list)
+
+    def __str__(self) -> str:
+        head = "FEASIBLE" if self.feasible else "INFEASIBLE"
+        lines = [f"{head}: {self.pes} PEs"]
+        for r in ("dsp", "lut", "bram"):
+            if r in self.need:
+                n, h = self.need[r], self.have[r]
+                mark = "ok " if n <= h else "OVER"
+                lines.append(f"  {mark} {r:5s} {n:>10,.0f} / {h:>10,.0f}  ({n/h*100:5.1f}%)")
+        if not self.feasible:
+            lines.append(f"  binding constraint: {self.worst}, {self.factor:.2f}x over")
+        lines += [f"  note: {n}" for n in self.notes]
+        return "\n".join(lines)
+
+
+def estimate(pes: int, cols: int) -> dict:
+    """Resource estimate for a `pes`-lane FP32 mesh with `cols` drain columns."""
+    return {
+        "lut":  CALIB["lut_fixed"] + CALIB["lut_per_pe"] * pes,
+        "dsp":  CALIB["dsp_per_pe"] * pes,
+        "bram": CALIB["bram_fixed"] + CALIB["bram_per_col"] * max(0, cols - 4),
+    }
+
+
+def check(rows: int, cols: int, device: dict = None, routability: bool = True) -> Verdict:
+    """Can a rows x cols FP32 systolic mesh be built AND routed on this device?
+
+    `routability=True` applies the measured LUT ceiling rather than raw
+    capacity. Without it the gate calls 32x32 feasible at 98.8% LUT, which no
+    router would close -- the same mistake that cost 32 hours on v6 at 34.9%.
+    """
+    device = device or DEVICE
+    pes = rows * cols
+    need = estimate(pes, cols)
+    if routability:
+        need = dict(need)
+        need["lut"] += PLATFORM_LUT          # the kernel does not get the whole device
+        device = dict(device)
+        device["lut"] = DEVICE["lut"] * ROUTABLE_LUT_FRACTION
+    over = {r: need[r] / device[r] for r in need if r in device}
+    worst = max(over, key=over.get)
+    v = Verdict(feasible=over[worst] <= 1.0, pes=pes, need=need,
+                have={r: device[r] for r in need}, worst=worst, factor=over[worst])
+    if not v.feasible:
+        budget = device[worst] - (CALIB["lut_fixed"] if worst == "lut" else 0)
+        per = CALIB[f"{worst}_per_pe"] if f"{worst}_per_pe" in CALIB else None
+        if per:
+            fits = int(budget / per)
+            side = int(fits ** 0.5)
+            v.notes.append(f"largest square mesh that fits: ~{side}x{side} = {side*side} PEs")
+    return v
+
+
+def max_square_mesh(device: dict = None) -> int:
+    """Largest NxN FP32 mesh the device can hold, by binary search on the gate."""
+    device = device or DEVICE
+    lo, hi = 1, 256
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if check(mid, mid, device).feasible:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
