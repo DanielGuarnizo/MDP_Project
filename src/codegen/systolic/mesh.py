@@ -1292,13 +1292,14 @@ def gen_conv_top_struct(rows: int, cols: int, feeder_v: str, drain_v: str,
     m.append("    );")
     L += m
 
-    co = [f"    coll_cols #(.WIDTH({width})) u_coll (.clock(clock), .reset(reset),",
-          "        .dout(cs_dout), .empty_n(cs_empty_n), .read(cs_read),"]
-    for c in range(cols):
-        co.append(f"        .i{c}_dout(ps{c}_dout), .i{c}_empty_n(ps{c}_empty_n), .i{c}_read(ps{c}_read),")
-    co[-1] = co[-1].rstrip(',')
-    co.append("    );")
-    L += co
+    if not struct_drain:
+        co = [f"    coll_cols #(.WIDTH({width})) u_coll (.clock(clock), .reset(reset),",
+              "        .dout(cs_dout), .empty_n(cs_empty_n), .read(cs_read),"]
+        for c in range(cols):
+            co.append(f"        .i{c}_dout(ps{c}_dout), .i{c}_empty_n(ps{c}_empty_n), .i{c}_read(ps{c}_read),")
+        co[-1] = co[-1].rstrip(',')
+        co.append("    );")
+        L += co
 
     if struct_drain:
         # Structural drain: all COLS columns accumulate in the same cycle. The

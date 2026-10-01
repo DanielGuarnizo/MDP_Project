@@ -47,3 +47,14 @@ def test_top_can_use_either_drain():
     bambu = gen_conv_top_struct(12, 8, B + "feeder.v", B + "d12/drain.v", struct_drain=False)
     assert "sdrain #(.WIDTH(32)) u_drain" in struct and ".ps7_dout(ps7_dout)" in struct
     assert "drain u_drain" in bambu and "sdrain" not in bambu
+
+
+def test_collector_is_omitted_with_the_structural_drain():
+    # coll_cols serialises the COLS psum streams for the Bambu drain. The
+    # structural drain reads them directly, so instantiating both leaves two
+    # drivers on every ps{c}_read; the drain then "completed" on contention
+    # while the feeder had barely started.
+    v = gen_conv_top_struct(12, 8, B + "feeder.v", B + "d12/drain.v", struct_drain=True)
+    assert "u_coll" not in v
+    for c in range(8):
+        assert v.count(f".ps{c}_read(ps{c}_read)") == 1
