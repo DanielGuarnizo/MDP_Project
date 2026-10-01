@@ -51,3 +51,32 @@ def test_hardware_decode_matches_the_host_permutation():
     assert got["ROW_C"] == MP.levels["SARows"]["C"]
     assert got["ROW_R"] == MP.levels["SARows"]["R"]
     assert got["S_TMP"] == MP.levels["BRAM"]["S"]
+
+
+def test_dataflow_model_reproduces_a_convolution():
+    """The model must agree with a direct convolution, or it cannot arbitrate."""
+    import random
+    from codegen.dataflow_model import run, compare
+    from codegen.data_layout import permute_weights
+    random.seed(3)
+    M, Cc, Rk, Sk, P, Q = 8, 8, 3, 3, 4, 4
+    H, W = P + Rk - 1, Q + Sk - 1
+    rows, cols = 12, 8
+    n_chunk, n_mb = (Cc * Rk * Sk) // rows, M // cols
+    inp = [random.uniform(-1, 1) for _ in range(Cc * H * W)]
+    wt = [random.uniform(-1, 1) for _ in range(M * Cc * Rk * Sk)]
+    golden = []
+    for m in range(M):
+        for p in range(P):
+            for q in range(Q):
+                a = 0.0
+                for c in range(Cc):
+                    for r in range(Rk):
+                        for s in range(Sk):
+                            a += inp[(c*H + p+r)*W + q+s] * wt[((m*Cc + c)*Rk + r)*Sk + s]
+                golden.append(a)
+    wmap = permute_weights(wt, MP, M, Cc, Rk, Sk, rows, n_chunk)
+    got = run(MP, inp, wmap, M=M, Cc=Cc, Rk=Rk, Sk=Sk, P=P, Q=Q, H=H, W=W,
+              rows=rows, cols=cols, n_chunk=n_chunk, n_mb=n_mb)
+    res = compare(got, golden, rel=1e-4)
+    assert res["ok"], res
