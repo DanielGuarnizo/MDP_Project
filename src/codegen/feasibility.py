@@ -204,3 +204,40 @@ def check_mapping(mapping, device: dict = None, routability: bool = True) -> Ver
     v.notes.append(f"FF predicts {mapping.temporal_iterations():,} cycles "
                    f"(= temporal iterations, i.e. 100% PE utilisation assumed)")
     return v
+
+
+# ── On-chip memory: size and bandwidth must describe the SAME memory ────────
+# A RAMB36 is 36 Kb with two ports. For fp32 that is 1,152 words of capacity and
+# about 2 words/cycle of access. A level's declared bandwidth is therefore
+# capped by its declared size -- they are not independent knobs.
+WORDS_PER_RAMB36 = 36 * 1024 // 32        # 1,152 fp32 words
+WORDS_PER_CYCLE_PER_TILE = 2              # two ports, one fp32 each
+
+
+def bram_bandwidth_limit(size_words: float) -> float:
+    """Max sustainable words/cycle for an on-chip level of this size."""
+    tiles = size_words / WORDS_PER_RAMB36
+    return tiles * WORDS_PER_CYCLE_PER_TILE
+
+
+def check_level_consistency(size_words: float, bandwidth: float, name: str = "BRAM") -> list:
+    """Problems with a memory level's own parameters; empty means consistent.
+
+    FactorFlow's shipped U55C arch declares BRAM as 54,432 words (~47 tiles,
+    good for ~94 words/cycle) with read_bandwidth = 1512 -- 16x more than its
+    own size can deliver. Every mapping optimised against it assumed a buffer
+    that cannot exist, and a feasibility gate based on AREA cannot see this
+    because 213 KB fits the device comfortably (BOTTLENECK_LOG #68).
+    """
+    bad = []
+    lim = bram_bandwidth_limit(size_words)
+    if bandwidth > lim * 1.01:
+        need = bandwidth / WORDS_PER_CYCLE_PER_TILE * WORDS_PER_RAMB36
+        bad.append(
+            f"{name}: {size_words:,.0f} words is ~{size_words/WORDS_PER_RAMB36:.0f} RAMB36 tiles, "
+            f"good for ~{lim:.0f} words/cycle, but bandwidth={bandwidth:,.0f} is declared "
+            f"({bandwidth/lim:.0f}x over); that bandwidth needs ~{need:,.0f} words of storage")
+    tiles = size_words / WORDS_PER_RAMB36
+    if tiles > DEVICE["bram"]:
+        bad.append(f"{name}: {tiles:.0f} tiles exceeds the device's {DEVICE['bram']}")
+    return bad

@@ -37,3 +37,41 @@ def test_precision_changes_the_budget_by_an_order_of_magnitude():
     fp32 = max_pes(precision="fp32")
     int8 = max_pes(precision="int8", allow_unmeasured=True)
     assert int8 > 5 * fp32, (fp32, int8)
+
+
+def test_bandwidth_must_match_the_size_that_provides_it():
+    """FF's shipped BRAM level declares a bandwidth its own size cannot deliver.
+
+    54,432 words is ~47 RAMB36 tiles, good for ~94 words/cycle, yet
+    read_bandwidth = 1512 is declared -- 16x over. An AREA-based gate cannot see
+    this: 213 KB fits the device comfortably (BOTTLENECK_LOG #68).
+    """
+    from codegen.feasibility import check_level_consistency, bram_bandwidth_limit
+    problems = check_level_consistency(54432, 1512)
+    assert problems and "16x over" in problems[0]
+    # and a level sized for that bandwidth is accepted
+    assert check_level_consistency(1512 / 2 * 1152, 1512) == []
+    # the limit scales linearly with capacity
+    assert abs(bram_bandwidth_limit(2 * 54432) - 2 * bram_bandwidth_limit(54432)) < 1e-6
+
+
+def test_generator_refuses_to_emit_an_inconsistent_level():
+    import tempfile
+    from codegen import gen_ff_arch as g
+    # Ask for a staging buffer and the generator derives bandwidth FROM size,
+    # so an inconsistent pair cannot be produced in the first place.
+    with tempfile.NamedTemporaryFile(suffix=".py", delete=False) as f:
+        m = g.generate(TPL, f.name, bram_tiles=256, axi_bundles=3)
+    from codegen.feasibility import check_level_consistency
+    assert check_level_consistency(m["bram_words"], m["bram_bandwidth"]) == []
+
+
+def test_dram_bandwidth_follows_the_interface_we_build():
+    import tempfile
+    from codegen import gen_ff_arch as g
+    with tempfile.NamedTemporaryFile(suffix=".py", delete=False) as f:
+        three = g.generate(TPL, f.name, axi_bundles=3)
+    with tempfile.NamedTemporaryFile(suffix=".py", delete=False) as f:
+        eight = g.generate(TPL, f.name, axi_bundles=8)
+    # The shipped arch was calibrated for 8 bundles; this kernel has 3.
+    assert abs(three["dram_read_bw"] / eight["dram_read_bw"] - 3 / 8) < 1e-6

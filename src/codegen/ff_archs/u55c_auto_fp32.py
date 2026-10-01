@@ -51,8 +51,8 @@ arch = Arch([
         # the interface we build, so changing the bundle count changes this.
         # PROVISIONAL: the 8.5/28 figures predate the 512-bit cache; re-measure
         # with --hw-profile once a u55c kernel runs on the board.
-        read_bandwidth = 15.06,
-        write_bandwidth = 4.57,
+        read_bandwidth = 5.65,
+        write_bandwidth = 1.71,
         factors_constraints = {},
         bypasses = [],
         # DELIBERATELY 0.0 -- the memory cost is modelled in read/write_bandwidth

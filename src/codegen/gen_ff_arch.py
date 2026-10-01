@@ -24,7 +24,9 @@ WHAT THE ARCHITECTURE MUST SAY ABOUT THIS MESH
 from __future__ import annotations
 import re
 from .feasibility import (DEVICE, CALIB, PLATFORM_LUT, ROUTABLE_LUT_FRACTION,
-                          pe_cost, in_mesh_pe_cost, check)
+                          pe_cost, in_mesh_pe_cost, check,
+                          bram_bandwidth_limit, check_level_consistency,
+                          WORDS_PER_RAMB36)
 
 
 def max_pes(device: dict = None, precision: str = "fp32",
@@ -67,7 +69,8 @@ def choose_mesh(budget: int, aspect: float = 1.0) -> tuple:
 def generate(template_path: str, out_path: str, *, device: dict = None,
              precision: str = "fp32", routability: bool = True,
              rows: int = None, cols: int = None, aspect: float = 1.0,
-             allow_unmeasured: bool = False) -> dict:
+             allow_unmeasured: bool = False, bram_tiles: int = 0,
+             axi_bundles: int = 3) -> dict:
     """Write an FF architecture whose search space is exactly what can be built."""
     device = device or DEVICE
     budget = max_pes(device, precision, routability, allow_unmeasured)
@@ -81,6 +84,29 @@ def generate(template_path: str, out_path: str, *, device: dict = None,
         raise ValueError(f"derived mesh is still infeasible:\n{v}")
 
     src = open(template_path).read()
+
+    # On-chip staging level. size and bandwidth must describe the SAME memory:
+    # the shipped arch declared 54,432 words with 1,512 words/cycle, 16x more
+    # than ~47 tiles can deliver, so every mapping assumed a buffer that cannot
+    # exist (BOTTLENECK_LOG #68). bram_tiles=0 is the honest default for a
+    # design with no staging buffer -- the feeder reads HBM straight into
+    # per-lane line buffers.
+    bram_words = bram_tiles * WORDS_PER_RAMB36
+    bram_bw = bram_bandwidth_limit(bram_words) if bram_tiles else 0
+    if bram_tiles:
+        problems = check_level_consistency(bram_words, bram_bw)
+        if problems:
+            raise ValueError("generated BRAM level is inconsistent: " + "; ".join(problems))
+        src = re.sub(r'(name = "BRAM",.*?size = )\d+', rf'\g<1>{int(bram_words)}', src, count=1, flags=re.S)
+        src = re.sub(r'(name = "BRAM",.*?read_bandwidth = )[\d.]+', rf'\g<1>{bram_bw:.1f}', src, count=1, flags=re.S)
+        src = re.sub(r'(name = "BRAM",.*?write_bandwidth = )[\d.]+', rf'\g<1>{bram_bw:.1f}', src, count=1, flags=re.S)
+
+    # DRAM bandwidth is a property of the AXI interface we actually instantiate.
+    # The shipped value was derived for 8 bundles; this kernel has 3.
+    rd = 15.06 * axi_bundles / 8.0
+    wr = 4.57 * axi_bundles / 8.0
+    src = re.sub(r'(name = "DRAM",.*?read_bandwidth = )[\d.]+', rf'\g<1>{rd:.2f}', src, count=1, flags=re.S)
+    src = re.sub(r'(name = "DRAM",.*?write_bandwidth = )[\d.]+', rf'\g<1>{wr:.2f}', src, count=1, flags=re.S)
     # Spatial levels: sizes from the budget, dims from what the mesh can host.
     src = re.sub(r'(name = "SACols",\s*\n\s*)mesh = \d+', rf'\1mesh = {cols}', src, count=1)
     src = re.sub(r'(name = "SACols",\s*\n\s*mesh = \d+,\s*\n\s*)dims = \[[^\]]*\]',
@@ -111,4 +137,6 @@ def generate(template_path: str, out_path: str, *, device: dict = None,
     src = re.sub(r'^""".*?"""\n', hdr, src, count=1, flags=re.S)
     open(out_path, "w").write(src)
     return {"rows": rows, "cols": cols, "pes": rows * cols, "budget": budget,
-            "lut": v.need["lut"], "dsp": v.need["dsp"], "precision": precision}
+            "lut": v.need["lut"], "dsp": v.need["dsp"], "precision": precision,
+            "bram_tiles": bram_tiles, "bram_words": bram_words,
+            "bram_bandwidth": bram_bw, "dram_read_bw": rd, "dram_write_bw": wr}
