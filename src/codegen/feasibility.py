@@ -123,3 +123,19 @@ def max_square_mesh(device: dict = None) -> int:
         else:
             hi = mid - 1
     return lo
+
+
+def check_mapping(mapping, device: dict = None, routability: bool = True) -> Verdict:
+    """Gate an FF Mapping directly, so the thing judged is the thing FF chose.
+
+    Taking rows/cols as loose integers is how arch_alveo_u55c_conv's 4,096-lane
+    mapping went unchallenged for months: nobody compared it to the device.
+    """
+    v = check(mapping.rows, mapping.cols, device, routability)
+    problems = mapping.validate()
+    if problems:
+        v.feasible = False
+        v.notes += [f"mapping invalid: {p}" for p in problems]
+    v.notes.append(f"FF predicts {mapping.temporal_iterations():,} cycles "
+                   f"(= temporal iterations, i.e. 100% PE utilisation assumed)")
+    return v
