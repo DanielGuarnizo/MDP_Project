@@ -77,3 +77,66 @@ def compare_geometry(m: Mapping, rows: int, cols: int) -> list:
         if wrong:
             bad.append(f"{lvl} carries {wrong}, which a reducing-rows mesh cannot host there")
     return bad
+
+
+def gen_structural_probe(m, n_chunk: int, rows: int, module: str = "map_probe",
+                         dut: str = "tb_top.dut.u_sfeed") -> str:
+    """A simulation probe that checks the hardware implements THIS mapping.
+
+    A golden comparison proves the design computes the right convolution; it
+    cannot say which mapping produced it. This watches the feeder's latched lane
+    parameters and asserts that lane r of chunk ch carries exactly the
+    (c_in, rk, s) the mapping assigns -- the structural evidence that was
+    missing (BOTTLENECK_LOG #55).
+
+    The expected values are emitted as a table computed in Python from the
+    mapping, NOT recomputed in Verilog from the same formula the DUT uses --
+    otherwise a wrong formula would agree with itself.
+    """
+    from .data_layout import reduction_tap
+    tbl = [[reduction_tap(m, ch, r) for r in range(rows)] for ch in range(n_chunk)]
+    L = [f"// AUTO-GENERATED structural check against the FactorFlow mapping.",
+         f"// rows carry {dict(m.levels.get('SARows', {}))},"
+         f" cols carry {dict(m.levels.get('SACols', {}))}",
+         "`timescale 1ns/1ps",
+         f"module {module};",
+         f"    localparam ROWS = {rows}, NCHUNK = {n_chunk};",
+         "    // Expected (c_in, rk, s) per [chunk][row], computed from the mapping.",
+         f"    reg [15:0] exp_c [0:{n_chunk*rows-1}];",
+         f"    reg [15:0] exp_r [0:{n_chunk*rows-1}];",
+         f"    reg [15:0] exp_s [0:{n_chunk*rows-1}];",
+         "    integer checked = 0, bad = 0;",
+         "    integer i;",
+         "    initial begin"]
+    for ch in range(n_chunk):
+        for r in range(rows):
+            c, rk, s = tbl[ch][r]
+            i = ch * rows + r
+            L.append(f"        exp_c[{i}] = {c}; exp_r[{i}] = {rk}; exp_s[{i}] = {s};")
+    L += ["    end",
+          "",
+          "    // Sample when the feeder leaves lane setup, i.e. once every lane's",
+          "    // parameters for this chunk are latched.",
+          "    reg [3:0] prev_state;",
+          f"    always @(posedge tb_top.clock) if (tb_top.reset) begin",
+          f"        prev_state <= {dut}.state;",
+          f"        if (prev_state == 1 && {dut}.state != 1) begin",
+          f"            for (i = 0; i < ROWS; i = i + 1) begin",
+          f"                if ({dut}.c_in_r[i] !== exp_c[{dut}.ch*ROWS + i] ||",
+          f"                    {dut}.rk_r[i]   !== exp_r[{dut}.ch*ROWS + i] ||",
+          f"                    {dut}.s_r[i]    !== exp_s[{dut}.ch*ROWS + i]) begin",
+          "                    bad = bad + 1;",
+          "                    if (bad <= 6)",
+          '                        $display("  MAP MISMATCH ch=%0d row=%0d got(c=%0d,r=%0d,s=%0d) exp(c=%0d,r=%0d,s=%0d)",',
+          f"                            {dut}.ch, i, {dut}.c_in_r[i], {dut}.rk_r[i], {dut}.s_r[i],",
+          f"                            exp_c[{dut}.ch*ROWS+i], exp_r[{dut}.ch*ROWS+i], exp_s[{dut}.ch*ROWS+i]);",
+          "                end",
+          "                checked = checked + 1;",
+          "            end",
+          "        end",
+          "    end",
+          "",
+          '    final $display("MAPPING CHECK: %0d lane-assignments checked, %0d wrong -> %s",',
+          '                   checked, bad, bad == 0 ? "IMPLEMENTS THE MAPPING" : "DOES NOT");',
+          "endmodule", ""]
+    return "\n".join(L)
