@@ -1183,8 +1183,21 @@ module sfeed #(parameter WIDTH = {width}) (
 """)
     for r in range(rows):
         L.append(f"    always @(*) a{r}_write = (state == S_DRAIN) && a_ready;")
+    # The index MUST be an explicitly sized wire. Written inline as
+    #     wbuf[{c}*{rows} + wpush[3:0]]
+    # the LRM makes `{c}*{rows}` a 32-bit integer constant, so xsim indexes
+    # correctly and every simulation passed -- but synthesis sized the adder to
+    # the constant alone, so the index wrapped modulo the next power of two and
+    # the column read from the start of wbuf. Only columns whose 12-entry window
+    # crosses 16/32/64 were hit, which on a 12x8 mesh is exactly columns 1, 2
+    # and 5: they silently used column 0's weights for their upper rows
+    # (BOTTLENECK_LOG #80).
+    iw = max((cols * rows - 1).bit_length(), 1)
+    pw = max(1, (rows - 1).bit_length())
     for c in range(cols):
-        L.append(f"    assign w{c}_din = wbuf[{c}*{rows} + wpush[{max(1,(rows-1).bit_length())-1}:0]];")
+        L.append(f"    wire [{iw-1}:0] w{c}_idx = {iw}'d{c*rows} + "
+                 f"{{{iw-pw}'b0, wpush[{pw-1}:0]}};")
+        L.append(f"    assign w{c}_din = wbuf[w{c}_idx];")
         L.append(f"    always @(*) w{c}_write = (state == S_WPUSH) && w_ready;")
     L.append("endmodule")
     return "\n".join(L)
