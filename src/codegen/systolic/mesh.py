@@ -688,7 +688,9 @@ module {name} #(parameter WORDS = 65536, parameter INIT = "",
     // AR queue: AXI returns beats for a given ID in order, so a simple FIFO of
     // accepted requests reproduces real behaviour and lets a master overlap
     // latency across lanes.
-    localparam AR_Q = 32;
+    // Deep enough that the QUEUE is never the limiter and OUTSTANDING is the
+    // only knob: a decoupled issue engine at K=4 wants ~48 requests in flight.
+    localparam AR_Q = 128;
     reg [31:0] q_addr [0:AR_Q-1];
     reg [8:0]  q_len  [0:AR_Q-1];
     reg [5:0]  q_id   [0:AR_Q-1];
@@ -704,7 +706,15 @@ module {name} #(parameter WORDS = 65536, parameter INIT = "",
     // bracketed rather than guessed (BOTTLENECK_LOG #82).
     reg [31:0] q_due  [0:AR_Q-1];
     reg [31:0] now;
-    reg [7:0]  in_flight;
+    // NO in_flight COUNTER. It was incremented on enqueue and decremented at
+    // burst end from the SAME always block, so when the two coincided the
+    // increment was lost; after enough coincidences the counter underflowed
+    // 0 -> 255, `255 < OUTSTANDING` went false, and arready stayed low for
+    // ever. The feeder then sat in F_REQ with arvalid high until the cycle
+    // limit -- a fixture deadlock that looked exactly like an RTL deadlock,
+    // and one that could only fire above OUTSTANDING requests, i.e. never at
+    // K=1 (BOTTLENECK_LOG #86). Outstanding is now DERIVED: entries still
+    // queued, plus the one being served.
     // ARCACHE[1] is the Modifiable bit. A NON-modifiable multi-beat burst may not
     // be width-converted by an interconnect, and the Vitis path must convert this
     // master down to the HBM port width -- so it splits the burst into single
@@ -714,14 +724,18 @@ module {name} #(parameter WORDS = 65536, parameter INIT = "",
     // offline instead of only on the board.
     reg        rsplit;
     integer    cross4k;
-    reg [5:0]  q_wr, q_rd;
+    // 7-bit pointers over a 128-entry queue, so `q_wr - q_rd` is the exact
+    // occupancy modulo AR_Q with no conditional and no second counter.
+    reg [6:0]  q_wr, q_rd;
     wire       q_empty = (q_wr == q_rd);
-    wire       q_full  = ((q_wr + 1) % AR_Q) == q_rd;
+    wire       q_full  = ((q_wr + 7'd1) == q_rd);
+    wire [6:0] q_cnt   = q_wr - q_rd;
     reg        rbusy;
     reg [31:0] raddr;                 // byte address
     reg [8:0]  rbeats;
     reg [5:0]  rid_q;
     reg [15:0] rlat;                  // cycles left before the first beat
+    wire [7:0] in_flight = {{1'b0, q_cnt}} + {{7'd0, rbusy}};
     integer    b;
 
     assign arready = !q_full && (in_flight < OUTSTANDING[7:0]);
@@ -729,12 +743,20 @@ module {name} #(parameter WORDS = 65536, parameter INIT = "",
     always @(posedge clock) begin
         if (!reset) begin
             rbusy <= 0; rvalid <= 0; rlast <= 0; rresp <= 0; rsplit <= 0;
-            cross4k <= 0; now <= 0; in_flight <= 0;
+            cross4k <= 0; now <= 0;
             q_wr <= 0; q_rd <= 0;
         end else begin
             now <= now + 1;
-            // enqueue every accepted AR, regardless of what is in flight
-            if (arvalid && !q_full) begin
+            // Enqueue on the HANDSHAKE, not on arvalid alone. arready is
+            // `!q_full && in_flight < OUTSTANDING`, so once OUTSTANDING is
+            // reached arready drops while the master keeps arvalid asserted --
+            // and `arvalid && !q_full` then queued the same request once per
+            // cycle. It cost 15 duplicate bursts and 30 phantom beats in the
+            // first K=2 run, which shifted beat-to-lane assignment and looked
+            // exactly like an RTL bug in the feeder. It could only ever fire
+            // above OUTSTANDING requests, which is why every K=1 measurement
+            // was clean (BOTTLENECK_LOG #86).
+            if (arvalid && arready) begin
                 if (araddr[{(dw//8-1).bit_length()-1}:0] != 0) begin
                     $display("AXI_MEM ERROR: unaligned read addr=0x%08x (needs {dw//8}-byte alignment)", araddr);
                     $finish;
@@ -758,7 +780,6 @@ module {name} #(parameter WORDS = 65536, parameter INIT = "",
                 q_addr[q_wr] <= araddr; q_len[q_wr] <= arlen + 1; q_id[q_wr] <= arid;
                 q_cache[q_wr] <= arcache;
                 q_due[q_wr]  <= now + LATENCY;   // timers overlap
-                in_flight <= in_flight + 1'b1;
                 q_wr <= (q_wr + 1) % AR_Q;
             end
             if (!rbusy && !q_empty && now >= q_due[q_rd]) begin
@@ -787,7 +808,6 @@ module {name} #(parameter WORDS = 65536, parameter INIT = "",
                     if (rsplit && rbeats != 1) rlat <= LATENCY[15:0];
                 end else begin
                     rvalid <= 0; rlast <= 0; rbusy <= 0;
-                    in_flight <= in_flight - 1'b1;
                 end
             end
         end
@@ -833,7 +853,7 @@ def _prod(xs):
 
 
 def gen_feeder_struct(rows: int, cols: int = None, width: int = 32, dw: int = 512,
-                      bufw: int = 128, mapping=None) -> str:
+                      bufw: int = 128, mapping=None, K: int = 1) -> str:
     """Structural activation feeder: ROWS lanes, one element per lane per cycle.
 
     WHY BAMBU CANNOT DO THIS (docs/BOTTLENECK_LOG.md #35, #44)
@@ -870,6 +890,35 @@ def gen_feeder_struct(rows: int, cols: int = None, width: int = 32, dw: int = 51
     beat_lsb = (dw // 8 - 1).bit_length()   # byte-address LSB of a beat
     bpp = 4096 // (dw // 8)                 # beats per 4 KB AXI page
     pgw = max(bpp.bit_length(), 1)          # width that holds bpp itself
+    # Run-ahead depth. K rows of activations may be in flight at once, so the
+    # memory latency of row p+1 is paid while row p drains. K must be a power of
+    # two: the ring address is a CONCATENATION of {slot, beat} rather than
+    # slot*NB + beat, because arithmetic at an index site is the #80 bug class.
+    if K < 1 or (K & (K - 1)):
+        raise ValueError(f"K={K} must be a power of two (1, 2, 4, 8)")
+    nb = bufw // wpb                        # beats held per row
+    nbw = max((nb - 1).bit_length(), 1)     # beat index width
+    wpbw = (wpb - 1).bit_length()           # word-within-beat index width
+    kw = max((K - 1).bit_length(), 0)       # slot index width (0 when K == 1)
+    # The ring address: no slot bits at all at K == 1, so the K=1 build is
+    # exactly as wide as the single-buffer design it replaces.
+    _ra = (lambda sl, bt: f"{{{sl}, {bt}}}") if kw else (lambda sl, bt: bt)
+    ring_aw = kw + nbw
+    slot_t = f"[{kw-1}:0] " if kw else ""
+    # At K == 1 there is one slot, so the pointers are CONSTANTS. Declaring
+    # them as 1-bit regs and incrementing them made every other row index
+    # off_s[1] of a one-entry array: p = 0, 2, 4 read correctly and p = 1, 3, 5
+    # read x, which is exactly half the words. kw bits wrap on their own for
+    # K > 1 because K is a power of two.
+    _slot_decl = (f"    reg {slot_t}islot, rslot, dslot;  "
+                  "// slot being issued / received into / drained"
+                  if kw else
+                  "    wire islot = 1'b0, rslot = 1'b0, dslot = 1'b0;  // K=1: one slot")
+    _islot_inc = "islot <= islot + 1'd1;" if kw else "// K=1: islot is constant"
+    _rslot_inc = "rslot <= rslot + 1'd1;" if kw else "// K=1: rslot is constant"
+    _dslot_inc = "if (d_rel) dslot <= dslot + 1'd1;" if kw else \
+                 "// K=1: dslot is constant"
+    _slot_rst = ("islot <= 0; rslot <= 0; dslot <= 0; " if kw else "")
     ab = (bufw - 1).bit_length()
     if rows > wpb:
         raise ValueError(
@@ -881,25 +930,47 @@ def gen_feeder_struct(rows: int, cols: int = None, width: int = 32, dw: int = 51
 `timescale 1ns/1ps
 
 // ---------------------------------------------------------------------------
-// sfeed_lane: holds one output row's worth of activations for one mesh row.
-// Filled {wpb} words at a time from a {dw}-bit beat, drained one word per cycle.
+// sfeed_lane: K={K} output rows' worth of activations for one mesh row, stored
+// AS BEATS and drained one word per cycle.
+//
+// WHY BEATS AND NOT WORDS. The previous version wrote {wpb} words per cycle
+// into a {bufw}-entry word array and read it at an arbitrary index, so Vivado
+// inferred {bufw}x{width} flops plus a {bufw}:1 multiplexer PER LANE -- about
+// 49K FF and 17K LUT for {rows} of them, sitting in the clock-limiting region.
+// A beat arrives whole, so storing it whole is one write of one {dw}-bit entry;
+// the read then needs a {nb*K}:1 beat select and a {wpb}:1 word select inside
+// it, which is a {wpb}:1 mux of 32-bit words instead of {bufw}:1.
+//
+// WHY THERE ARE K SLOTS. Memory latency, measured at 112.7 of the 260 cycles a
+// lane-fill round costs, is only hidden if row p+1's request is issued while
+// row p is still draining -- which needs somewhere to put row p+1's beats. K is
+// that somewhere. K=1 is the single-buffer behaviour of the design this
+// replaces, bit-for-bit, which is what makes the restructure verifiable.
+//
+// The ring address is {{slot, beat}}, a concatenation: `slot*NB + beat` would be
+// arithmetic at an index site, and that is exactly the construct that shipped
+// a silently wrong weight index in the bitstream (BOTTLENECK_LOG #80).
 // ---------------------------------------------------------------------------
-module sfeed_lane #(parameter WIDTH = {width}, parameter DEPTH = {bufw}) (
+module sfeed_lane #(parameter WIDTH = {width}) (
     input  wire                  clock,
     input  wire                  reset,
     input  wire                  fill_we,       // one beat arriving
-    input  wire [{ab-1}:0]              fill_idx,      // word index of beat start
+    input  wire {slot_t}         fill_slot,     // which run-ahead slot
+    input  wire [{nbw-1}:0]              fill_beat,     // beat index within the row
     input  wire [{dw-1}:0]            fill_data,
-    input  wire [{ab-1}:0]              rd_idx,        // base%{wpb} + q
+    input  wire {slot_t}         rd_slot,       // slot the drain is reading
+    input  wire [{ab-1}:0]              rd_word,       // base%{wpb} + q
     output wire [WIDTH-1:0]      rd_data
 );
-    reg [WIDTH-1:0] buf_ [0:DEPTH-1];
-    integer b;
+    reg [{dw-1}:0] bring [0:{K*nb-1}];
     always @(posedge clock)
-        if (fill_we)
-            for (b = 0; b < {wpb}; b = b + 1)
-                buf_[fill_idx + b[{ab-1}:0]] <= fill_data[b*32 +: 32];
-    assign rd_data = buf_[rd_idx];
+        if (fill_we) bring[{_ra("fill_slot", "fill_beat")}] <= fill_data;
+
+    wire [{nbw-1}:0]   rd_beat = rd_word[{ab-1}:{wpbw}];
+    wire [{dw-1}:0] bsel    = bring[{_ra("rd_slot", "rd_beat")}];
+    // {{word, 5'b0}} is word*32 written as a concatenation, so its width is
+    // stated rather than inferred -- the +: part-select width is already fixed.
+    assign rd_data = bsel[{{rd_word[{wpbw-1}:0], 5'b0}} +: 32];
 endmodule
 """]
 
@@ -991,16 +1062,38 @@ module sfeed #(parameter WIDTH = {width}) (
     assign arburst = 2'b01;         // INCR
     assign rready  = 1'b1;
 
-    localparam S_IDLE=0, S_LANE=1, S_WFETCH=2, S_WWAIT=3, S_WPUSH=4, S_ROW=5,
-               S_FILL_REQ=6, S_FILL_WAIT=7, S_DRAIN=8, S_NEXT=9, S_DONE=10,
-               S_WSEL=11;
+    // Encodings are UNCHANGED so the structural probe and the sim profiler keep
+    // reading the same numbers. S_ROW's slot 5 is now S_RWAIT: the drain
+    // engine waiting for a filled slot, i.e. exactly the memory latency that
+    // run-ahead is meant to hide. 6 and 7 are retired -- those two states moved
+    // into the fill engine below, which is the whole point of the split.
+    localparam S_IDLE=0, S_LANE=1, S_WFETCH=2, S_WWAIT=3, S_WPUSH=4, S_RWAIT=5,
+               S_DRAIN=8, S_NEXT=9, S_DONE=10, S_WSEL=11;
     reg [3:0]  state;
+
+    // ---- the fill engine, K={K} rows of run-ahead -------------------------
+    // It owns the AXI read-address channel and the lane ring; the drain engine
+    // owns q and the mesh handshake. They meet at two small counters, so the
+    // fill of row p+1 proceeds while row p is still streaming into the mesh.
+    // ISSUE and RECEIVE are decoupled. A single engine that waited for row p's
+    // last beat before issuing row p+1's requests paid the memory latency ONCE
+    // PER ROW, which is why K=4 measured identically to K=2: more slots cannot
+    // help if nothing uses them. The issue engine now runs ahead by up to K
+    // rows while a pure counter chain places arriving beats, so latency is paid
+    // once and then amortised, and the round cost falls to the larger of the
+    // drain and the beat count.
+    localparam F_IDLE=0, F_ROW=1, F_REQ=2;
+    reg [1:0]  fstate;              // the ISSUE engine
+    reg [31:0] fp;                  // its own output-row counter
+    reg        fill_start;          // one pass's worth of rows is now fetchable
+{_slot_decl}
+    reg [3:0]  used, filled;        // slots claimed by issue / ready for drain
     reg [31:0] mb, ch, p, q, beat, lane;
     reg [31:0] jc, jr, js;                       // running (c_in, rk, s)
     reg [31:0] c_in_r [0:{rows-1}];
     reg [31:0] rk_r   [0:{rows-1}];
     reg [31:0] s_r    [0:{rows-1}];
-    reg [31:0] base_r [0:{rows-1}];              // word address of q=0
+    reg [31:0] base_f [0:{rows-1}];              // word address of q=0, FILL side
     reg [31:0] lane_base [0:{rows-1}];           // base for p = 0, fixed per pass
     reg [31:0] mul_t;                            // split multiply, stage 1
     reg        mul_ph;                           // which half of the lane setup
@@ -1057,7 +1150,7 @@ module sfeed #(parameter WIDTH = {width}) (
 
     reg [31:0] ar_lane, r_lane;          // issue pointer and receive pointer
     reg        ar_split;                 // 0 = first/only burst, 1 = remainder
-    wire [31:0] cur_base = base_r[ar_lane[{(rows-1).bit_length()-1}:0]];
+    wire [31:0] cur_base = base_f[ar_lane[{(rows-1).bit_length()-1}:0]];
     wire [31:0] cur_align = {{cur_base[31:{(wpb-1).bit_length()}], {(wpb-1).bit_length()}'d0}};
     // 4 KB SPLIT (BOTTLENECK_LOG #84). AXI4 forbids a burst crossing a 4 KB
     // page; the shipped bitstream crossed on 6.24% of activation bursts. The
@@ -1083,28 +1176,51 @@ module sfeed #(parameter WIDTH = {width}) (
     // edge, so a registered index would pair beat n's index with beat n+1's
     // data. With single-beat requests that happened to work because rdata was
     // still held; with a burst it shifted every lane by exactly one beat.
-    wire [{ab-1}:0]   fill_idx_r = beat[{ab-1}:0] * {wpb};
+    wire [{nbw-1}:0]   fill_beat_r = beat[{nbw-1}:0];
+    // No state test: the receive path is always live. Beats arrive in the order
+    // the issue engine requested them because every request carries arid = 0
+    // and AXI orders read data within an ID, so (rslot, r_lane, beat) is a
+    // counter chain rather than a lookup.
     wire [{rows-1}:0] fill_we_r  =
-        (rvalid && (state == S_FILL_WAIT)) ? ({rows}'d1 << r_lane[{(rows-1).bit_length()-1}:0])
-                                          : {rows}'d0;
+        rvalid ? ({rows}'d1 << r_lane[{(rows-1).bit_length()-1}:0]) : {rows}'d0;
+
+    // The fill/drain interlock, as three one-cycle pulses. `used` counts slots
+    // the fill engine has claimed and the drain has not yet released; `filled`
+    // counts slots whose last beat has landed. The fill engine may claim while
+    // used < K, so at K=1 it blocks until the drain releases -- which is
+    // precisely the single-buffer behaviour of the design this replaces.
+    wire f_claim = (fstate == F_ROW) && (used < 4'd{K});
+    wire f_done  = rvalid && (beat + 1 >= nbeats) && (r_lane + 1 >= {rows});
+    wire d_rel   = (state == S_DRAIN) && a_ready && (q + 1 >= Q);
 """)
     for r in range(rows):
         # declare before use: Verilog implicit nets would otherwise be inferred
         # 1-bit wide at the instantiation and silently truncate the index
-        L.append(f"    wire [{ab-1}:0] rd_idx_{r} = (base_r[{r}] % {wpb}) + q[{ab-1}:0];")
+        # off_s holds base%wpb for each in-flight slot. Only those {wpbw} bits
+        # are needed on the drain side, so run-ahead costs ROWS*K*{wpbw} flops
+        # rather than ROWS*K*32 -- the full base stays in the fill engine.
+        L.append(f"    reg [{wpbw-1}:0] off_s_{r} [0:{K-1}];")
+        L.append(f"    wire [31:0] nbase_{r} = (fp == 0) ? lane_base[{r}] : base_f[{r}] + W;")
+        L.append(f"    wire [{ab-1}:0] rd_word_{r} = "
+                 f"{{{ab-wpbw}'d0, off_s_{r}[dslot]}} + q[{ab-1}:0];")
         L.append(f"    wire [WIDTH-1:0] l{r}_dout;")
         L.append(f"    sfeed_lane #(.WIDTH(WIDTH)) L{r} (.clock(clock), .reset(reset),")
-        L.append(f"        .fill_we(fill_we_r[{r}]), .fill_idx(fill_idx_r), .fill_data(rdata),")
-        L.append(f"        .rd_idx(rd_idx_{r}), .rd_data(l{r}_dout));")
+        L.append(f"        .fill_we(fill_we_r[{r}]), .fill_slot(rslot),")
+        L.append(f"        .fill_beat(fill_beat_r), .fill_data(rdata),")
+        L.append(f"        .rd_slot(dslot), .rd_word(rd_word_{r}), .rd_data(l{r}_dout));")
         L.append(f"    assign a{r}_din = l{r}_dout;")
     L.append("")
 
+    frow_body = "".join(
+        f"                base_f[{r}] <= nbase_{r};\n"
+        f"                off_s_{r}[islot] <= nbase_{r}[{wpbw-1}:0];\n"
+        for r in range(rows))
     L.append(f"""
     always @(posedge clock) begin
         if (!reset) begin
             state <= S_IDLE; done_port <= 1'b0; arvalid <= 1'b0;
             for (i = 0; i < {rows}; i = i + 1) begin
-                c_in_r[i] <= 0; rk_r[i] <= 0; s_r[i] <= 0; base_r[i] <= 0;
+                c_in_r[i] <= 0; rk_r[i] <= 0; s_r[i] <= 0; base_f[i] <= 0;
                 lane_base[i] <= 0;
             end
             mul_t <= 0; mul_ph <= 1'b0;
@@ -1113,11 +1229,16 @@ module sfeed #(parameter WIDTH = {width}) (
             wcol <= 0; wpush <= 0; warvalid <= 1'b0; wbase <= 0;
             woff <= 0; wbeat <= 0; ar_lane <= 0; r_lane <= 0;
             ar_split <= 1'b0; war_split <= 1'b0;
+            fstate <= F_IDLE; fp <= 0; fill_start <= 1'b0;
+            {_slot_rst}used <= 4'd0; filled <= 4'd0;
+            nbeats <= 0;
         end else begin
             case (state)
             S_IDLE: if (start_port) begin
                 mb <= 0; ch <= 0; state <= S_LANE; lane <= 0; mul_ph <= 1'b0;
                 mb_base <= 32'd0;
+                fstate <= F_IDLE; used <= 4'd0; filled <= 4'd0;
+                {_slot_rst}fill_start <= 1'b0;
                 // j = ch*ROWS -> (c_in, rk, s), walked incrementally below
                 jc <= 0; jr <= 0; js <= 0;
             end
@@ -1208,56 +1329,21 @@ module sfeed #(parameter WIDTH = {width}) (
             // cycle: ROWS cycles for the whole pass.
             S_WPUSH: if (w_ready) begin
                 if (wpush + 1 >= {rows}) begin
-                    wpush <= 0; p <= 0; state <= S_ROW;
+                    // Arm the fill engine for this pass's P rows and go wait
+                    // for its first slot. dslot restarts with it, so fill and
+                    // drain are in step without a pointer comparison.
+                    wpush <= 0; p <= 0;
+                    nbeats <= ((Q + {wpb-1}) / {wpb}) + 1;  // +1 covers misalignment
+                    fill_start <= 1'b1; state <= S_RWAIT;
                 end else wpush <= wpush + 1;
             end
 
-            // Compute this output row's base address for every lane.
-            // base(p+1) - base(p) = W exactly, because p appears only inside
-            // the *W term. So the per-row update is a plain ADD and no
-            // multiplier is on this path at all.
-            S_ROW: begin
-                for (i = 0; i < {rows}; i = i + 1)
-                    base_r[i] <= (p == 0) ? lane_base[i] : base_r[i] + W;
-                lane <= 0; beat <= 0; ar_lane <= 0; r_lane <= 0; ar_split <= 1'b0;
-                nbeats <= ((Q + {wpb-1}) / {wpb}) + 1;   // +1 covers misalignment
-                state <= S_FILL_REQ;
-            end
-
-            // Issue every lane's AR back to back; the slave queues them and
-            // returns beats in order, so one latency covers all ROWS lanes.
-            S_FILL_REQ: begin
-                arvalid <= 1'b1;
-                if (arvalid && arready) begin
-                    if (!ar_split && ar_cross) begin
-                        ar_split <= 1'b1;   // same lane, beats past the page edge
-                    end else begin
-                        ar_split <= 1'b0;
-                        if (ar_lane + 1 >= {rows}) begin
-                            arvalid <= 1'b0;
-                            state   <= S_FILL_WAIT;
-                        end else ar_lane <= ar_lane + 1;
-                    end
-                end
-            end
-
-            // Count beats to nbeats -- do NOT watch rlast. A lane whose burst
-            // crossed a 4 KB page arrives as TWO bursts, so it raises rlast
-            // twice; advancing on rlast would hand the second half to the next
-            // lane and shift every lane after it. Beats still arrive in request
-            // order because every request carries arid = 0 and AXI guarantees
-            // read ordering within an ID.
-            S_FILL_WAIT: begin
-                if (arvalid && arready) arvalid <= 1'b0;
-                if (rvalid) begin
-                    beat <= beat + 1;
-                    if (beat + 1 >= nbeats) begin
-                        beat <= 0;
-                        if (r_lane + 1 >= {rows}) begin
-                            q <= 0; state <= S_DRAIN;
-                        end else r_lane <= r_lane + 1;
-                    end
-                end
+            // Wait for the fill engine to hand over a complete row. The time
+            // spent here IS the memory latency that run-ahead hides: at K=1 it
+            // is the whole of it (measured 112.7 of 260 cycles per round), and
+            // every extra slot pays for one more row's worth of it in advance.
+            S_RWAIT: if (filled != 4'd0) begin
+                q <= 0; state <= S_DRAIN;
             end
 
             // Every lane emits its q-th element on the same cycle: this is the
@@ -1277,12 +1363,96 @@ module sfeed #(parameter WIDTH = {width}) (
                     end else begin
                         ch <= ch + 1; lane <= 0; mul_ph <= 1'b0; state <= S_LANE;
                     end
-                end else begin p <= p + 1; state <= S_ROW; end
+                end else begin p <= p + 1; state <= S_RWAIT; end
             end
 
             S_DONE: done_port <= 1'b1;
             default: ;
             endcase
+
+            // ---- fill engine --------------------------------------------
+            // A SECOND case in the SAME always block, not a second always
+            // block: fill_start and the slot counters are written from both
+            // sides, and two always blocks driving one reg is a multiple-driver
+            // error that xsim reports only as X propagation.
+            case (fstate)
+            F_IDLE: if (fill_start) begin
+                fill_start <= 1'b0;
+                fp <= 0; beat <= 0; r_lane <= 0;
+                {_slot_rst}fstate <= F_ROW;
+            end
+
+            // Claim a ring slot and compute this row's base for every lane.
+            // base(p+1) - base(p) = W exactly, because p appears only inside
+            // the *W term, so this is a plain ADD with no multiplier on the
+            // path. Only base % {wpb} is handed to the drain side.
+            F_ROW: if (used < 4'd{K}) begin
+{frow_body}                ar_lane <= 0; ar_split <= 1'b0;
+                fstate <= F_REQ;
+            end
+
+            // Issue every lane's AR back to back; the slave queues them and
+            // returns beats in order, so one latency covers all ROWS lanes.
+            F_REQ: begin
+                arvalid <= 1'b1;
+                if (arvalid && arready) begin
+                    if (!ar_split && ar_cross) begin
+                        ar_split <= 1'b1;   // same lane, beats past the page edge
+                    end else begin
+                        ar_split <= 1'b0;
+                        if (ar_lane + 1 >= {rows}) begin
+                            // Row's requests are all out -- go straight to the
+                            // NEXT row, do not wait for its data. Waiting here
+                            // is what made the memory latency a PER-ROW cost
+                            // (K=4 then measured identically to K=2, because
+                            // more slots cannot help if nothing uses them).
+                            // `used < K` is the only brake, and the fence at
+                            // row P-1 keeps the issue engine inside the pass
+                            // whose lane_base is valid.
+                            arvalid <= 1'b0;
+                            {_islot_inc}
+                            if (fp + 1 >= P) fstate <= F_IDLE;
+                            else begin fp <= fp + 1; fstate <= F_ROW; end
+                        end else ar_lane <= ar_lane + 1;
+                    end
+                end
+            end
+            default: ;
+            endcase
+
+            // ---- receive engine: a counter chain, no states --------------
+            // Beats arrive in the order the issue engine requested them
+            // because every request carries arid = 0 and AXI orders read data
+            // within an ID, so (rslot, r_lane, beat) needs no lookup.
+            //
+            // Count beats to nbeats -- do NOT watch rlast. A lane whose burst
+            // crossed a 4 KB page arrives as TWO bursts, so it raises rlast
+            // twice; advancing on rlast would hand the second half to the next
+            // lane and shift every lane after it (BOTTLENECK_LOG #85).
+            if (rvalid) begin
+                beat <= beat + 1;
+                if (beat + 1 >= nbeats) begin
+                    beat <= 0;
+                    if (r_lane + 1 >= {rows}) begin
+                        r_lane <= 0; {_rslot_inc}
+                    end else r_lane <= r_lane + 1;
+                end
+            end
+
+            // Slot bookkeeping. Written as a case on the two pulses so that a
+            // simultaneous claim and release is a no-op rather than relying on
+            // the width of `used + claim - rel`.
+            case ({{f_claim, d_rel}})
+                2'b10: used <= used + 4'd1;
+                2'b01: used <= used - 4'd1;
+                default: ;
+            endcase
+            case ({{f_done, d_rel}})
+                2'b10: filled <= filled + 4'd1;
+                2'b01: filled <= filled - 4'd1;
+                default: ;
+            endcase
+            {_dslot_inc}
         end
     end
 """)

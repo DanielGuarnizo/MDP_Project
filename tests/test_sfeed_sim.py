@@ -49,11 +49,12 @@ needs_xsim = pytest.mark.skipif(
 
 def _run(tmp: Path, *, arcache: str, outstanding: int, latency: int = 100,
          backpressure: int = 0, budget: int = 0, P: int = 8, Q: int = 8,
-         strict_4k: int = 0) -> dict:
+         strict_4k: int = 0, K: int = 1) -> dict:
     tmp.mkdir(parents=True, exist_ok=True)
     m = parse(MAPPING_TEXT, WL)
     assert (m.rows, m.cols) == (12, 8)
-    (tmp / "sfeed.v").write_text(gen_feeder_struct(m.rows, m.cols, mapping=m))
+    (tmp / "sfeed.v").write_text(
+        gen_feeder_struct(m.rows, m.cols, mapping=m, K=K))
     (tmp / "axi_mem.v").write_text(gen_axi_slave("axi_mem", 512, latency))
     (tmp / "tb_sfeed.sv").write_text(gen_feeder_tb(
         m.rows, m.cols, m, P=P, Q=Q, H=P + 2, W=Q + 2, Rk=3, Sk=3,
@@ -173,3 +174,46 @@ def test_no_burst_crosses_a_4kb_page(tmp_path):
     assert r["cross_wt"] == 0, f"{r['cross_wt']} weight bursts cross a page"
     assert r["mismatches"] == 0, "splitting at the page edge changed the data"
     assert r["words"] == 12 * 48 * 8 * 8
+
+
+@needs_xsim
+@pytest.mark.parametrize("K", [2, 4])
+def test_run_ahead_is_faster_and_still_bit_exact(tmp_path, K):
+    """K>1 must buy cycles WITHOUT changing a single emitted word.
+
+    The whole justification for splitting the feeder into an issue engine and a
+    receive engine is that memory latency can then be paid for row p+1 while
+    row p drains. If a K>1 build is not faster, the decoupling did not happen;
+    if it is faster but the stream changed, the ring is mis-indexed. Both have
+    occurred: the first decoupled version scrambled beat-to-lane assignment at
+    the pass boundary, and the first K=2 run deadlocked (#86).
+    """
+    base = _run(tmp_path / "k1", arcache="4'b0011", outstanding=64, K=1)
+    fast = _run(tmp_path / f"k{K}", arcache="4'b0011", outstanding=64, K=K)
+    assert base["verdict"] == "PASS" and fast["verdict"] == "PASS", fast["raw"][-2500:]
+    # Identical trace: run-ahead reorders WHEN, never WHAT.
+    assert fast["words"] == base["words"] == 12 * 48 * 8 * 8
+    assert fast["mismatches"] == 0
+    assert fast["cyc_round"] < base["cyc_round"], (
+        f"K={K} gives {fast['cyc_round']} cyc/round vs K=1's {base['cyc_round']}; "
+        "the issue engine is not running ahead -- check that F_REQ advances to "
+        "the next row instead of waiting for data")
+    # More rows in flight means more requests in flight; that is the mechanism.
+    assert fast["max_out"] > base["max_out"], (
+        "K>1 did not raise outstanding requests, so nothing is overlapping")
+
+
+@needs_xsim
+def test_k1_is_the_single_buffer_reference(tmp_path):
+    """K=1 must stay behaviourally the pre-split feeder, to the cycle.
+
+    This is what makes the restructure auditable: any future change to the ring
+    that moves K=1 has changed the baseline the K>1 numbers are measured against.
+    267-269 cyc/round at P=Q=8 is the single-buffer cost (#83, #85).
+    """
+    r = _run(tmp_path, arcache="4'b0011", outstanding=64, K=1)
+    assert r["verdict"] == "PASS", r["raw"][-2000:]
+    assert r["mismatches"] == 0
+    assert 264 <= r["cyc_round"] <= 274, (
+        f"K=1 is {r['cyc_round']} cyc/round, not the ~269 single-buffer "
+        "reference -- the K=1 path is no longer the pre-split behaviour")

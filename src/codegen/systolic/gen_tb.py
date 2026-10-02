@@ -456,12 +456,23 @@ module tb_sfeed;
     integer k;
     initial for (k = 0; k < 16; k = k + 1) st_cyc[k] = 0;
 
-    localparam S_ROW = 5, S_FILL_REQ = 6, S_FILL_WAIT = 7, S_DRAIN = 8;
+    // The feeder is two engines. `state` is the DRAIN engine (S_RWAIT = waiting
+    // for a filled ring slot, i.e. the un-hidden memory latency); `fstate` is
+    // the FILL engine, which owns the read-address channel and may run K rows
+    // ahead. Residency has to be read from both or run-ahead looks like idling.
+    localparam S_RWAIT = 5, S_DRAIN = 8;
+    localparam F_IDLE = 0, F_ROW = 1, F_REQ = 2;
+    integer f_cyc [0:3];
     reg [3:0] prev_state = 4'hF;
+    initial for (k = 0; k < 4; k = k + 1) f_cyc[k] = 0;
 
     always @(posedge clock) if (reset) begin
         st_cyc[dut.state] = st_cyc[dut.state] + 1;
-        if (dut.state == S_FILL_WAIT) begin
+        f_cyc[dut.fstate] = f_cyc[dut.fstate] + 1;
+        // "In flight" is now a slot count, not a state: the issue engine moves
+        // on as soon as a row's requests are out, so idleness means requests
+        // outstanding with no beat arriving -- the un-hidden latency.
+        if (dut.used != 0) begin
             if (g0_rvalid) fill_rvalid = fill_rvalid + 1; else fill_idle = fill_idle + 1;
         end
         if (dut.state == S_DRAIN && !dut.a_ready) drain_stall = drain_stall + 1;
@@ -471,7 +482,10 @@ module tb_sfeed;
         end
         if (g0_rvalid && g0_rlast) outstanding = outstanding - 1;
         if (g1_arvalid && g1_arready) ar1_n = ar1_n + 1;
-        if (dut.state == S_ROW && prev_state != S_ROW) begin
+        // Count a round at DRAIN entry, not at the fill engine's row start.
+        // With run-ahead the two no longer coincide, and drain-start to
+        // drain-start is the throughput -- which is the number under test.
+        if (dut.state == S_DRAIN && prev_state != S_DRAIN) begin
             if (rounds > 0) begin
                 round_sum = round_sum + (cycles - last_row);
                 if ((cycles - last_row) > round_max) round_max = cycles - last_row;
@@ -499,9 +513,11 @@ module tb_sfeed;
                  fill_rvalid, fill_idle, drain_stall);
         $display("FEEDER: 4KB_crossings act=%0d wt=%0d  (AXI4 forbids these)",
                  mem0.cross4k, mem1.cross4k);
-        $display("FEEDER: state cycles  LANE=%0d WFETCH=%0d WWAIT=%0d WSEL=%0d WPUSH=%0d ROW=%0d FILL_REQ=%0d FILL_WAIT=%0d DRAIN=%0d NEXT=%0d",
+        $display("FEEDER: drain cycles  LANE=%0d WFETCH=%0d WWAIT=%0d WSEL=%0d WPUSH=%0d RWAIT=%0d DRAIN=%0d NEXT=%0d",
                  st_cyc[1], st_cyc[2], st_cyc[3], st_cyc[11], st_cyc[4], st_cyc[5],
-                 st_cyc[6], st_cyc[7], st_cyc[8], st_cyc[9]);
+                 st_cyc[8], st_cyc[9]);
+        $display("FEEDER: issue cycles  IDLE=%0d ROW=%0d REQ=%0d",
+                 f_cyc[0], f_cyc[1], f_cyc[2]);
 
         if (!done_port)                      $display("FEEDER FAIL: never finished");
         else if (total_bad != 0)              $display("FEEDER FAIL: %0d mismatched words", total_bad);

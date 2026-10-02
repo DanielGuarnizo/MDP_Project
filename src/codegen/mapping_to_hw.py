@@ -30,7 +30,8 @@ from codegen.systolic.mesh import (gen_mesh, gen_pe_fp, gen_feeder_struct,  # no
 
 
 def build(ff_output: str, workload: dict, drain_v: str, feeder_v: str,
-          outdir: str, top_name: str = "top_level") -> dict:
+          outdir: str, top_name: str = "top_level", K: int = 1,
+          struct_drain: bool = True) -> dict:
     m = parse(open(ff_output).read(), workload)
 
     problems = m.validate()
@@ -48,15 +49,17 @@ def build(ff_output: str, workload: dict, drain_v: str, feeder_v: str,
     os.makedirs(outdir, exist_ok=True)
     open(f"{outdir}/mesh.v", "w").write(gen_mesh(m.rows, m.cols))
     open(f"{outdir}/pe_fp.v", "w").write(gen_pe_fp())
-    open(f"{outdir}/sfeed.v", "w").write(gen_feeder_struct(m.rows, m.cols, mapping=m))
+    open(f"{outdir}/sfeed.v", "w").write(
+        gen_feeder_struct(m.rows, m.cols, mapping=m, K=K))
     open(f"{outdir}/ff_mapping.vh", "w").write(gen_mapping_header(m))
     namespace_modules(drain_v, f"{outdir}/drain_ns.v", "dr_", "drain")
     open(f"{outdir}/{top_name}.v", "w").write(
-        gen_conv_top_struct(m.rows, m.cols, feeder_v, drain_v, top_name=top_name))
+        gen_conv_top_struct(m.rows, m.cols, feeder_v, drain_v, top_name=top_name,
+                            struct_drain=struct_drain))
 
     g = expected_geometry(m)
     meta = {
-        "rows": m.rows, "cols": m.cols, "pes": m.pes,
+        "rows": m.rows, "cols": m.cols, "pes": m.pes, "K": K,
         "row_dims": g["row_dims"], "col_dims": g["col_dims"],
         "temporal": g["temporal"],
         "predicted_cycles": m.temporal_iterations(),
@@ -82,11 +85,18 @@ def main():
     ap.add_argument("--drain", required=True)
     ap.add_argument("--feeder", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--K", type=int, default=1,
+                    help="activation run-ahead depth, a power of two. K=1 is the "
+                         "single-buffer feeder; K=2 overlaps row p+1's memory "
+                         "latency with row p's drain (BOTTLENECK_LOG #86)")
+    ap.add_argument("--bambu-drain", action="store_true",
+                    help="use the Bambu drain instead of the structural one")
     a = ap.parse_args()
     dims = [int(x) for x in a.workload.split(",")]
     wl = dict(zip(("M", "C", "P", "Q", "R", "S"), dims))
-    meta = build(a.ff_output, wl, a.drain, a.feeder, a.out)
-    print(f"mapping -> {meta['rows']}x{meta['cols']} = {meta['pes']} PEs")
+    meta = build(a.ff_output, wl, a.drain, a.feeder, a.out, K=a.K,
+                 struct_drain=not a.bambu_drain)
+    print(f"mapping -> {meta['rows']}x{meta['cols']} = {meta['pes']} PEs, K={meta['K']}")
     print(f"  rows carry {meta['row_dims']}, cols carry {meta['col_dims']}")
     print(f"  FF predicts {meta['predicted_cycles']:,} cycles for {meta['macs']:,} MACs")
     print(f"  resources: {meta['feasibility']['lut']:,.0f} LUT  "
