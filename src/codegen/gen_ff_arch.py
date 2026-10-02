@@ -24,9 +24,10 @@ WHAT THE ARCHITECTURE MUST SAY ABOUT THIS MESH
 from __future__ import annotations
 import re
 from .feasibility import (DEVICE, CALIB, PLATFORM_LUT, ROUTABLE_LUT_FRACTION,
+                          extrapolation_note,
                           pe_cost, in_mesh_pe_cost, check,
                           bram_bandwidth_limit, check_level_consistency,
-                          WORDS_PER_RAMB36)
+                          WORDS_PER_RAMB36, PE_COST)
 
 
 def max_pes(device: dict = None, precision: str = "fp32",
@@ -45,37 +46,80 @@ def max_pes(device: dict = None, precision: str = "fp32",
     return max(0, min(by_lut, by_dsp))
 
 
-def choose_mesh(budget: int, aspect: float = 1.0) -> tuple:
-    """Pick rows x cols within `budget`.
+def choose_mesh(budget: int, workload: dict = None, aspect: float = 1.0) -> tuple:
+    """Pick the largest LEGAL rows x cols within `budget`.
 
-    FactorFlow treats `mesh` as a PER-LEVEL upper bound with no notion of a
-    budget on the product, so the two bounds must already multiply to something
-    buildable.
+    Legality is not optional. Rows carry the flattened (C,R,S) reduction and
+    columns carry M, so a mesh is only buildable when
 
-    Shape matters more than squeezing out the last few PEs: maximising the
-    product gave 7x29 for a budget of 203, and 29 divides nothing in a workload
-    whose M is a power of two, so most of those columns would go unused. Aim at
-    the aspect ratio and accept the rounding loss.
+        rows divides Crs = C*R*S        and        cols divides M
+
+    `HACC/gen_run_config.py` already refuses anything else, and violating it is
+    what gave the 12x8 design `n_mb = 64//12 = 5` instead of 8, so the drain
+    wrote only output channels 0..39 (BOTTLENECK_LOG #75).
+
+    Without the workload this function used to return the nearest-to-square
+    shape, which for a budget of 203 is 14x14 -- and 14 divides neither 576 nor
+    64, so the toolchain could emit a mesh that cannot be built at all. Worse,
+    196 PEs at the measured per-PE LUT cost exceeds the routable budget, so it
+    could not have routed either.
+
+    Among legal shapes: maximise the PE count first, then prefer the one closest
+    to `aspect`. Shape still matters -- maximising the product alone gave 7x29,
+    and 29 divides nothing in a power-of-two M -- but divisibility now makes that
+    preference principled rather than a heuristic.
     """
     import math
-    rows = max(1, int(round(math.sqrt(budget * aspect))))
-    cols = max(1, budget // rows)
-    while rows * cols > budget and rows > 1:
-        rows -= 1
+    if not workload:
+        # No workload: fall back to nearest-to-square and say so. Callers that
+        # care about buildability must pass the workload.
+        rows = max(1, int(round(math.sqrt(budget * aspect))))
         cols = max(1, budget // rows)
-    return rows, cols
+        while rows * cols > budget and rows > 1:
+            rows -= 1
+            cols = max(1, budget // rows)
+        return rows, cols
+
+    crs = workload["C"] * workload["R"] * workload["S"]
+    m = workload["M"]
+    row_opts = [d for d in range(1, min(budget, crs) + 1) if crs % d == 0]
+    col_opts = [d for d in range(1, min(budget, m) + 1) if m % d == 0]
+    best = None
+    for r in row_opts:
+        for c in col_opts:
+            if r * c > budget:
+                continue
+            key = (-(r * c), abs((r / c) - aspect))
+            if best is None or key < best[0]:
+                best = (key, r, c)
+    if best is None:
+        raise ValueError(
+            f"no legal mesh fits budget {budget}: rows must divide Crs={crs} "
+            f"and cols must divide M={m}")
+    return best[1], best[2]
 
 
 def generate(template_path: str, out_path: str, *, device: dict = None,
              precision: str = "fp32", routability: bool = True,
              rows: int = None, cols: int = None, aspect: float = 1.0,
              allow_unmeasured: bool = False, bram_tiles: int = 0,
-             axi_bundles: int = 3, drop_bram: bool = False) -> dict:
+             axi_bundles: int = 3, drop_bram: bool = False,
+             workload: dict = None) -> dict:
     """Write an FF architecture whose search space is exactly what can be built."""
     device = device or DEVICE
     budget = max_pes(device, precision, routability, allow_unmeasured)
     if rows is None or cols is None:
-        rows, cols = choose_mesh(budget, aspect)
+        # Pass the workload so the mesh is LEGAL, not merely square: rows must
+        # divide Crs and cols must divide M, or the design cannot be built
+        # (BOTTLENECK_LOG #75).
+        rows, cols = choose_mesh(budget, workload, aspect)
+    if workload:
+        crs = workload["C"] * workload["R"] * workload["S"]
+        if crs % rows or workload["M"] % cols:
+            raise ValueError(
+                f"{rows}x{cols} is illegal for this workload: rows must divide "
+                f"Crs={crs} (remainder {crs % rows}) and cols must divide "
+                f"M={workload['M']} (remainder {workload['M'] % cols})")
     if rows * cols > budget:
         raise ValueError(f"{rows}x{cols} = {rows*cols} PEs exceeds the budget of {budget}")
 
@@ -154,3 +198,88 @@ def generate(template_path: str, out_path: str, *, device: dict = None,
             "lut": v.need["lut"], "dsp": v.need["dsp"], "precision": precision,
             "bram_tiles": bram_tiles, "bram_words": bram_words,
             "bram_bandwidth": bram_bw, "dram_read_bw": rd, "dram_write_bw": wr}
+
+
+def _parse_workload(text: str) -> dict:
+    v = [int(x) for x in text.split(",")]
+    if len(v) != 6:
+        raise ValueError("workload must be M,C,P,Q,R,S")
+    return dict(zip(("M", "C", "P", "Q", "R", "S"), v))
+
+
+def from_config(config_path: str) -> dict:
+    """Read workload and precision out of a run config.
+
+    The architecture used to be named in `config.json` ("alveo-u55c-conv"), which
+    fixed the mesh for every workload and meant a new problem needed a new mesh
+    chosen by hand. The config now says WHAT (workload, precision) and the mesh is
+    DERIVED from the device's resources and the workload's divisibility.
+    """
+    import json
+    cfg = json.load(open(config_path))
+    ff = cfg.get("factorflow", {})
+    wl = dict(zip(("M", "C", "P", "Q", "R", "S"), ff["args"]))
+    return {
+        "workload": wl,
+        "precision": ff.get("precision", "fp32"),
+        "allow_unmeasured": bool(ff.get("allow_unmeasured", False)),
+        "aspect": float(ff.get("aspect", 1.0)),
+    }
+
+
+def main() -> None:
+    import argparse
+    import json
+
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("template", help="an ff_archs/*.py to transform")
+    ap.add_argument("out", help="where to write the derived architecture")
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--config", help="read workload+precision from a run config.json")
+    src.add_argument("--workload", help="M,C,P,Q,R,S")
+    ap.add_argument("--precision", default=None, choices=sorted(PE_COST))
+    ap.add_argument("--aspect", type=float, default=None)
+    ap.add_argument("--allow-unmeasured", action="store_true", default=None,
+                    help="permit a precision whose per-PE cost is INFERRED, not synthesised")
+    ap.add_argument("--rows", type=int, default=None)
+    ap.add_argument("--cols", type=int, default=None)
+    ap.add_argument("--bram-tiles", type=int, default=0)
+    ap.add_argument("--keep-bram", action="store_true",
+                    help="keep the BRAM MemLevel (default drops it: the accelerator has none)")
+    ap.add_argument("--axi-bundles", type=int, default=3)
+    ap.add_argument("--no-routability", action="store_true")
+    a = ap.parse_args()
+
+    if a.config:
+        c = from_config(a.config)
+        wl, prec = c["workload"], a.precision or c["precision"]
+        aspect = a.aspect if a.aspect is not None else c["aspect"]
+        unmeas = c["allow_unmeasured"] if a.allow_unmeasured is None else a.allow_unmeasured
+    else:
+        wl, prec = _parse_workload(a.workload), a.precision or "fp32"
+        aspect = 1.0 if a.aspect is None else a.aspect
+        unmeas = bool(a.allow_unmeasured)
+
+    meta = generate(a.template, a.out, precision=prec, rows=a.rows, cols=a.cols,
+                    aspect=aspect, allow_unmeasured=unmeas,
+                    bram_tiles=a.bram_tiles, axi_bundles=a.axi_bundles,
+                    drop_bram=not a.keep_bram, workload=wl,
+                    routability=not a.no_routability)
+    note = extrapolation_note(meta["pes"])
+    lut_pe, dsp_pe = in_mesh_pe_cost(prec, unmeas)
+    crs = wl["C"] * wl["R"] * wl["S"]
+    print(f"precision {prec}: {lut_pe:,.0f} LUT + {dsp_pe} DSP per PE"
+          f"{'' if PE_COST[prec][2] else '   [INFERRED, not synthesised]'}")
+    print(f"budget {meta['budget']} PEs -> mesh {meta['rows']}x{meta['cols']} = {meta['pes']} PEs")
+    print(f"  rows {meta['rows']} divides Crs={crs}: {crs % meta['rows'] == 0}")
+    print(f"  cols {meta['cols']} divides M={wl['M']}: {wl['M'] % meta['cols'] == 0}")
+    print(f"  LUT {meta['lut']:,.0f}  DSP {meta['dsp']:,.0f}  BRAM tiles {meta['bram_tiles']}")
+    if note:
+        print()
+        print(note)
+    print(f"written to {a.out}")
+    print(json.dumps(meta, indent=2, default=str))
+
+
+if __name__ == "__main__":
+    main()

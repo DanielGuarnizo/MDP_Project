@@ -100,6 +100,44 @@ def pe_cost(precision: str = "fp32", allow_unmeasured: bool = False):
 #   4x4 structural @200MHz : 161,241 LUT total - 107,889 platform =  53,352 kernel
 #   8x8 structural @200MHz : 220,022 LUT total - 107,889 platform = 112,133 kernel
 #   8x8 DSP 326 / 64 PEs = 5.09 ; 16x16 OOC 1,129 / 256 PEs = 4.41
+# ── Designs that ACTUALLY ROUTED, by generator generation ───────────────────
+# CALIB above is a fit; this is the ground truth it should reproduce. Kernel-only
+# figures from the in-shell synthesis reports (the platform's 107,889 LUT is in a
+# separate "fixed" column and is excluded).
+#
+# WHY THIS EXISTS: CALIB["lut_per_pe"] = 1,224 is fitted from 16->64 PE designs of
+# the OLD generation (Bambu drain, unmapped feeder). The current generation
+# measures 182,813 LUT at 96 PEs, which that fit under-predicts by 17%. With the
+# mesh now DERIVED rather than hand-picked, an optimistic calibration silently
+# authorises a build that cannot route -- which is how seven builds were lost.
+MEASURED_ROUTED = {
+    96: {"lut": 182_813, "dsp": 433, "bram": 0, "uram": 0,
+         "design": "12x8 systolic_nb_fix", "generation": "structural-drain+mapped-feeder",
+         "note": "bit-exact on hardware 2026-10-02, 690.6 ms @ 104.6 MHz"},
+}
+LARGEST_ROUTED_PES = max(MEASURED_ROUTED)
+
+
+def extrapolation_note(pes: int) -> str:
+    """Say plainly when a mesh is beyond anything that has been shown to route.
+
+    Capacity is not routability (ROUTABLE_LUT_FRACTION exists for that), and a fit
+    is not a measurement. Past the largest routed design the budget is an
+    extrapolation, and the honest thing is to say so rather than return a number
+    that looks like a guarantee.
+    """
+    if pes <= LARGEST_ROUTED_PES:
+        return ""
+    m = MEASURED_ROUTED[LARGEST_ROUTED_PES]
+    pred = CALIB["lut_fixed"] + LARGEST_ROUTED_PES * CALIB["lut_per_pe"]
+    err = (m["lut"] - pred) / m["lut"]
+    return (f"EXTRAPOLATION: {pes} PEs is {pes / LARGEST_ROUTED_PES:.1f}x the largest "
+            f"design ever routed ({LARGEST_ROUTED_PES} PEs, {m['design']}). The "
+            f"calibration under-predicts that design's LUT by {100 * err:.0f}%, so "
+            f"the budget here is a fit extrapolated past its evidence. Refit CALIB "
+            f"from this generator generation before trusting it.")
+
+
 CALIB = {
     "lut_per_pe": (112_133 - 53_352) / (64 - 16),      # 1,224 LUT per FP32 PE
     "lut_fixed":  53_352 - 16 * ((112_133 - 53_352) / (64 - 16)),  # feeder+drain+glue

@@ -136,7 +136,16 @@ def gen_structural_probe(m, n_chunk: int, rows: int, module: str = "map_probe",
           "        end",
           "    end",
           "",
-          '    final $display("MAPPING CHECK: %0d lane-assignments checked, %0d wrong -> %s",',
-          '                   checked, bad, bad == 0 ? "IMPLEMENTS THE MAPPING" : "DOES NOT");',
+            # A probe that checked NOTHING used to print IMPLEMENTS, because the
+            # verdict was `bad == 0`. Renumbering S_LANE, or dropping the per-lane
+            # c_in_r/rk_r/s_r registers, silently turns the project's strongest
+            # structural check into a passing no-op. Zero checks is a FAILURE.
+            '    final begin',
+            '        if (checked == 0)',
+            '            $display("MAPPING CHECK: 0 checked -> DOES NOT (probe never fired: is S_LANE still state 1, do c_in_r/rk_r/s_r still exist?)");',
+            '        else',
+            '            $display("MAPPING CHECK: %0d lane-assignments checked, %0d wrong -> %s",',
+            '                     checked, bad, bad == 0 ? "IMPLEMENTS THE MAPPING" : "DOES NOT");',
+            '    end',
           "endmodule", ""]
     return "\n".join(L)

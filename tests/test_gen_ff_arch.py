@@ -75,3 +75,82 @@ def test_dram_bandwidth_follows_the_interface_we_build():
         eight = g.generate(TPL, f.name, axi_bundles=8)
     # The shipped arch was calibrated for 8 bundles; this kernel has 3.
     assert abs(three["dram_read_bw"] / eight["dram_read_bw"] - 3 / 8) < 1e-6
+
+
+# ---------------------------------------------------------------------------
+# The mesh must be LEGAL for the workload, not merely close to square. Rows
+# carry the flattened (C,R,S) reduction and cols carry M, so rows must divide
+# Crs and cols must divide M -- gen_run_config refuses anything else, and
+# violating it gave the 12x8 design n_mb = 64//12 = 5 so the drain wrote only
+# channels 0..39 (BOTTLENECK_LOG #75).
+# ---------------------------------------------------------------------------
+WL = {"M": 64, "C": 64, "P": 56, "Q": 56, "R": 3, "S": 3}
+
+
+def test_derived_mesh_divides_the_workload():
+    from codegen.gen_ff_arch import choose_mesh
+    crs = WL["C"] * WL["R"] * WL["S"]
+    for budget in (24, 48, 96, 112, 128, 203, 357, 894):
+        rows, cols = choose_mesh(budget, WL)
+        assert rows * cols <= budget, f"{rows}x{cols} exceeds budget {budget}"
+        assert crs % rows == 0, f"rows {rows} does not divide Crs={crs}"
+        assert WL["M"] % cols == 0, f"cols {cols} does not divide M={WL['M']}"
+
+
+def test_the_budget_that_matches_the_built_design_derives_it():
+    """The rule must reproduce the mesh we validated bit-exact on hardware.
+
+    At the current generation's measured per-PE LUT cost the fp32 budget is ~112
+    PEs, and the largest legal mesh within that is exactly the 12x8 we built.
+    """
+    from codegen.gen_ff_arch import choose_mesh
+    assert choose_mesh(112, WL) == (12, 8)
+
+
+def test_a_square_mesh_that_divides_nothing_is_rejected():
+    """14x14 is what the old chooser returned for a budget of 203."""
+    from codegen.gen_ff_arch import generate
+    import tempfile, os
+    tmpl = os.path.join(os.path.dirname(__file__), "..", "src", "codegen",
+                        "ff_archs", "u55c_routable14.py")
+    with tempfile.NamedTemporaryFile(suffix=".py") as out:
+        try:
+            generate(tmpl, out.name, rows=14, cols=14, workload=WL, drop_bram=True)
+        except ValueError as e:
+            assert "divide" in str(e), f"wrong rejection reason: {e}"
+        else:
+            raise AssertionError("14x14 must be rejected: 14 divides neither 576 nor 64")
+
+
+def test_unmeasured_precision_is_refused_without_an_explicit_opt_in():
+    from codegen.gen_ff_arch import max_pes
+    import pytest
+    with pytest.raises(ValueError, match="inferred"):
+        max_pes(precision="int8")
+    assert max_pes(precision="int8", allow_unmeasured=True) > 0
+
+
+def test_extrapolation_beyond_the_largest_routed_design_is_flagged():
+    from codegen.feasibility import extrapolation_note, LARGEST_ROUTED_PES
+    assert extrapolation_note(LARGEST_ROUTED_PES) == ""
+    note = extrapolation_note(LARGEST_ROUTED_PES * 2)
+    assert "EXTRAPOLATION" in note and "Refit CALIB" in note
+
+
+def test_calibration_is_checked_against_the_one_design_we_measured():
+    """Records the gap rather than hiding it.
+
+    CALIB is fitted from 16->64 PE designs of the previous generation; the current
+    one measures 182,813 LUT at 96 PEs. The fit under-predicts by ~17%. This test
+    pins that number so a refit (plan step B1) visibly changes it, and so the gap
+    cannot quietly grow.
+    """
+    from codegen.feasibility import CALIB, MEASURED_ROUTED
+    pes = 96
+    predicted = CALIB["lut_fixed"] + pes * CALIB["lut_per_pe"]
+    measured = MEASURED_ROUTED[pes]["lut"]
+    err = (measured - predicted) / measured
+    assert 0.10 < err < 0.25, (
+        f"calibration error vs the measured design is now {100*err:.0f}%, not ~17%. "
+        "If B1 refit it, tighten this bound; if it grew, the fit is drifting.")
+    assert MEASURED_ROUTED[pes]["bram"] == 0 and MEASURED_ROUTED[pes]["uram"] == 0
