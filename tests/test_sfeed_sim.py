@@ -1,0 +1,157 @@
+"""Simulate `sfeed` alone and assert its output stream AND its cycle budget.
+
+WHY THIS IS SEPARATE FROM THE COMPOSED TESTBENCH
+  The composed sim needs 2 h 16 m for 612 K cycles because it elaborates 104
+  floating-point cores and ROWS*COLS nineteen-deep delay lines. At the real
+  spatial extent the feeder needs ~9 M cycles, i.e. ~34 h, so the fetch path --
+  98.3% of the runtime -- could not be measured where it matters. `sfeed` alone
+  runs in seconds.
+
+WHAT MAKES IT SAFE TO HOLD AN FSM RESTRUCTURE AGAINST
+  The memories are SELF_ID (`mem[a] == a`), so every emitted word carries its own
+  address and the scoreboard is independent of timing: it checks WHICH words come
+  out and in what order, never when. Expected addresses come from the Python tap
+  table, the same discipline as gen_structural_probe (BOTTLENECK_LOG #57).
+
+  Performance is an assertion too. mesh.py once documented the serialised fill as
+  "~2x off the ideal"; it was 26x, and nothing checked the prediction (#82).
+"""
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from codegen.ff_mapping import parse  # noqa: E402
+from codegen.systolic.gen_tb import gen_feeder_tb  # noqa: E402
+from codegen.systolic.mesh import gen_axi_slave, gen_feeder_struct  # noqa: E402
+
+WL = {"M": 64, "C": 64, "P": 56, "Q": 56, "R": 3, "S": 3}
+
+# The mapping the bit-exact bitstream implements: no BRAM level, so FactorFlow
+# put S in the rows and R in time (#69).
+MAPPING_TEXT = """
+DRAM ----------> R: 3, C: 16, M: 8, Q: 56, P: 56
+SACols --------> M: 8
+SARows --------> S: 3, C: 4
+"""
+
+VIVADO_SETUP = "/tools/Xilinx/Vivado/2024.2/settings64.sh"
+needs_xsim = pytest.mark.skipif(
+    not Path(VIVADO_SETUP).exists(), reason="Vivado/xsim not available")
+
+
+def _run(tmp: Path, *, arcache: str, outstanding: int, latency: int = 100,
+         backpressure: int = 0, budget: int = 0, P: int = 8, Q: int = 8) -> dict:
+    tmp.mkdir(parents=True, exist_ok=True)
+    m = parse(MAPPING_TEXT, WL)
+    assert (m.rows, m.cols) == (12, 8)
+    (tmp / "sfeed.v").write_text(gen_feeder_struct(m.rows, m.cols, mapping=m))
+    (tmp / "axi_mem.v").write_text(gen_axi_slave("axi_mem", 512, latency))
+    (tmp / "tb_sfeed.sv").write_text(gen_feeder_tb(
+        m.rows, m.cols, m, P=P, Q=Q, H=P + 2, W=Q + 2, Rk=3, Sk=3,
+        n_mb=1, n_chunk=48, Crs=576, latency=latency, outstanding=outstanding,
+        arcache=arcache, backpressure=backpressure, cycle_budget=budget))
+
+    script = (f"source {VIVADO_SETUP} >/dev/null 2>&1 && "
+              "xvlog sfeed.v axi_mem.v >/dev/null 2>&1 && "
+              "xvlog -sv tb_sfeed.sv >/dev/null 2>&1 && "
+              "xelab -debug off tb_sfeed -s fsim -timescale 1ns/1ps >/dev/null 2>&1 && "
+              "xsim fsim -R")
+    out = subprocess.run(["bash", "-lc", script], cwd=tmp, capture_output=True,
+                         text=True, timeout=1800).stdout
+    got = {"raw": out, "verdict": "PASS" if "FEEDER PASS" in out else "FAIL"}
+    for key, pat in (("mismatches", r"mismatches=(\d+)"),
+                     ("words", r"words=(\d+)/"),
+                     ("cyc_round", r"cyc/round=(\d+)"),
+                     ("max_out", r"max_outstanding=(\d+)"),
+                     ("drain_stall", r"drain_stall=(\d+)"),
+                     ("cross_act", r"4KB_crossings act=(\d+)")):
+        mt = re.search(pat, out)
+        if mt:
+            got[key] = int(mt.group(1))
+    return got
+
+
+@needs_xsim
+def test_the_feeder_emits_exactly_the_mapping_s_word_stream(tmp_path):
+    r = _run(tmp_path, arcache="4'b0011", outstanding=16)
+    assert r["verdict"] == "PASS", r["raw"][-3000:]
+    assert r["mismatches"] == 0
+    # 12 lanes x n_mb*n_chunk*P*Q = 12 * 1*48*8*8
+    assert r["words"] == 12 * 48 * 8 * 8
+
+
+@needs_xsim
+def test_the_mesh_never_backpressures_the_feeder(tmp_path):
+    """The plan's kill condition: if the consumer were the limiter, feeder work
+    would be pointless. Measured zero, and it must stay zero."""
+    r = _run(tmp_path, arcache="4'b0011", outstanding=16)
+    assert r["drain_stall"] == 0, "the mesh now stalls the feeder -- re-plan"
+
+
+@needs_xsim
+def test_ar_issue_is_pipelined_across_all_lanes(tmp_path):
+    """The feeder must issue every lane's AR before waiting. If this regresses to
+    1, the fill has been re-serialised -- which is the 26x defect."""
+    r = _run(tmp_path, arcache="4'b0011", outstanding=16)
+    assert r["max_out"] == 12, f"max_outstanding={r['max_out']}, expected 12"
+
+
+@needs_xsim
+def test_non_modifiable_bursts_cost_what_stage0_claims(tmp_path):
+    """ARCACHE is worth ~5.9x, and splitting changes timing but never data.
+
+    Undriven AR sidebands synthesise to ARCACHE=0000 (Device Non-bufferable, so
+    non-modifiable), which forbids the interconnect from width-converting a
+    multi-beat burst -- and the Vitis path must convert 512->256 bit for HBM, so
+    it splits every burst into single beats (#82).
+    """
+    fast = _run(tmp_path / "fast", arcache="4'b0011", outstanding=16)
+    slow = _run(tmp_path / "slow", arcache="4'b0000", outstanding=16)
+    assert fast["mismatches"] == 0 and slow["mismatches"] == 0, \
+        "splitting a burst must not change the data"
+    ratio = slow["cyc_round"] / fast["cyc_round"]
+    assert ratio > 3.0, (
+        f"non-modifiable bursts cost only {ratio:.2f}x; either the fixture stopped "
+        "modelling the split or the feeder stopped using multi-beat bursts")
+
+
+@needs_xsim
+def test_backpressure_does_not_drop_or_duplicate_a_word(tmp_path):
+    """A fixture that cannot deassert full_n cannot test backpressure, and that is
+    how a dropped element survived in the old standalone TB (sfeed.v:108-113)."""
+    r = _run(tmp_path, arcache="4'b0011", outstanding=16, backpressure=1)
+    assert r["mismatches"] == 0, r["raw"][-3000:]
+    assert r["words"] == 12 * 48 * 8 * 8, "words lost or duplicated under backpressure"
+
+
+@needs_xsim
+def test_cycles_per_round_stays_within_budget(tmp_path):
+    """The ratchet. 267 cyc/round is what Stage 0 achieves at P=Q=8 with a
+    latency-overlapping fixture; allow 15% headroom. A stage that silently
+    re-serialises the fill fails here rather than on the board four hours later.
+    """
+    r = _run(tmp_path, arcache="4'b0011", outstanding=16, budget=310)
+    assert r["verdict"] == "PASS", r["raw"][-2000:]
+    assert r["cyc_round"] <= 310, f"{r['cyc_round']} cyc/round exceeds the 310 budget"
+
+
+@needs_xsim
+def test_four_kb_crossings_are_counted_and_still_present(tmp_path):
+    """AXI4 forbids a burst crossing a 4 KB page and the shipped design does it.
+
+    Recorded here so the Stage 1 fix visibly drives it to zero -- and so it cannot
+    be forgotten. ~6.2% of activation bursts cross at board dimensions.
+    """
+    r = _run(tmp_path, arcache="4'b0011", outstanding=16)
+    assert "cross_act" in r, "the fixture stopped counting 4KB crossings"
+    assert r["cross_act"] > 0, (
+        "no crossings seen -- if Stage 1 fixed the burst split, assert == 0 here "
+        "and set STRICT_4K in the fixture")

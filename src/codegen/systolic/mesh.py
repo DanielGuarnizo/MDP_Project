@@ -1017,6 +1017,12 @@ module sfeed #(parameter WIDTH = {width}) (
     reg [31:0] woff, wbeat;
     reg [31:0] wcol, wpush;
     reg [31:0] wbase;          // running weight word-address, per pass
+    // mb_base holds (mb*COLS)*Crs incrementally. Written as a product it is a
+    // runtime 32x32 multiply, because Crs is an s_axi_control scalar -- and it
+    // was MEASURED as the critical path: ch_reg -> p_0_out/DSP_A_B_DATA_INST,
+    // 31 logic levels, 7.101 ns, capping the design at 134.9 MHz post-synthesis
+    // (BOTTLENECK_LOG #77). COLS is a literal, so the increment is a shift.
+    reg [31:0] mb_base;
     integer wi;
 
     // Advance ONLY when every lane can accept. The previous version advanced q
@@ -1078,12 +1084,14 @@ module sfeed #(parameter WIDTH = {width}) (
             end
             mul_t <= 0; mul_ph <= 1'b0;
             mb <= 0; ch <= 0; p <= 0; q <= 0; beat <= 0; lane <= 0;
+            mb_base <= 32'd0;
             wcol <= 0; wpush <= 0; warvalid <= 1'b0; wbase <= 0;
             woff <= 0; wbeat <= 0; ar_lane <= 0; r_lane <= 0;
         end else begin
             case (state)
             S_IDLE: if (start_port) begin
                 mb <= 0; ch <= 0; state <= S_LANE; lane <= 0; mul_ph <= 1'b0;
+                mb_base <= 32'd0;
                 // j = ch*ROWS -> (c_in, rk, s), walked incrementally below
                 jc <= 0; jr <= 0; js <= 0;
             end
@@ -1116,7 +1124,7 @@ module sfeed #(parameter WIDTH = {width}) (
                         // COLS and ROWS are literals, so mb*COLS and ch*ROWS are
                         // shifts; this leaves exactly one multiply, once per
                         // pass, with 2*ROWS cycles of setup to absorb it.
-                        wbase <= (dram_w >> 2) + (mb*{cols})*Crs + ch*{rows};
+                        wbase <= (dram_w >> 2) + mb_base + ch*{rows};
                         lane <= 0; p <= 0; wcol <= 0; state <= S_WFETCH;
                     end else lane <= lane + 1;
                 end
@@ -1223,7 +1231,7 @@ module sfeed #(parameter WIDTH = {width}) (
                     if (ch + 1 >= n_chunk) begin
                         ch <= 0;
                         if (mb + 1 >= n_mb) state <= S_DONE;
-                        else begin mb <= mb + 1; lane <= 0; jc <= 0; jr <= 0; js <= 0; mul_ph <= 1'b0; state <= S_LANE; end
+                        else begin mb <= mb + 1; mb_base <= mb_base + Crs*{cols}; lane <= 0; jc <= 0; jr <= 0; js <= 0; mul_ph <= 1'b0; state <= S_LANE; end
                     end else begin
                         ch <= ch + 1; lane <= 0; mul_ph <= 1'b0; state <= S_LANE;
                     end
