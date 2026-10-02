@@ -7,6 +7,23 @@
 # the machine for whoever else is on it.
 set -uo pipefail
 D="$1"; NAME="$2"; MIN="${3:-40}"
+
+# Refuse to link a .xo that is older than the RTL it was packaged from. This
+# script runs xo_to_xclbin.sh, which LINKS an existing .xo and never repackages,
+# so editing src/ and launching here silently builds the previous RTL. That cost
+# a 4 h run on the wbuf index fix: the deploy had been copied, so panda.xo still
+# held the unpatched feeder (BOTTLENECK_LOG #80).
+XO="$D/xo/panda.xo"
+if [ ! -f "$XO" ]; then
+    echo "build_when_free: $XO missing -- run script_to_xo.tcl first" >&2; exit 1
+fi
+newer=$(find "$D/src" -name '*.v' -newer "$XO" -print 2>/dev/null | head -5)
+if [ -n "$newer" ]; then
+    echo "build_when_free: REFUSING -- these sources are newer than panda.xo:" >&2
+    echo "$newer" | sed 's/^/  /' >&2
+    echo "repackage first:  cd $D && vivado -mode batch -source script_to_xo.tcl" >&2
+    exit 1
+fi
 while true; do
     free_g=$(free -g | awk 'NR==2{print $7}')
     load=$(awk '{printf "%d", $1}' /proc/loadavg)
