@@ -226,3 +226,71 @@ def test_the_lint_actually_catches_the_original_bug():
     assign w1_din = wbuf[1*12 + wpush[3:0]];
     """
     assert _index_violations(regression), "the lint would not have caught #80"
+
+
+# ---------------------------------------------------------------------------
+# BOTTLENECK_LOG #88. The chunk counter chain first compared a digit against
+# its modulus:
+#       if (chd_c + 1 >= 4'd16) begin chd_c <= 0; end
+# chd_c is clog2(16) = 4 bits, so `4'd16` is a four-bit literal holding 16,
+# which TRUNCATES TO 0. The test became `>= 0`, always true, the outer digit
+# reset on every chunk, and one chunk in sixteen read the wrong channel.
+#
+# This is the #80 family -- a value that does not fit the width it was given --
+# but at a comparison rather than an array index, so the index lint above
+# cannot see it. A sized literal is the one construct where the author states
+# both the value and the width, so disagreement between them is always a bug
+# and is always checkable.
+# ---------------------------------------------------------------------------
+_SIZED_LIT = re.compile(r"\b(\d+)'([sS]?)([dDhHbBoO])([0-9a-fA-F_xXzZ?]+)")
+_RADIX = {"d": 10, "h": 16, "o": 8, "b": 2}
+
+
+def _literal_overflows(v: str) -> list[str]:
+    bad = []
+    for m in _SIZED_LIT.finditer(v):
+        width, signed, radix, digits = int(m.group(1)), m.group(2), m.group(3).lower(), m.group(4)
+        text = digits.replace("_", "")
+        if any(c in "xXzZ?" for c in text):
+            continue                       # don't-care bits carry no value
+        try:
+            val = int(text, _RADIX[radix])
+        except ValueError:
+            continue
+        # A signed literal spends one bit on the sign.
+        limit = (1 << (width - 1)) - 1 if signed else (1 << width) - 1
+        if width == 0 or val > limit:
+            bad.append(f"{m.group(0)} does not fit {width} bits "
+                       f"(value {val}, max {limit}) -- it truncates to "
+                       f"{val & ((1 << width) - 1) if width else 0}")
+    return bad
+
+
+@pytest.mark.parametrize("rows,cols", MESHES)
+@pytest.mark.parametrize("K", [1, 2, 4, 8])
+def test_no_sized_literal_is_narrower_than_its_value(rows, cols, K):
+    bad = _literal_overflows(gen_feeder_struct(rows, cols=cols, width=32, K=K))
+    assert not bad, "truncating sized literals (the #88 bug class):\n  " + "\n  ".join(bad)
+
+
+@pytest.mark.parametrize("cols", [4, 8, 16])
+def test_drain_has_no_truncating_sized_literal(cols):
+    bad = _literal_overflows(gen_drain_struct(cols))
+    assert not bad, "truncating sized literals (the #88 bug class):\n  " + "\n  ".join(bad)
+
+
+@needs_bambu_srcs
+@pytest.mark.parametrize("rows,cols", MESHES)
+def test_top_has_no_truncating_sized_literal(rows, cols):
+    bad = _literal_overflows(_top(rows, cols))
+    assert not bad, "truncating sized literals (the #88 bug class):\n  " + "\n  ".join(bad)
+
+
+def test_the_literal_lint_catches_the_original_bug():
+    """Guard the guard: the exact #88 line must be rejected, and the fix accepted."""
+    assert _literal_overflows("if (chd_c + 1 >= 4'd16) begin"), \
+        "the lint would not have caught #88"
+    assert not _literal_overflows("if (chd_c == 4'd15) begin"), \
+        "the lint rejects the CORRECT form"
+    # and it must not fire on legitimate wide literals or don't-cares
+    assert not _literal_overflows("assign x = 32'hDEADBEEF; wire [3:0] y = 4'bxxxx;")

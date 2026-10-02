@@ -36,33 +36,32 @@ Compute -------
 Starting FactorFlow tiling optimization:
 
 -- local search of spatial levels --
-┌ Moving DRAM --M:2--> SARows
+┌ Moving DRAM --M:16--> SARows
 │ Moving DRAM --Q:8--> SACols
-│ Moving DRAM --M:2--> SACols
-└ Moving DRAM --M:8--> SARows
+└ Moving DRAM --M:2--> SACols
 No valid follow-up configuration, stopping, current Wart: 4.660e-08
 -- local search of memory levels --
 ┌ Moving DRAM --R:3--> BRAM
 └ Moving DRAM --C:64--> BRAM
 ┌ Moving DRAM --M:2--> OutRegister
 └ Moving DRAM --S:3--> BRAM
-┌ Moving BRAM --C:2--> WRegister
+┌ Moving BRAM --C:8--> WRegister
 └ Moving DRAM --Q:7--> BRAM
-┌ Moving BRAM --R:3--> WRegister
-└ Moving BRAM --C:4--> WRegister
-┌ Moving BRAM --C:4--> DRAM
-└ Moving DRAM --P:8--> BRAM
-┌ Moving BRAM --Q:7--> DRAM
-└ Moving DRAM --P:7--> BRAM
-┌ Moving BRAM --P:4--> DRAM
-└ Moving DRAM --C:4--> BRAM
-Stopping with current Wart: 6.652e-07, while best choice is: 6.352e-07
+┌ Moving BRAM --R:3--> DRAM
+└ Moving DRAM --R:3--> WRegister
+No valid follow-up configuration, stopping, current Wart: 6.304e-07
 -- spatial-memory levels co-optimization --
 ┌ Moving SARows --M:8--> OutRegister
 └ Moving BRAM --C:8--> SARows
-┌ Moving SACols --Q:4--> BRAM
-└ Moving OutRegister --M:4--> SACols
-Stopping with current Wart: 7.022e-07, while best choice is: 7.014e-07
+┌ Moving SACols --Q:2--> BRAM
+└ Moving OutRegister --M:2--> SACols
+┌ Moving BRAM --Q:7--> DRAM
+└ Moving DRAM --P:8--> BRAM
+┌ Moving SACols --Q:2--> BRAM
+└ Moving OutRegister --M:2--> SACols
+┌ Moving BRAM --P:4--> DRAM
+└ Moving DRAM --P:7--> BRAM
+Stopping with current Wart: 7.022e-07, while best choice is: 7.003e-07
 
 Final condition:
 Wart: 7.022e-07
@@ -76,11 +75,11 @@ WRegister -----> C: 8, R: 3
 OutRegister ---> M: 4
 Compute -------
 
-Visited mappings: 7678
+Visited mappings: 5970
 
-Performed moves: 22
+Performed moves: 21
 
-Finished in: 16.195s
+Finished in: 11.895s
 
 Best mapping found with:
 	Wart: 7.022e-07

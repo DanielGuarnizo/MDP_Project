@@ -1039,6 +1039,19 @@ endmodule
     ow = max((wpb - 1 + dmax).bit_length(), 1)
     ngw = max((ng - 1).bit_length(), 1)
 
+    def _zext(expr: str, have: int, want: int) -> str:
+        """Zero-extend `expr` from `have` to `want` bits.
+
+        Returns the expression UNCHANGED when no padding is needed: a literal
+        pad of `0'd0` is a zero-width literal, which is not legal Verilog, and
+        that is exactly what the ungrouped path emitted when ow == wpbw. Found
+        by the sized-literal lint added for #88, not by a simulation -- xsim
+        accepted it (BOTTLENECK_LOG #88).
+        """
+        if want < have:
+            raise ValueError(f"cannot zero-extend {have} bits down to {want}")
+        return expr if want == have else f"{{{want - have}'d0, {expr}}}"
+
     gmask_body = "".join(
         f"        {ngw}'d{g}: gmask = {rows}'b"
         + "".join("1" if _grp[r] == g else "0" for r in reversed(range(rows)))
@@ -1304,9 +1317,10 @@ module sfeed #(parameter WIDTH = {width}) (
         # in the fill engine, one per group.
         L.append(f"    reg [{ow-1}:0] off_s_{r} [0:{K-1}];")
         L.append(f"    wire [{ow-1}:0] noff_{r} = "
-                 f"{{{ow-wpbw}'d0, nbase_{_grp[r]}[{wpbw-1}:0]}} + {ow}'d{_dlt[r]};")
+                 f"{_zext(f'nbase_{_grp[r]}[{wpbw-1}:0]', wpbw, ow)}"
+                 f" + {ow}'d{_dlt[r]};")
         L.append(f"    wire [{ab-1}:0] rd_word_{r} = "
-                 f"{{{ab-ow}'d0, off_s_{r}[dslot]}} + q[{ab-1}:0];")
+                 f"{_zext(f'off_s_{r}[dslot]', ow, ab)} + q[{ab-1}:0];")
         L.append(f"    wire [WIDTH-1:0] l{r}_dout;")
         L.append(f"    sfeed_lane #(.WIDTH(WIDTH)) L{r} (.clock(clock), .reset(reset),")
         L.append(f"        .fill_we(fill_we_r[{r}]), .fill_slot(rslot),")
