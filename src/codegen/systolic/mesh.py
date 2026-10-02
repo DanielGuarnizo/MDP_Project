@@ -657,10 +657,12 @@ def gen_axi_slave(name: str = "axi_mem", dw: int = 512, latency: int = 0) -> str
 // ---------------------------------------------------------------------------
 `timescale 1ns/1ps
 module {name} #(parameter WORDS = 65536, parameter INIT = "",
-                parameter LATENCY = {latency}) (
+                parameter LATENCY = {latency}, parameter SELF_ID = 0,
+                parameter STRICT_4K = 0, parameter OUTSTANDING = 1) (
     input  wire         clock, input wire reset,
     input  wire [5:0]   arid,   input wire [31:0] araddr, input wire [7:0] arlen,
     input  wire [2:0]   arsize, input wire [1:0]  arburst, input wire arvalid,
+    input  wire [3:0]   arcache,
     output wire         arready,
     output reg  [5:0]   rid,    output reg [{dw-1}:0] rdata, output reg [1:0] rresp,
     output reg          rlast,  output reg rvalid,          input  wire rready,
@@ -675,7 +677,10 @@ module {name} #(parameter WORDS = 65536, parameter INIT = "",
     reg [31:0] mem [0:WORDS-1];
     integer gi;
     initial begin
-        for (gi = 0; gi < WORDS; gi = gi + 1) mem[gi] = 32'h0;
+        // SELF_ID makes every word carry its own address, so a feeder's output
+        // stream can be checked for misrouting without a convolution golden --
+        // the value IS the expected address.
+        for (gi = 0; gi < WORDS; gi = gi + 1) mem[gi] = SELF_ID ? gi : 32'h0;
         if (INIT != "") $readmemh(INIT, mem);
     end
 
@@ -687,6 +692,28 @@ module {name} #(parameter WORDS = 65536, parameter INIT = "",
     reg [31:0] q_addr [0:AR_Q-1];
     reg [8:0]  q_len  [0:AR_Q-1];
     reg [5:0]  q_id   [0:AR_Q-1];
+    reg [3:0]  q_cache[0:AR_Q-1];
+    // OUTSTANDING read overlap. The first version had ONE read server: every
+    // queued request paid LATENCY in series, so N outstanding requests cost N*L
+    // and "multiple outstanding" was unmeasurable -- a fixture cannot test a
+    // property it does not model. Measured consequence: the feeder issues all 12
+    // lane ARs up front (max_outstanding=12) yet simulation showed 1,213 idle
+    // cycles per round, i.e. 12 serialised latencies. Recording each request's
+    // due time AT ENQUEUE lets their latencies overlap, which is what real HBM
+    // does. OUTSTANDING=1 reproduces the old behaviour so hardware can be
+    // bracketed rather than guessed (BOTTLENECK_LOG #82).
+    reg [31:0] q_due  [0:AR_Q-1];
+    reg [31:0] now;
+    reg [7:0]  in_flight;
+    // ARCACHE[1] is the Modifiable bit. A NON-modifiable multi-beat burst may not
+    // be width-converted by an interconnect, and the Vitis path must convert this
+    // master down to the HBM port width -- so it splits the burst into single
+    // beats, each paying full latency. Leaving the sidebands undriven (hence
+    // ARCACHE = 0000) is what made the real design 26x slower than its ideal
+    // (BOTTLENECK_LOG #82). Modelling it here is what makes that measurable
+    // offline instead of only on the board.
+    reg        rsplit;
+    integer    cross4k;
     reg [5:0]  q_wr, q_rd;
     wire       q_empty = (q_wr == q_rd);
     wire       q_full  = ((q_wr + 1) % AR_Q) == q_rd;
@@ -697,29 +724,54 @@ module {name} #(parameter WORDS = 65536, parameter INIT = "",
     reg [15:0] rlat;                  // cycles left before the first beat
     integer    b;
 
-    assign arready = !q_full;          // accept while the queue has room
+    assign arready = !q_full && (in_flight < OUTSTANDING[7:0]);
 
     always @(posedge clock) begin
         if (!reset) begin
-            rbusy <= 0; rvalid <= 0; rlast <= 0; rresp <= 0;
+            rbusy <= 0; rvalid <= 0; rlast <= 0; rresp <= 0; rsplit <= 0;
+            cross4k <= 0; now <= 0; in_flight <= 0;
             q_wr <= 0; q_rd <= 0;
         end else begin
+            now <= now + 1;
             // enqueue every accepted AR, regardless of what is in flight
             if (arvalid && !q_full) begin
                 if (araddr[{(dw//8-1).bit_length()-1}:0] != 0) begin
                     $display("AXI_MEM ERROR: unaligned read addr=0x%08x (needs {dw//8}-byte alignment)", araddr);
                     $finish;
                 end
+                // AXI4: a burst may not cross a 4 KB boundary. The alignment
+                // guard above was added for #53; this is the same class of gap.
+                if ((araddr[11:0] + ((arlen + 1) << {(dw//8-1).bit_length()})) > 4096) begin
+                    // COUNT, do not abort. AXI4 forbids this and the shipped
+                    // design does it on 6.2% of activation bursts and 1.6% of
+                    // weight bursts, so aborting would make the fixture unusable
+                    // for measuring anything else. STRICT_4K=1 turns it into a
+                    // hard stop once the split lands (BOTTLENECK_LOG #82).
+                    cross4k <= cross4k + 1;
+                    if (cross4k == 0)
+                        $display("AXI_MEM WARNING %m: burst crosses 4KB: addr=0x%08x len=%0d (counting, not aborting)", araddr, arlen);
+                    if (STRICT_4K) begin
+                        $display("AXI_MEM ERROR %m: 4KB crossing with STRICT_4K set");
+                        $finish;
+                    end
+                end
                 q_addr[q_wr] <= araddr; q_len[q_wr] <= arlen + 1; q_id[q_wr] <= arid;
+                q_cache[q_wr] <= arcache;
+                q_due[q_wr]  <= now + LATENCY;   // timers overlap
+                in_flight <= in_flight + 1'b1;
                 q_wr <= (q_wr + 1) % AR_Q;
             end
-            if (!rbusy && !q_empty) begin
+            if (!rbusy && !q_empty && now >= q_due[q_rd]) begin
                 rbusy  <= 1; raddr <= q_addr[q_rd]; rbeats <= q_len[q_rd];
                 rid_q  <= q_id[q_rd];
+                rsplit <= !q_cache[q_rd][1] && (q_len[q_rd] > 9'd1);
                 q_rd   <= (q_rd + 1) % AR_Q;
-                rvalid <= 0; rlat <= LATENCY[15:0];
+                rvalid <= 0; rlat <= 16'd0;
             end else if (rbusy && rlat != 0) begin
-                rlat <= rlat - 1;          // model the HBM access delay
+                // rvalid MUST drop while re-paying latency. Leaving it asserted
+                // with rready tied high makes the master consume the same beat
+                // once per cycle -- 7,680 corrupted words before this line.
+                rlat <= rlat - 1; rvalid <= 0; rlast <= 0;
             end else if (rbusy && (!rvalid || rready)) begin
                 if (rbeats != 0) begin
                     // One beat carries {wpb} consecutive words, little-endian.
@@ -731,8 +783,11 @@ module {name} #(parameter WORDS = 65536, parameter INIT = "",
                     rvalid <= 1;
                     raddr  <= raddr + 32'd{dw//8};
                     rbeats <= rbeats - 1;
+                    // split burst: each beat is its own transaction
+                    if (rsplit && rbeats != 1) rlat <= LATENCY[15:0];
                 end else begin
                     rvalid <= 0; rlast <= 0; rbusy <= 0;
+                    in_flight <= in_flight - 1'b1;
                 end
             end
         end
