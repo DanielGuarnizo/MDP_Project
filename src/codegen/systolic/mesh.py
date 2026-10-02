@@ -887,6 +887,7 @@ def gen_feeder_struct(rows: int, cols: int = None, width: int = 32, dw: int = 51
     """
     cols = rows if cols is None else cols
     wpb = dw // 32
+    _fg = None                              # set by the mapping branch below
     beat_lsb = (dw // 8 - 1).bit_length()   # byte-address LSB of a beat
     bpp = 4096 // (dw // 8)                 # beats per 4 KB AXI page
     pgw = max(bpp.bit_length(), 1)          # width that holds bpp itself
@@ -1004,10 +1005,51 @@ endmodule
             _chkdec[d] = (div, _split[d][1])
             div *= _split[d][1]
         _mapped = 1
+        # Stage 2: rows whose taps agree on (c_in, rk) in every chunk read the
+        # same memory window, displaced by their `s`. One burst then serves all
+        # of them -- 12 fetches become 4 on the shipped mapping. The derivation
+        # refuses rather than approximates, and a refusal simply means one
+        # fetch per row, i.e. the Stage 1 behaviour.
+        from ..data_layout import fetch_groups
+        _n_chunk = 1
+        for _d in ("C", "R", "S"):
+            _n_chunk *= _split[_d][1]
+        _fg = fetch_groups(mapping, rows, _n_chunk)
     else:
         _split = {d: (1, 1) for d in ("C", "R", "S")}
         _rowdec = _chkdec = {d: (1, 1) for d in ("C", "R", "S")}
         _mapped = 0
+
+    # Grouping tables, all generation-time literals so nothing new is computed
+    # in hardware. Without a groupable mapping every row is its own group,
+    # which is exactly the pre-Stage-2 fetch path.
+    if _fg is not None:
+        _grp, _dlt, _lead, ng = _fg
+    else:
+        _grp = {r: r for r in range(rows)}
+        _dlt = {r: 0 for r in range(rows)}
+        _lead = list(range(rows))
+        ng = rows
+    dmax = max(_dlt.values())
+    members = [[r for r in range(rows) if _grp[r] == g] for g in range(ng)]
+    if nb * wpb < dmax + 1 + bufw - wpb:
+        raise ValueError(f"lane buffer of {bufw} words cannot hold a group window")
+    # off_s holds (group base % wpb) + delta, so it needs room for the offset
+    # AND the largest in-group displacement.
+    ow = max((wpb - 1 + dmax).bit_length(), 1)
+    ngw = max((ng - 1).bit_length(), 1)
+
+    gmask_body = "".join(
+        f"        {ngw}'d{g}: gmask = {rows}'b"
+        + "".join("1" if _grp[r] == g else "0" for r in reversed(range(rows)))
+        + f";   // rows {members[g]}\n"
+        for g in range(ng))
+    # Per GROUP: advance the window base. Per ROW: latch its own offset inside
+    # that window, which is (base % wpb) + its delta.
+    frow_body = "".join(
+        f"                base_f[{g}] <= nbase_{g};\n" for g in range(ng)
+    ) + "".join(
+        f"                off_s_{r}[islot] <= noff_{r};\n" for r in range(rows))
 
     def _dec(idx, table, dim):
         """Mixed-radix digit, as a Verilog expression.
@@ -1093,7 +1135,7 @@ module sfeed #(parameter WIDTH = {width}) (
     reg [31:0] c_in_r [0:{rows-1}];
     reg [31:0] rk_r   [0:{rows-1}];
     reg [31:0] s_r    [0:{rows-1}];
-    reg [31:0] base_f [0:{rows-1}];              // word address of q=0, FILL side
+    reg [31:0] base_f [0:{ng-1}];                // window base, one per FETCH GROUP
     reg [31:0] lane_base [0:{rows-1}];           // base for p = 0, fixed per pass
     reg [31:0] mul_t;                            // split multiply, stage 1
     reg        mul_ph;                           // which half of the lane setup
@@ -1150,7 +1192,7 @@ module sfeed #(parameter WIDTH = {width}) (
 
     reg [31:0] ar_lane, r_lane;          // issue pointer and receive pointer
     reg        ar_split;                 // 0 = first/only burst, 1 = remainder
-    wire [31:0] cur_base = base_f[ar_lane[{(rows-1).bit_length()-1}:0]];
+    wire [31:0] cur_base = base_f[ar_lane[{ngw-1}:0]];
     wire [31:0] cur_align = {{cur_base[31:{(wpb-1).bit_length()}], {(wpb-1).bit_length()}'d0}};
     // 4 KB SPLIT (BOTTLENECK_LOG #84). AXI4 forbids a burst crossing a 4 KB
     // page; the shipped bitstream crossed on 6.24% of activation bursts. The
@@ -1181,8 +1223,19 @@ module sfeed #(parameter WIDTH = {width}) (
     // the issue engine requested them because every request carries arid = 0
     // and AXI orders read data within an ID, so (rslot, r_lane, beat) is a
     // counter chain rather than a lookup.
-    wire [{rows-1}:0] fill_we_r  =
-        rvalid ? ({rows}'d1 << r_lane[{(rows-1).bit_length()-1}:0]) : {rows}'d0;
+    //
+    // ONE BEAT, SEVERAL ROWS (Stage 2). r_lane now indexes a fetch GROUP, not a
+    // row, and the arriving beat is written into every row of that group: they
+    // share the window and differ only by a word offset held in off_s. That is
+    // what turns {rows} fetches per round into {ng} -- the AXI read traffic and
+    // the request count both fall by {rows}/{ng}x, and with outstanding-request
+    // depth as the binding constraint (#86) the request count is the one that
+    // matters most.
+    reg [{rows-1}:0] gmask;
+    always @(*) case (r_lane[{ngw-1}:0])
+{gmask_body}        default: gmask = {rows}'d0;
+    endcase
+    wire [{rows-1}:0] fill_we_r = rvalid ? gmask : {rows}'d0;
 
     // The fill/drain interlock, as three one-cycle pulses. `used` counts slots
     // the fill engine has claimed and the drain has not yet released; `filled`
@@ -1190,19 +1243,24 @@ module sfeed #(parameter WIDTH = {width}) (
     // used < K, so at K=1 it blocks until the drain releases -- which is
     // precisely the single-buffer behaviour of the design this replaces.
     wire f_claim = (fstate == F_ROW) && (used < 4'd{K});
-    wire f_done  = rvalid && (beat + 1 >= nbeats) && (r_lane + 1 >= {rows});
+    wire f_done  = rvalid && (beat + 1 >= nbeats) && (r_lane + 1 >= {ng});
     wire d_rel   = (state == S_DRAIN) && a_ready && (q + 1 >= Q);
 """)
+    for g in range(ng):
+        L.append(f"    wire [31:0] nbase_{g} = (fp == 0) ? lane_base[{_lead[g]}]"
+                 f" : base_f[{g}] + W;")
     for r in range(rows):
         # declare before use: Verilog implicit nets would otherwise be inferred
         # 1-bit wide at the instantiation and silently truncate the index
-        # off_s holds base%wpb for each in-flight slot. Only those {wpbw} bits
-        # are needed on the drain side, so run-ahead costs ROWS*K*{wpbw} flops
-        # rather than ROWS*K*32 -- the full base stays in the fill engine.
-        L.append(f"    reg [{wpbw-1}:0] off_s_{r} [0:{K-1}];")
-        L.append(f"    wire [31:0] nbase_{r} = (fp == 0) ? lane_base[{r}] : base_f[{r}] + W;")
+        # off_s holds (window base % wpb) + this row's delta, per in-flight
+        # slot. Only those {ow} bits are needed on the drain side, so run-ahead
+        # costs ROWS*K*{ow} flops rather than ROWS*K*32 -- the full base stays
+        # in the fill engine, one per group.
+        L.append(f"    reg [{ow-1}:0] off_s_{r} [0:{K-1}];")
+        L.append(f"    wire [{ow-1}:0] noff_{r} = "
+                 f"{{{ow-wpbw}'d0, nbase_{_grp[r]}[{wpbw-1}:0]}} + {ow}'d{_dlt[r]};")
         L.append(f"    wire [{ab-1}:0] rd_word_{r} = "
-                 f"{{{ab-wpbw}'d0, off_s_{r}[dslot]}} + q[{ab-1}:0];")
+                 f"{{{ab-ow}'d0, off_s_{r}[dslot]}} + q[{ab-1}:0];")
         L.append(f"    wire [WIDTH-1:0] l{r}_dout;")
         L.append(f"    sfeed_lane #(.WIDTH(WIDTH)) L{r} (.clock(clock), .reset(reset),")
         L.append(f"        .fill_we(fill_we_r[{r}]), .fill_slot(rslot),")
@@ -1211,16 +1269,12 @@ module sfeed #(parameter WIDTH = {width}) (
         L.append(f"    assign a{r}_din = l{r}_dout;")
     L.append("")
 
-    frow_body = "".join(
-        f"                base_f[{r}] <= nbase_{r};\n"
-        f"                off_s_{r}[islot] <= nbase_{r}[{wpbw-1}:0];\n"
-        for r in range(rows))
     L.append(f"""
     always @(posedge clock) begin
         if (!reset) begin
             state <= S_IDLE; done_port <= 1'b0; arvalid <= 1'b0;
             for (i = 0; i < {rows}; i = i + 1) begin
-                c_in_r[i] <= 0; rk_r[i] <= 0; s_r[i] <= 0; base_f[i] <= 0;
+                c_in_r[i] <= 0; rk_r[i] <= 0; s_r[i] <= 0;
                 lane_base[i] <= 0;
             end
             mul_t <= 0; mul_ph <= 1'b0;
@@ -1333,7 +1387,11 @@ module sfeed #(parameter WIDTH = {width}) (
                     // for its first slot. dslot restarts with it, so fill and
                     // drain are in step without a pointer comparison.
                     wpush <= 0; p <= 0;
-                    nbeats <= ((Q + {wpb-1}) / {wpb}) + 1;  // +1 covers misalignment
+                    // +{dmax} for the widest in-group displacement, +1 for
+                    // misalignment. Per ROW this would be {wpb}-word short at
+                    // the top of the window and the last rows of a group would
+                    // read past their data.
+                    nbeats <= ((Q + {dmax} + {wpb-1}) / {wpb}) + 1;
                     fill_start <= 1'b1; state <= S_RWAIT;
                 end else wpush <= wpush + 1;
             end
@@ -1400,7 +1458,7 @@ module sfeed #(parameter WIDTH = {width}) (
                         ar_split <= 1'b1;   // same lane, beats past the page edge
                     end else begin
                         ar_split <= 1'b0;
-                        if (ar_lane + 1 >= {rows}) begin
+                        if (ar_lane + 1 >= {ng}) begin
                             // Row's requests are all out -- go straight to the
                             // NEXT row, do not wait for its data. Waiting here
                             // is what made the memory latency a PER-ROW cost
@@ -1433,7 +1491,7 @@ module sfeed #(parameter WIDTH = {width}) (
                 beat <= beat + 1;
                 if (beat + 1 >= nbeats) begin
                     beat <= 0;
-                    if (r_lane + 1 >= {rows}) begin
+                    if (r_lane + 1 >= {ng}) begin
                         r_lane <= 0; {_rslot_inc}
                     end else r_lane <= r_lane + 1;
                 end

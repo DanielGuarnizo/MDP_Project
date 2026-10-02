@@ -94,3 +94,50 @@ def permute_weights(flat, mapping, M: int, Cc: int, Rk: int, Sk: int,
         raise ValueError(f"mapping covers {len(seen)} of {crs} reduction taps; "
                          f"it must cover each exactly once")
     return out
+
+
+def fetch_groups(mapping, rows: int, n_chunk: int):
+    """Which mesh rows can share ONE activation fetch, and at what word offset.
+
+    Row r's activation base is `(c_in*H + rk)*W + s`, so two rows whose taps
+    agree on (c_in, rk) in EVERY chunk and whose `s` differs by a constant read
+    the same memory window displaced by that constant. One burst then feeds all
+    of them: with S in the rows, 12 fetches become 4.
+
+    Returns `(group_of, delta_of, leaders, ng)` where `group_of[r]` is r's group,
+    `delta_of[r]` is its word offset inside the group's window, and `leaders[g]`
+    is the row whose base IS the window base. Returns None when the rows cannot
+    be grouped, and the caller must then fetch per row -- grouping a mapping
+    that does not permit it would silently feed the mesh the wrong activations,
+    so this refuses rather than approximates.
+
+    The test is empirical over every chunk rather than a claim about which digit
+    of the row index carries S: which dimension sits in the rows is the
+    mapping's choice and has already inverted once (BOTTLENECK_LOG #69).
+    """
+    taps = {r: [reduction_tap(mapping, ch, r) for ch in range(n_chunk)]
+            for r in range(rows)}
+    key = {r: tuple((c, rk) for (c, rk, _) in taps[r]) for r in range(rows)}
+
+    buckets, order = {}, []
+    for r in range(rows):
+        if key[r] not in buckets:
+            buckets[key[r]] = []
+            order.append(key[r])
+        buckets[key[r]].append(r)
+
+    group_of, delta_of, leaders = {}, {}, []
+    for gid, k in enumerate(order):
+        members = buckets[k]
+        first = [taps[r][0][2] for r in members]
+        lead = members[first.index(min(first))]
+        for r in members:
+            deltas = {taps[r][ch][2] - taps[lead][ch][2] for ch in range(n_chunk)}
+            if len(deltas) != 1:
+                return None          # offset is not constant across chunks
+            d = deltas.pop()
+            if d < 0:
+                return None          # leader is not the lowest address
+            group_of[r], delta_of[r] = gid, d
+        leaders.append(lead)
+    return group_of, delta_of, leaders, len(order)

@@ -6,6 +6,13 @@ from codegen.ff_mapping import parse
 from codegen.data_layout import reduction_tap, permute_weights
 from codegen.systolic.mesh import gen_feeder_struct
 
+WL_EX12 = {"M": 64, "C": 64, "P": 56, "Q": 56, "R": 3, "S": 3}
+MAPPING_12x8 = """
+DRAM ----------> R: 3, C: 16, M: 8, Q: 56, P: 56
+SACols --------> M: 8
+SARows --------> S: 3, C: 4
+"""
+
 FF = """
 DRAM ----------> Q: 4, P: 7
 BRAM ----------> S: 3, C: 16, M: 8, Q: 14, P: 8
@@ -144,3 +151,54 @@ SARows --------> S: 3, C: 4
 """, WL)
     v = gen_feeder_struct(m.rows, m.cols, mapping=m)
     assert "map_r = (ch % 3) * 1 + 0;" in v, "unit row factor must contribute 0"
+
+
+# ---------------------------------------------------------------------------
+# Lane de-duplication (plan Stage 2). Grouping the wrong rows together feeds
+# the mesh another row's activations, which a golden comparison can only report
+# as "wrong numbers somewhere", so the derivation is pinned here against
+# reduction_tap -- the same single-definition discipline as #57.
+# ---------------------------------------------------------------------------
+def test_fetch_groups_matches_the_taps_it_claims_to_share():
+    from codegen.data_layout import fetch_groups, reduction_tap, split_reduction
+    m = parse(MAPPING_12x8, WL_EX12)
+    n_chunk = 1
+    for _, t in split_reduction(m).items():
+        n_chunk *= t[1]
+    got = fetch_groups(m, m.rows, n_chunk)
+    assert got is not None, "the shipped mapping must be groupable"
+    group_of, delta_of, leaders, ng = got
+
+    assert ng == 4, f"12 rows with S=3 in the rows give 4 groups, got {ng}"
+    # Every claim the grouping makes must hold in EVERY chunk.
+    for ch in range(n_chunk):
+        for r in range(m.rows):
+            lead = leaders[group_of[r]]
+            c_r, rk_r, s_r = reduction_tap(m, ch, r)
+            c_l, rk_l, s_l = reduction_tap(m, ch, lead)
+            assert (c_r, rk_r) == (c_l, rk_l), (
+                f"ch={ch} row {r} grouped with {lead} but their (c,rk) differ")
+            assert s_r - s_l == delta_of[r], (
+                f"ch={ch} row {r} offset is {s_r - s_l}, grouping says {delta_of[r]}")
+    assert all(delta_of[leaders[g]] == 0 for g in range(ng)), "a leader's offset must be 0"
+
+
+def test_fetch_groups_refuses_a_mapping_it_cannot_group():
+    """With S temporal instead of spatial every row has s=0, so all 12 rows
+    share (c,rk) only if they also share c -- they do not, so grouping must
+    return one group per row rather than silently merge them."""
+    from codegen.data_layout import fetch_groups, split_reduction
+    m = parse("""
+DRAM ----------> S: 3, C: 16, M: 8, Q: 56, P: 56
+SACols --------> M: 8
+SARows --------> R: 3, C: 4
+""", WL_EX12)
+    n_chunk = 1
+    for _, t in split_reduction(m).items():
+        n_chunk *= t[1]
+    got = fetch_groups(m, m.rows, n_chunk)
+    assert got is not None
+    _, delta_of, _, ng = got
+    assert ng == m.rows, (
+        f"rows carrying R and C share no window, so NG must be {m.rows}, got {ng}")
+    assert set(delta_of.values()) == {0}, "ungroupable rows must all have offset 0"

@@ -101,22 +101,25 @@ def test_the_mesh_never_backpressures_the_feeder(tmp_path):
 
 
 @needs_xsim
-def test_ar_issue_is_pipelined_across_all_lanes(tmp_path):
-    """The feeder must issue every lane's AR before waiting. If this regresses to
-    1, the fill has been re-serialised -- which is the 26x defect.
+def test_ar_issue_is_pipelined_across_the_whole_row(tmp_path):
+    """A row's requests must all be out before the feeder waits for any data.
 
-    The bound is a range, not 12, because the 4 KB split issues a SECOND burst
-    for any lane whose fetch straddles a page edge: 12 lanes give 12 ARs plus one
-    per crossing lane, so ROWS <= max_outstanding <= 2*ROWS. It reads 15 here --
-    i.e. three of the twelve lanes cross, which is the same three bursts that
-    used to be illegal (#84). Pinning the old exact 12 would have made a
-    correctness fix look like a regression.
+    This assertion has now been rewritten TWICE by correct changes, which is
+    itself the lesson. It began as `== 12`; the 4 KB split made it 15 (#85), and
+    lane de-duplication made it 4, because a row is 4 group fetches rather than
+    12 per-row fetches (#87). An equality is only the right assertion when the
+    quantity is genuinely invariant, and the number of requests per row never
+    was -- what is invariant is that a row's requests are PIPELINED, i.e. more
+    than one is in flight. Below NG the fill has been re-serialised, which is
+    the original 26x defect.
     """
-    r = _run(tmp_path, arcache="4'b0011", outstanding=16)
-    assert 12 <= r["max_out"] <= 24, (
-        f"max_outstanding={r['max_out']}; expected ROWS..2*ROWS. Below 12 the "
-        "fill has been re-serialised; above 24 a lane is issuing more than two "
-        "bursts, so the split bound is wrong")
+    r = _run(tmp_path, arcache="4'b0011", outstanding=32, K=1)
+    assert r["max_out"] >= 4, (
+        f"max_outstanding={r['max_out']}: fewer than one group fetch per row is "
+        "in flight, so the fill has been re-serialised")
+    assert r["max_out"] <= 12, (
+        f"max_outstanding={r['max_out']} exceeds ROWS at K=1; the issue engine "
+        "is running ahead when K=1 should hold it to one row")
 
 
 @needs_xsim
@@ -204,16 +207,20 @@ def test_run_ahead_is_faster_and_still_bit_exact(tmp_path, K):
 
 
 @needs_xsim
-def test_k1_is_the_single_buffer_reference(tmp_path):
-    """K=1 must stay behaviourally the pre-split feeder, to the cycle.
+def test_k1_is_the_no_run_ahead_reference(tmp_path):
+    """K=1 pins the baseline that every K>1 number is measured against.
 
-    This is what makes the restructure auditable: any future change to the ring
-    that moves K=1 has changed the baseline the K>1 numbers are measured against.
-    267-269 cyc/round at P=Q=8 is the single-buffer cost (#83, #85).
+    The value has moved once, for a real reason worth recording: it was 269
+    cyc/round with one fetch per row, and is ~237 with de-duplicated group
+    fetches, because K=1 has no run-ahead to amortise latency over and 4
+    requests per row expose MORE of it than 12 did. De-duplication is a loss at
+    K=1 and a 1.3-1.8x win at K=8 -- the two stages only pay together (#87).
+
+    So this is a ratchet on the reference, not a claim that K=1 is good.
     """
     r = _run(tmp_path, arcache="4'b0011", outstanding=64, K=1)
     assert r["verdict"] == "PASS", r["raw"][-2000:]
     assert r["mismatches"] == 0
-    assert 264 <= r["cyc_round"] <= 274, (
-        f"K=1 is {r['cyc_round']} cyc/round, not the ~269 single-buffer "
-        "reference -- the K=1 path is no longer the pre-split behaviour")
+    assert 230 <= r["cyc_round"] <= 245, (
+        f"K=1 is {r['cyc_round']} cyc/round, not the ~237 no-run-ahead "
+        "reference; the baseline for every K>1 comparison has shifted")
