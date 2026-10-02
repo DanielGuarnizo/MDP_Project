@@ -867,6 +867,9 @@ def gen_feeder_struct(rows: int, cols: int = None, width: int = 32, dw: int = 51
     """
     cols = rows if cols is None else cols
     wpb = dw // 32
+    beat_lsb = (dw // 8 - 1).bit_length()   # byte-address LSB of a beat
+    bpp = 4096 // (dw // 8)                 # beats per 4 KB AXI page
+    pgw = max(bpp.bit_length(), 1)          # width that holds bpp itself
     ab = (bufw - 1).bit_length()
     if rows > wpb:
         raise ValueError(
@@ -1008,7 +1011,13 @@ module sfeed #(parameter WIDTH = {width}) (
 
     // Weight side: one beat per column holds that column's ROWS weights in r
     // order, which is exactly what PE(0,c) consumes.
-    assign warlen   = 8'd1;      // two beats: ROWS words may straddle a boundary
+    // Two beats, because the ROWS words a column needs may straddle a beat
+    // boundary -- EXCEPT when the first beat is the last one in a 4 KB page,
+    // where AXI4 forbids the second. Then it goes as two single-beat bursts
+    // (#84). The receive side already counts wbeat to 1 rather than watching
+    // rlast, so it needs no change at all.
+    reg        war_split;
+    assign warlen   = war_split ? 8'd0 : 8'd1;
     assign warsize  = 3'd{(dw // 8 - 1).bit_length()};
     assign warburst = 2'b01;
     assign wrready  = 1'b1;
@@ -1023,6 +1032,7 @@ module sfeed #(parameter WIDTH = {width}) (
     // 31 logic levels, 7.101 ns, capping the design at 134.9 MHz post-synthesis
     // (BOTTLENECK_LOG #77). COLS is a literal, so the increment is a shift.
     reg [31:0] mb_base;
+    wire [31:0] war_align = (wbase & ~32'd{wpb-1}) << 2;
     integer wi;
 
     // Advance ONLY when every lane can accept. The previous version advanced q
@@ -1037,7 +1047,6 @@ module sfeed #(parameter WIDTH = {width}) (
     // One BURST per lane, not one request per beat: a request-wait-request loop
     // spent ~4 cycles per beat where a burst streams them back to back. This is
     // also what real HBM wants.
-    assign arlen = nbeats[7:0] - 8'd1;
 
     // Mapping decode, mixed-radix over the mapping's own factors, combinational
     // so it is available in the SAME cycle it is latched.
@@ -1047,12 +1056,28 @@ module sfeed #(parameter WIDTH = {width}) (
     wire [31:0] cur_js = MAPPED ? map_s : js;
 
     reg [31:0] ar_lane, r_lane;          // issue pointer and receive pointer
+    reg        ar_split;                 // 0 = first/only burst, 1 = remainder
     wire [31:0] cur_base = base_r[ar_lane[{(rows-1).bit_length()-1}:0]];
     wire [31:0] cur_align = {{cur_base[31:{(wpb-1).bit_length()}], {(wpb-1).bit_length()}'d0}};
+    // 4 KB SPLIT (BOTTLENECK_LOG #84). AXI4 forbids a burst crossing a 4 KB
+    // page; the shipped bitstream crossed on 6.24% of activation bursts. The
+    // page offset is a SIBLING of cur_align, not in series with it: both read
+    // cur_base directly, so this adds one 6-bit subtract and a mux to the AR
+    // path and nothing to the address path's depth.
+    //
+    // ar_split=0 issues beats [0, ar_first), ar_split=1 the remainder. The
+    // receive side counts beats to nbeats instead of watching rlast, so two
+    // bursts land in the lane buffer exactly where one did.
+    wire [31:0] cur_byte  = cur_align << 2;
+    wire [{pgw-1}:0] page_left = {pgw}'d{bpp} - {{1'b0, cur_byte[11:{beat_lsb}]}};
+    wire        ar_cross  = (nbeats > {{{32-pgw}'d0, page_left}});
+    wire [7:0]  ar_first  = ar_cross ? {{{8-pgw}'d0, page_left}} : nbeats[7:0];
+    assign arlen = (ar_split ? (nbeats[7:0] - ar_first) : ar_first) - 8'd1;
     // Combinational: with arvalid held high across back-to-back accepts, a
     // registered address lags the issue pointer by a cycle, so the slave
     // accepts the same burst twice and some lanes are never requested.
-    assign araddr = cur_align << 2;
+    assign araddr = ar_split ? (cur_byte + {{{32-8-beat_lsb}'d0, ar_first, {beat_lsb}'d0}})
+                             : cur_byte;
 
     // COMBINATIONAL, not registered: sfeed_lane latches fill_data on the same
     // edge, so a registered index would pair beat n's index with beat n+1's
@@ -1087,6 +1112,7 @@ module sfeed #(parameter WIDTH = {width}) (
             mb_base <= 32'd0;
             wcol <= 0; wpush <= 0; warvalid <= 1'b0; wbase <= 0;
             woff <= 0; wbeat <= 0; ar_lane <= 0; r_lane <= 0;
+            ar_split <= 1'b0; war_split <= 1'b0;
         end else begin
             case (state)
             S_IDLE: if (start_port) begin
@@ -1139,7 +1165,8 @@ module sfeed #(parameter WIDTH = {width}) (
             // starting at an arbitrary offset can straddle two beats, so fetch
             // two and assemble.
             S_WFETCH: begin
-                waraddr  <= (wbase & ~32'd{wpb-1}) << 2;
+                waraddr  <= war_align;
+                war_split <= (war_align[11:{beat_lsb}] == {pgw}'d{bpp-1});
                 woff     <= wbase[{(wpb-1).bit_length()-1}:0];
                 wbase    <= wbase + Crs;
                 wbeat    <= 0;
@@ -1155,7 +1182,13 @@ module sfeed #(parameter WIDTH = {width}) (
                     if (wbeat == 1) begin
                         wbeat <= 0;
                         state <= S_WSEL;
-                    end else wbeat <= wbeat + 1;
+                    end else begin
+                        wbeat <= wbeat + 1;
+                        if (war_split) begin        // second page, second AR
+                            waraddr  <= waraddr + 32'd{dw//8};
+                            warvalid <= 1'b1;
+                        end
+                    end
                 end
             end
 
@@ -1186,7 +1219,7 @@ module sfeed #(parameter WIDTH = {width}) (
             S_ROW: begin
                 for (i = 0; i < {rows}; i = i + 1)
                     base_r[i] <= (p == 0) ? lane_base[i] : base_r[i] + W;
-                lane <= 0; beat <= 0; ar_lane <= 0; r_lane <= 0;
+                lane <= 0; beat <= 0; ar_lane <= 0; r_lane <= 0; ar_split <= 1'b0;
                 nbeats <= ((Q + {wpb-1}) / {wpb}) + 1;   // +1 covers misalignment
                 state <= S_FILL_REQ;
             end
@@ -1196,20 +1229,29 @@ module sfeed #(parameter WIDTH = {width}) (
             S_FILL_REQ: begin
                 arvalid <= 1'b1;
                 if (arvalid && arready) begin
-                    if (ar_lane + 1 >= {rows}) begin
-                        arvalid <= 1'b0;
-                        state   <= S_FILL_WAIT;
-                    end else ar_lane <= ar_lane + 1;
+                    if (!ar_split && ar_cross) begin
+                        ar_split <= 1'b1;   // same lane, beats past the page edge
+                    end else begin
+                        ar_split <= 1'b0;
+                        if (ar_lane + 1 >= {rows}) begin
+                            arvalid <= 1'b0;
+                            state   <= S_FILL_WAIT;
+                        end else ar_lane <= ar_lane + 1;
+                    end
                 end
             end
 
-            // Beats arrive in request order, so the receive pointer simply
-            // advances on each rlast.
+            // Count beats to nbeats -- do NOT watch rlast. A lane whose burst
+            // crossed a 4 KB page arrives as TWO bursts, so it raises rlast
+            // twice; advancing on rlast would hand the second half to the next
+            // lane and shift every lane after it. Beats still arrive in request
+            // order because every request carries arid = 0 and AXI guarantees
+            // read ordering within an ID.
             S_FILL_WAIT: begin
                 if (arvalid && arready) arvalid <= 1'b0;
                 if (rvalid) begin
                     beat <= beat + 1;
-                    if (rlast) begin
+                    if (beat + 1 >= nbeats) begin
                         beat <= 0;
                         if (r_lane + 1 >= {rows}) begin
                             q <= 0; state <= S_DRAIN;

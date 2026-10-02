@@ -48,7 +48,8 @@ needs_xsim = pytest.mark.skipif(
 
 
 def _run(tmp: Path, *, arcache: str, outstanding: int, latency: int = 100,
-         backpressure: int = 0, budget: int = 0, P: int = 8, Q: int = 8) -> dict:
+         backpressure: int = 0, budget: int = 0, P: int = 8, Q: int = 8,
+         strict_4k: int = 0) -> dict:
     tmp.mkdir(parents=True, exist_ok=True)
     m = parse(MAPPING_TEXT, WL)
     assert (m.rows, m.cols) == (12, 8)
@@ -57,7 +58,8 @@ def _run(tmp: Path, *, arcache: str, outstanding: int, latency: int = 100,
     (tmp / "tb_sfeed.sv").write_text(gen_feeder_tb(
         m.rows, m.cols, m, P=P, Q=Q, H=P + 2, W=Q + 2, Rk=3, Sk=3,
         n_mb=1, n_chunk=48, Crs=576, latency=latency, outstanding=outstanding,
-        arcache=arcache, backpressure=backpressure, cycle_budget=budget))
+        arcache=arcache, backpressure=backpressure, cycle_budget=budget,
+        strict_4k=strict_4k))
 
     script = (f"source {VIVADO_SETUP} >/dev/null 2>&1 && "
               "xvlog sfeed.v axi_mem.v >/dev/null 2>&1 && "
@@ -72,7 +74,8 @@ def _run(tmp: Path, *, arcache: str, outstanding: int, latency: int = 100,
                      ("cyc_round", r"cyc/round=(\d+)"),
                      ("max_out", r"max_outstanding=(\d+)"),
                      ("drain_stall", r"drain_stall=(\d+)"),
-                     ("cross_act", r"4KB_crossings act=(\d+)")):
+                     ("cross_act", r"4KB_crossings act=(\d+)"),
+                     ("cross_wt", r"4KB_crossings act=\d+ wt=(\d+)")):
         mt = re.search(pat, out)
         if mt:
             got[key] = int(mt.group(1))
@@ -99,9 +102,20 @@ def test_the_mesh_never_backpressures_the_feeder(tmp_path):
 @needs_xsim
 def test_ar_issue_is_pipelined_across_all_lanes(tmp_path):
     """The feeder must issue every lane's AR before waiting. If this regresses to
-    1, the fill has been re-serialised -- which is the 26x defect."""
+    1, the fill has been re-serialised -- which is the 26x defect.
+
+    The bound is a range, not 12, because the 4 KB split issues a SECOND burst
+    for any lane whose fetch straddles a page edge: 12 lanes give 12 ARs plus one
+    per crossing lane, so ROWS <= max_outstanding <= 2*ROWS. It reads 15 here --
+    i.e. three of the twelve lanes cross, which is the same three bursts that
+    used to be illegal (#84). Pinning the old exact 12 would have made a
+    correctness fix look like a regression.
+    """
     r = _run(tmp_path, arcache="4'b0011", outstanding=16)
-    assert r["max_out"] == 12, f"max_outstanding={r['max_out']}, expected 12"
+    assert 12 <= r["max_out"] <= 24, (
+        f"max_outstanding={r['max_out']}; expected ROWS..2*ROWS. Below 12 the "
+        "fill has been re-serialised; above 24 a lane is issuing more than two "
+        "bursts, so the split bound is wrong")
 
 
 @needs_xsim
@@ -144,14 +158,18 @@ def test_cycles_per_round_stays_within_budget(tmp_path):
 
 
 @needs_xsim
-def test_four_kb_crossings_are_counted_and_still_present(tmp_path):
-    """AXI4 forbids a burst crossing a 4 KB page and the shipped design does it.
+def test_no_burst_crosses_a_4kb_page(tmp_path):
+    """AXI4 forbids a burst crossing a 4 KB page; the shipped bitstream did it.
 
-    Recorded here so the Stage 1 fix visibly drives it to zero -- and so it cannot
-    be forgotten. ~6.2% of activation bursts cross at board dimensions.
+    ~6.2% of activation bursts and 1.6% of weight bursts crossed -- roughly 16,160
+    illegal bursts per run. The feeder now splits at the page edge, and STRICT_4K
+    makes the slave $finish on a crossing rather than merely count it, so this
+    cannot regress into a passing run with a warning in the log (#84).
     """
-    r = _run(tmp_path, arcache="4'b0011", outstanding=16)
+    r = _run(tmp_path, arcache="4'b0011", outstanding=16, strict_4k=1)
+    assert r["verdict"] == "PASS", r["raw"][-3000:]
     assert "cross_act" in r, "the fixture stopped counting 4KB crossings"
-    assert r["cross_act"] > 0, (
-        "no crossings seen -- if Stage 1 fixed the burst split, assert == 0 here "
-        "and set STRICT_4K in the fixture")
+    assert r["cross_act"] == 0, f"{r['cross_act']} activation bursts cross a page"
+    assert r["cross_wt"] == 0, f"{r['cross_wt']} weight bursts cross a page"
+    assert r["mismatches"] == 0, "splitting at the page edge changed the data"
+    assert r["words"] == 12 * 48 * 8 * 8

@@ -279,7 +279,7 @@ def gen_feeder_tb(rows: int, cols: int, mapping, *, P: int, Q: int, H: int, W: i
                   Rk: int, Sk: int, n_mb: int, n_chunk: int, Crs: int,
                   latency: int = 100, backpressure: int = 0,
                   cycle_budget: int = 0, outstanding: int = 1,
-                  arcache: str = "4'b0011") -> str:
+                  arcache: str = "4'b0011", strict_4k: int = 0) -> str:
     """Testbench for `sfeed` ALONE -- no mesh, no fp_mac, no drain.
 
     WHY THIS EXISTS, AND WHY IT IS NOT THE COMPOSED TESTBENCH
@@ -361,7 +361,7 @@ module tb_sfeed;
     wire g{b}_wlast = 1'b0; wire g{b}_wvalid = 1'b0;
     wire g{b}_wready;
     wire [5:0] g{b}_bid; wire [1:0] g{b}_bresp; wire g{b}_bvalid; wire g{b}_bready = 1'b1;
-    axi_mem #(.WORDS({max(H*W*64, Crs*64) + 65536}), .INIT(""), .LATENCY({latency}), .SELF_ID(1), .OUTSTANDING({outstanding})) mem{b} (
+    axi_mem #(.WORDS({max(H*W*64, Crs*64) + 65536}), .INIT(""), .LATENCY({latency}), .SELF_ID(1), .OUTSTANDING({outstanding}), .STRICT_4K({strict_4k})) mem{b} (
         .clock(clock), .reset(reset),
         .arid(g{b}_arid), .araddr(g{b}_araddr), .arlen(g{b}_arlen), .arsize(g{b}_arsize),
         .arburst(g{b}_arburst), .arvalid(g{b}_arvalid), .arready(g{b}_arready),
