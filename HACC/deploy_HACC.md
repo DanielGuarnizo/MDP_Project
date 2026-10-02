@@ -294,20 +294,27 @@ bash HACC/performance_analysis.sh <local_deploy_dir>/run.log
 
 **Output**: `<deploy_dir>/perf_<timestamp>.txt`
 
-**Real clock vs 300 MHz estimate:**
+**Read the achieved kernel clock from the xclbin, never from a timing report.**
 
-The harness labels its cycle count `@ 300 MHz` — this is the target, not the achieved clock.
-`performance_analysis.sh` reads the Vivado timing report and computes the actual frequency:
-
-```
-Actual freq  : 154.4 MHz   ← 1000 / (3.333 ns target − (−3.144 ns WNS))
-Kernel cycles: ~56202       ← kernel_ms × 154.4 MHz × 1000
+```bash
+strings -a xo/panda.xclbin | grep -oE '<clock port="DATA_CLK" frequency="[0-9.]+MHz"'
+#   <clock port="DATA_CLK" frequency="104.6MHz"
 ```
 
-**Power:** The Vivado v++ flow does not write `impl_1_power_routed.rpt` by default;
-power shows N/A in the perf report — this is expected, not an error.
+Vitis implements and routes against the requested frequency, writes the bitstream, THEN
+discovers the kernel's paths failed and downclocks the finished bitstream at runtime by
+writing a lower `DATA_CLK` into the xclbin metadata (`AUTO-FREQ-SCALING-04`, which appears
+*after* "Finished 6th of 6 tasks"). Nothing is re-implemented.
 
----
+So a build can report `All user specified timing constraints are met` and still be clocked
+1.8x slower than requested. Every systolic build so far asked for 200 MHz and got 104-112
+MHz, while Bambu designs on the same card reached 242-247 MHz. Deriving the frequency from
+`1000 / (target_period - WNS)` is NOT a substitute: it was how the project came to quote
+"200 MHz with +3 ps of margin" for a bitstream that ran at 111.7 MHz
+(`docs/BOTTLENECK_LOG.md` #74).
+
+Cycles then follow from the *achieved* clock: `kernel_ms * DATA_CLK_MHz * 1000`. The harness
+reads `DATA_CLK` out of the xclbin it loads and reports both, so you do not have to.
 
 ## Troubleshooting
 

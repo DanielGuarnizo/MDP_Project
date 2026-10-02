@@ -1,3 +1,18 @@
+# EX6 N=96 timing investigation — SUPERSEDED (old Bambu design)
+
+> **Two claims in this file are now disproven; do not act on them.**
+>
+> 1. It derives the achieved frequency from `1000 / (period + |WNS|)`. Read `DATA_CLK` from
+>    the xclbin instead (`docs/BOTTLENECK_LOG.md` #74).
+> 2. It argues that functional failure came from near-zero timing margin, and proposes a
+>    "functional threshold between 139.7 MHz and 176.4 MHz". That theory is refuted: patching
+>    a bitstream's clock from 108.8 MHz down to ~73 MHz produced **bit-identical** output, and
+>    the real cause of the analogous defect was an unsized Verilog index that synthesis
+>    truncated (#79, #80). Every systolic build runs bit-exact at 104-112 MHz.
+>
+> Still valid and worth re-homing: `AltSpreadLogic_high` is mandatory for this flow, and
+> `--clock.freqHz` has no effect. Everything else concerns the superseded Bambu ex6 netlist.
+
 # EX6 N=96 Timing Investigation
 ## Context
 

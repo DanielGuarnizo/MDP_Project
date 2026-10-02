@@ -1,5 +1,12 @@
 # `sa_model.py` — Analytical Cycle Model for SA Kernels
 
+> **Scope note.** This document describes the **Bambu monolithic-C** flow and the
+> `sa_model.py` cycle predictor. That path is not what builds board bitstreams today —
+> the structural systolic generator (`src/codegen/systolic/mesh.py`,
+> `src/codegen/mapping_to_hw.py`) is. Nothing here is wrong about the Bambu flow; it is
+> simply no longer the shipping path. See the project notes and `docs/BOTTLENECK_LOG.md` #42+.
+
+
 ## Overview
 
 `sa_model.py` predicts the number of Bambu simulation cycles for a generated

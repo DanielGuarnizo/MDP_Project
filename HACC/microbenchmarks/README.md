@@ -109,7 +109,10 @@ The `--hw-profile` harness prints after kernel completion:
 [hw-perf] avg rd latency : <X/N> cycles/txn
 ```
 
-At 300 MHz (3.333 ns clock), `cycles/txn * 3.333 ns` = latency in nanoseconds.
+Convert with the **achieved** clock, not 300 MHz: read `DATA_CLK` from the xclbin
+(`strings -a panda.xclbin | grep DATA_CLK`) and use `cycles/txn / DATA_CLK_MHz * 1000`
+for nanoseconds. Vitis downclocks the finished bitstream, so 300 MHz is ~3x off for
+anything built here (`docs/BOTTLENECK_LOG.md` #74).
 
 Use these two numbers (avg_rd_latency, avg_wr_latency) to update the
 FactorFlow calibration constants in the analytical model.

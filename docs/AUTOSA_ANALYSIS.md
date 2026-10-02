@@ -1,5 +1,26 @@
 # AutoSA — competitive analysis for MDP_Project
 
+> **MDP-column correction (2026-10-02).** Every "MDP (measured)" figure below describes the
+> **superseded Bambu monolithic-C design** (`Datapath_i`/`Controller_i`), not the structural
+> systolic accelerator that now ships. Specifically:
+>
+> - "zero bitstreams yet" / "in PLACEMENT" is obsolete: a 12x8 = 96-PE structural design runs
+>   the ex12 workload on the U55C **bit-exact (200,704/200,704)** at **690.6 ms / 72,234,552
+>   cycles @ 104.6 MHz** (`BOTTLENECK_LOG` #81).
+> - "broadcast from shared BRAM, no PE->PE forwarding" is wrong for the current design: it is a
+>   weight-stationary systolic mesh with PE-to-PE forwarding, and it uses **0 BRAM and 0 URAM**
+>   (measured in the synthesis report).
+> - the 2,100 RAMB36 / 664 BRAM_18K figures belong to the Bambu design.
+> - the "4096-PE (measured)" column was a cosimulation that never synthesised, so "measured"
+>   overstates it.
+> - the ex12 vs ex12_u55c cycle comparison uses two **Bambu cosimulation** numbers; neither is
+>   comparable to a board measurement, and that criterion has been retired (#81).
+> - section 6's suggestion to move accumulators into a BRAM array points the opposite way from
+>   #69, which removed the fictional BRAM level because the accelerator has no such memory.
+>
+> The AutoSA side of the comparison is unaffected.
+
+
 **Date:** 2026-09-24
 **Paper:** the AutoSA paper (Wang, Guo, Cong — *AutoSA: A Polyhedral Compiler for High-Performance
 Systolic Arrays on FPGA*, FPGA'21, UCLA)

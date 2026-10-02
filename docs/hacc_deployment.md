@@ -1,3 +1,15 @@
+# HACC deployment — SUPERSEDED by HACC/deploy_HACC.md and HACC/README.md
+
+> **Do not follow this document.** It predates the current flow, and its "Reference folder"
+> line points at a path that does not exist on this machine. The maintained guides live next
+> to the scripts they describe:
+> `HACC/deploy_HACC.md` (end-to-end deployment) and `HACC/README.md` (generator + run).
+>
+> Kept only for the Bambu-to-Vitis interface-translation notes below, which have not been
+> re-homed yet. Everything about frequency, BRAM usage or build status here is stale — see
+> `docs/BOTTLENECK_LOG.md` #74 (the achieved clock is read from the xclbin, not a timing
+> report) and #82.
+
 # HACC Deployment: CONV Accelerator on Xilinx U55C
 
 Reference folder: `/Users/danielguarnizo/workspace/Master/MDP/HACC/MDP-main`

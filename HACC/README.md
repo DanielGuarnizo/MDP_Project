@@ -116,30 +116,27 @@ See `deploy_HACC.md` for full SSH config and one-time setup.
 
 ## Performance numbers and clock reality
 
-The harness prints:
-```
-[perf] Est. kernel cycles : 109200  (@ 300 MHz)
-```
+**Read the achieved kernel clock from the xclbin, never from a timing report.**
 
-This is a rough estimate using the target clock. The real post-route clock is lower
-due to Worst Negative Slack (WNS). `performance_analysis.sh` reads the Vivado timing
-report and shows the true frequency:
-
-```
-Actual freq  : 154.4 MHz   ← 1000 / (target_period_ns − WNS_ns)
-Kernel cycles: ~56202       ← kernel_ms × 154.4 MHz × 1000
+```bash
+strings -a xo/panda.xclbin | grep -oE '<clock port="DATA_CLK" frequency="[0-9.]+MHz"'
+#   <clock port="DATA_CLK" frequency="104.6MHz"
 ```
 
-**APM hardware profiling caveat:** Adding `--profile_kernel data:all:all:all` to
-`xo_to_xclbin.sh` embeds APM counters in the bitstream. For large designs (n=96 PE
-eyeriss), this pushes routing over its limit (128k+ node overlaps → routing failure).
-Do not add profiling flags to large designs. The Vivado timing report gives accurate
-cycle counts without any routing overhead.
+Vitis implements and routes against the requested frequency, writes the bitstream, THEN
+discovers the kernel's paths failed and downclocks the finished bitstream at runtime by
+writing a lower `DATA_CLK` into the xclbin metadata (`AUTO-FREQ-SCALING-04`, which appears
+*after* "Finished 6th of 6 tasks"). Nothing is re-implemented.
 
-**Power:** Vivado's v++ flow does not write `impl_1_power_routed.rpt` by default,
-so power shows N/A in the perf report. This is expected.
+So a build can report `All user specified timing constraints are met` and still be clocked
+1.8x slower than requested. Every systolic build so far asked for 200 MHz and got 104-112
+MHz, while Bambu designs on the same card reached 242-247 MHz. Deriving the frequency from
+`1000 / (target_period - WNS)` is NOT a substitute: it was how the project came to quote
+"200 MHz with +3 ps of margin" for a bitstream that ran at 111.7 MHz
+(`docs/BOTTLENECK_LOG.md` #74).
 
----
+Cycles then follow from the *achieved* clock: `kernel_ms * DATA_CLK_MHz * 1000`. The harness
+reads `DATA_CLK` out of the xclbin it loads and reports both, so you do not have to.
 
 ## How the generator works
 
