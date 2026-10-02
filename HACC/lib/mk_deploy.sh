@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# mk_deploy.sh <name> <K>  -- build a deploy dir from the CURRENT generator.
+#
+# Copies the proven systolic_nb_fix deploy (host, scalars, tcl, input data),
+# regenerates the RTL from the generator at run-ahead depth K, and prints the
+# diff against the shipped design so the change set is auditable BEFORE a 4.5 h
+# link. It refuses if mesh.v or pe_fp.v moved, because those must be untouched:
+# if the generator no longer reproduces the bit-exact mesh byte for byte, the
+# feeder work is not the only variable in the experiment.
+set -euo pipefail
+NAME="$1"; K="$2"
+REPO=/home/dguarnizo/workspace/MDP_Project
+BASE=/home/dguarnizo/workspace/deploy/systolic_nb_fix
+D=/home/dguarnizo/workspace/deploy/$NAME
+SC=/home/dguarnizo/workspace/systolic_conv
+
+rm -rf "$D"; mkdir -p "$D"
+rsync -a --exclude 'build/' --exclude '*.rpt' --exclude '*.pb' --exclude '*.rpv' \
+      --exclude 'dram_out*.bin' --exclude '*.log' --exclude '*.jou' \
+      --exclude 'xo/' "$BASE/" "$D/"
+mkdir -p "$D/build" "$D/xo"
+rsync -a "$BASE/build/host/" "$D/build/host/" 2>/dev/null || true
+rm -f "$D/BOARD_RESULT.txt"
+
+cd "$REPO"
+.venv/bin/python - "$D" "$K" "$SC" <<'PY'
+import sys, pathlib, json, subprocess
+sys.path.insert(0, "src")
+from codegen.ff_mapping import parse
+from codegen.systolic.mesh import (gen_mesh, gen_pe_fp, gen_feeder_struct,
+                                   gen_conv_top_struct, gen_drain_struct)
+out, K, SC = pathlib.Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+WL = {"M": 64, "C": 64, "P": 56, "Q": 56, "R": 3, "S": 3}
+MAP = """
+DRAM ----------> R: 3, C: 16, M: 8, Q: 56, P: 56
+SACols --------> M: 8
+SARows --------> S: 3, C: 4
+"""
+m = parse(MAP, WL)
+assert (m.rows, m.cols) == (12, 8), (m.rows, m.cols)
+src = out / "src"
+(src / "sfeed.v").write_text(gen_feeder_struct(m.rows, m.cols, mapping=m, K=K))
+(src / "mesh.v").write_text(gen_mesh(m.rows, m.cols))
+# sdrain.v was COPIED from the baseline before, so a generator change to the
+# drain silently did not reach the board. It is generated here now.
+(src / "sdrain.v").write_text(gen_drain_struct(m.cols))
+(src / "pe_fp.v").write_text(gen_pe_fp())
+(src / "top_level.v").write_text(gen_conv_top_struct(
+    m.rows, m.cols, f"{SC}/feeder.v", f"{SC}/drain.v", 32, "top_level",
+    struct_drain=True))
+# Provenance, because none of the 49 existing deploys records what made it and
+# this mapping had to be reverse-engineered out of RTL (plan Step 8).
+(out / "provenance.json").write_text(json.dumps({
+    "generator_commit": subprocess.run(["git", "rev-parse", "HEAD"],
+                                       capture_output=True, text=True).stdout.strip(),
+    # Ignore submodule pointers: FactorFlow and PandA-bambu carry local
+    # patches (the Verilator -j fix) and are permanently "dirty", which would
+    # mark every deploy dirty and make the flag useless.
+    "generator_dirty": bool(subprocess.run(
+        ["git", "status", "--porcelain", "--ignore-submodules=all"],
+        capture_output=True, text=True).stdout.strip()),
+    "workload": WL, "mapping": MAP.strip(), "rows": m.rows, "cols": m.cols,
+    "run_ahead_K": K, "precision": "fp32",
+    "baseline_deploy": "systolic_nb_fix",
+    "stages": ["axi_sidebands(#82)", "4kb_split(#85)", "issue_receive_split(#86)",
+               "lane_dedup(#87)", "chunk_counter_chain(#88)", "packed_writeback(#90)"],
+}, indent=2))
+print(f"generated {m.rows}x{m.cols}, K={K}")
+PY
+
+# Declare the masters' outstanding-read capability. The baseline deploy does
+# NOT declare it, so the interconnect used its own default -- and the feeder
+# issues a whole row of requests back to back and runs K rows ahead, so an
+# undeclared depth below that silently serialises the fill. Same failure mode
+# as the non-modifiable bursts, and equally invisible in a report (#86).
+python3 - "$D/script_to_xo.tcl" <<'PYTCL'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); s = p.read_text()
+if "NUM_READ_OUTSTANDING" in s:
+    print("  script_to_xo.tcl already declares outstanding reads"); raise SystemExit
+anchor = "ipx::associate_bus_interfaces -busif m_axi_gmem_2 -clock ap_clk [ipx::current_core]\n"
+assert anchor in s, "cannot find the bus-interface association to patch"
+s = s.replace(anchor, anchor + """
+foreach bname {m_axi_gmem_0 m_axi_gmem_1 m_axi_gmem_2} {
+    set bif [ipx::get_bus_interfaces $bname -of_objects $core]
+    foreach {pname pval} {NUM_READ_OUTSTANDING 32 NUM_WRITE_OUTSTANDING 32 \\
+                          MAX_READ_BURST_LENGTH 16 MAX_WRITE_BURST_LENGTH 16} {
+        if {[llength [ipx::get_bus_parameters $pname -of_objects $bif]] == 0} {
+            ipx::add_bus_parameter $pname $bif
+        }
+        set_property value $pval [ipx::get_bus_parameters $pname -of_objects $bif]
+    }
+    puts "PKG: $bname outstanding=[get_property value \\
+          [ipx::get_bus_parameters NUM_READ_OUTSTANDING -of_objects $bif]]"
+}
+""", 1)
+p.write_text(s)
+print("  script_to_xo.tcl: declared NUM_READ_OUTSTANDING=32 on all three bundles")
+PYTCL
+
+echo "--- diff vs the shipped bit-exact design (src/*.v) ---"
+for f in mesh.v pe_fp.v; do
+    if ! diff -q "$BASE/src/$f" "$D/src/$f" >/dev/null; then
+        echo "REFUSING: $f differs from the bit-exact design"; diff -u "$BASE/src/$f" "$D/src/$f" | head -20; exit 1
+    fi
+    echo "  $f  identical"
+done
+for f in sfeed.v top_level.v sdrain.v; do
+    echo "  $f  $(diff -u "$BASE/src/$f" "$D/src/$f" | grep -c '^[+-][^+-]') changed lines"
+done
+echo "deploy ready: $D"
