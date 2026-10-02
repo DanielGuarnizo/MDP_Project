@@ -1292,20 +1292,56 @@ def gen_conv_top_struct(rows: int, cols: int, feeder_v: str, drain_v: str,
           "    end",
           "    assign done_port = fd_done_q & dr_done_q;",
           "",
-          "    // sfeed reads only; these two bundles' write channels are unused.",
-          "    // Tie them off explicitly rather than leaving them floating, or the",
-          "    // shell sees an AXI master that never drives awvalid/wvalid.",
+          "    // ---- AXI sideband discipline ------------------------------------",
+          "    // EVERY master output must be driven. An undriven one synthesises to",
+          "    // zero, and ARCACHE/AWCACHE = 0000 is Device Non-bufferable, i.e.",
+          "    // NON-MODIFIABLE. An interconnect may not width-convert a",
+          "    // non-modifiable multi-beat burst, and the Vitis path has to convert",
+          "    // this 512-bit master down to the 256-bit HBM port -- so it splits",
+          "    // every burst into single beats. Measured: 3,359 cycles per lane-fill",
+          "    // round against an ideal of 128, i.e. 1.8% of one port's rate, with",
+          "    // all 21 AR sidebands left undriven (BOTTLENECK_LOG #82).",
+          "    // 4'b0011 = Normal Non-cacheable Bufferable: modifiable, so the",
+          "    // interconnect is allowed to convert and keep the burst whole.",
+          "    // ARID/AWID must be a constant: AXI only guarantees read data is",
+          "    // returned in order WITHIN an ID, and the feeder's receive pointer",
+          "    // advances in issue order, so a non-constant ID misroutes data once",
+          "    // more than one request is outstanding.",
           "    assign m_axi_gmem_0_awvalid = 1'b0; assign m_axi_gmem_0_wvalid = 1'b0;",
           "    assign m_axi_gmem_0_bready  = 1'b1;",
           "    assign m_axi_gmem_1_awvalid = 1'b0; assign m_axi_gmem_1_wvalid = 1'b0;",
           "    assign m_axi_gmem_1_bready  = 1'b1;"]
+
+    CACHE = "4'b0011"          # Normal Non-cacheable Bufferable == modifiable
+    # Read sidebands. Bundles 0 and 1 carry the feeder's activation and weight
+    # reads; the cache bits are what let the interconnect keep a burst whole.
+    for b in (0, 1):
+        for n, v in (("arid", "6'd0"), ("arcache", CACHE), ("arprot", "3'd0"),
+                     ("arqos", "4'd0"), ("arlock", "1'b0"), ("arregion", "4'd0"),
+                     ("aruser", "1'b0")):
+            L.append(f"    assign m_axi_gmem_{b}_{n} = {v};")
+    # Write sidebands on the two bundles whose write channel is unused. awvalid
+    # is already 0 so the values are immaterial, but they must not float.
     for b in (0, 1):
         for n, v in (("awid", "6'd0"), ("awaddr", "32'd0"), ("awlen", "8'd0"),
                      ("awsize", "3'd0"), ("awburst", "2'd0"), ("awlock", "1'b0"),
-                     ("awcache", "4'd0"), ("awprot", "3'd0"), ("awqos", "4'd0"),
+                     ("awcache", CACHE), ("awprot", "3'd0"), ("awqos", "4'd0"),
                      ("awregion", "4'd0"), ("awuser", "1'b0"), ("wdata", "512'd0"),
                      ("wstrb", "64'd0"), ("wlast", "1'b0"), ("wuser", "1'b0")):
             L.append(f"    assign m_axi_gmem_{b}_{n} = {v};")
+    # Bundle 2 is the drain's. Its WRITE channel is live, so its cache bits
+    # matter for the same reason: 200,704 single-word transactions that the
+    # interconnect is forbidden from merging. Its READ channel is unused and was
+    # entirely undriven, including arvalid.
+    for n, v in (("awid", "6'd0"), ("awcache", CACHE), ("awprot", "3'd0"),
+                 ("awqos", "4'd0"), ("awlock", "1'b0"), ("awregion", "4'd0"),
+                 ("awuser", "1'b0"), ("wuser", "1'b0"),
+                 ("arvalid", "1'b0"), ("araddr", "32'd0"), ("arlen", "8'd0"),
+                 ("arsize", "3'd0"), ("arburst", "2'd0"), ("arid", "6'd0"),
+                 ("arcache", CACHE), ("arprot", "3'd0"), ("arqos", "4'd0"),
+                 ("arlock", "1'b0"), ("arregion", "4'd0"), ("aruser", "1'b0"),
+                 ("rready", "1'b1")):
+        L.append(f"    assign m_axi_gmem_2_{n} = {v};")
 
     # ---- structural feeder --------------------------------------------------
     f = [f"    sfeed #(.WIDTH({width})) u_sfeed (",
