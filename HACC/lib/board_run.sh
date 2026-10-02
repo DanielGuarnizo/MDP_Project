@@ -30,14 +30,20 @@ say "waiting for exclusive board access ..."
 exec 9>"$LOCK"
 flock 9
 say "running on the Alveo ..."
+# Reset the card before EVERY run. XRT does not reprogram an xclbin it already has
+# loaded, so done_port survives from the previous run, the kernel returns in ~0.14 ms
+# having done nothing, and the host reads back stale HBM. That produced a PASS with
+# 200,704 bit-exact values and a 14,258-cycle runtime (#81). The manual experiments
+# all reset; this runner did not.
 timeout 1800 ssh -o BatchMode=yes hacc-u55c-01 "bash -lc '
 source /opt/xilinx/xrt/setup.sh >/dev/null 2>&1
+xbutil reset --device 0000:c4:00.1 --force >/dev/null 2>&1; sleep 6
 cd ~/$TAG/host && cmake -B build -DCMAKE_BUILD_TYPE=Release >/tmp/${TAG}c.log 2>&1 && cmake --build build -j8 >/tmp/${TAG}m.log 2>&1 || { echo HARNESS_BUILD_FAIL; tail -12 /tmp/${TAG}m.log; exit 1; }
 cd ~/$TAG && mkdir -p out && ./host/build/bambu_application xo/panda.xclbin accel_config.json input_data out 2>&1 | tail -25
 '" >> "$R" 2>&1
 timeout 300 scp -q -o BatchMode=yes "hacc-u55c-01:~/$TAG/out/dram_out.bin" "$D/dram_out.bin" 2>/dev/null
 if [ -f "$D/dram_out.bin" ]; then
-  python3 - "$D/dram_out.bin" "$D/input_data/golden_out.bin" >> "$R" 2>&1 <<'PY'
+  RUNLOG="$R" python3 - "$D/dram_out.bin" "$D/input_data/golden_out.bin" >> "$R" 2>&1 <<'PY'
 import struct, sys
 g=open(sys.argv[1],'rb').read(); e=open(sys.argv[2],'rb').read()
 n=min(len(g),len(e))//4
@@ -46,7 +52,24 @@ bad=[i for i in range(n) if abs(G[i]-E[i])>1e-2*max(1.0,abs(E[i]))]
 exact=sum(1 for i in range(n) if G[i]==E[i])
 print(f"VALIDATION: {n} values, {len(bad)} mismatches, {exact} bit-exact")
 for i in bad[:4]: print(f"  [{i}] got={G[i]:.4f} exp={E[i]:.4f}")
-print("RESULT:", "PASS" if not bad else "FAIL")
+# A data check cannot detect "the kernel never ran": a stale readback can match the
+# golden exactly. The cycle count can -- the floor is MACs/N_PE (#81).
+import re, os
+MACS, N_PE = 115605504, 96
+floor = MACS // N_PE
+cyc = None
+log = os.environ.get("RUNLOG", "")
+if log and os.path.exists(log):
+    m = re.findall(r"Kernel cycles\s*:\s*(\d+)", open(log, errors="replace").read())
+    if m: cyc = int(m[-1])
+if cyc is not None and cyc < floor:
+    print(f"IMPLAUSIBLE: {cyc:,} cycles is below the {floor:,} floor (MACs/N_PE) -- "
+          f"the kernel did not run; treat any match as a stale readback")
+    print("RESULT: FAIL")
+else:
+    if cyc is not None:
+        print(f"cycle-count plausibility: {cyc:,} >= {floor:,} floor  OK")
+    print("RESULT:", "PASS" if not bad else "FAIL")
 PY
 else say "no output retrieved"; fi
 say "=== $TAG done ==="
