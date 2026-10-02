@@ -38,23 +38,62 @@ def test_columns_accumulate_independently():
     assert "all_done = (ch0 >= n_chunk)" in v
 
 
-def test_write_strobe_covers_only_the_word_written():
+def test_write_strobe_covers_only_this_column_s_words():
+    """The strobe must never cover a word outside the column being written.
+
+    This used to read `wstrb = 64'hF << (w_lane * 4)` -- one live word per beat.
+    The packed writeback (#89) fills up to 16 words per beat, so the property is
+    unchanged but the risk is LARGER: a line at the start or end of a column
+    overhangs it, and a strobe bit set on an overhanging word would clobber the
+    NEIGHBOURING column's output. `g_live` is what gates it, and
+    tests/test_sdrain_sim.py::test_a_column_length_that_is_not_a_multiple_of_the_line
+    exercises that case in simulation.
+    """
     v = gen_drain_struct(8, npos_max=64)
-    assert "assign wstrb = 64'hF << (w_lane * 4);" in v, "full strobe would clobber the line"
-    assert "wdata[w_lane*32 +: 32]" in v, "data must sit in its own lane"
+    assert "wire g_live = (g_addr >= cbase) && (g_addr < cbase + n_pos);" in v, \
+        "nothing bounds a line to the column it belongs to"
+    # The strobe is only ever SET under g_live, and starts cleared each line.
+    assert re.search(r"if \(g_live\) begin\s*\n\s*wdata\[", v), \
+        "the gather must write data and strobe only for live words"
+    assert "wdata <= 0; wstrb <= 0;" in v, "a line must start with nothing live"
+    assert "assign wstrb" not in v, "wstrb is now a register, cleared per line"
 
 
 def test_write_address_is_line_aligned():
+    """A 512-bit beat must start on a 64-byte boundary.
+
+    Real HBM silently aligns an unaligned burst DOWN, which is what made the
+    first board run compute garbage. `lbase` is maintained 16-word aligned --
+    it starts at `cbase & ~15` and advances by 16 -- so the shift is the whole
+    address computation and there is no masking left to get wrong.
+    """
     v = gen_drain_struct(8, npos_max=64)
-    assert re.search(r"awaddr\s*<=\s*\(wr_word & ~32'd15\)", v), \
-        "a 512-bit burst must start on a 64-byte boundary"
+    assert re.search(r"awaddr\s*<=\s*lbase << 2;", v), \
+        "awaddr must come straight from the line-aligned lbase"
+    assert re.search(r"lbase <= mb_obase & ~32'd15;", v), "first line must be aligned"
+    assert re.search(r"lbase <= \(cbase \+ pq_r\) & ~32'd15;", v), \
+        "each column's first line must be aligned"
+    assert "lbase <= lbase + 16;" in v, "lines advance by exactly one 64-byte line"
 
 
 def test_output_index_matches_the_drain_layout():
-    # dram_out[((mb*COLS + c)*P + p)*Q + q] with k = p*Q+q means
-    # word = mb*COLS*P*Q + c*P*Q + k, i.e. index by (column, position).
+    """The host reads dram_out[((mb*COLS + c)*P + p)*Q + q], i.e.
+    word = mb*COLS*P*Q + c*P*Q + k. The drain must address exactly that.
+
+    It used to compute the whole thing combinationally per word, with two
+    runtime multiplies in front of awaddr. It is now carried incrementally --
+    `mb_obase` by COLS*P*Q per batch, `cbase` by P*Q per column, `lbase` by 16
+    per line -- so the same layout is produced by adds. The scoreboard in
+    tests/test_sdrain_sim.py recomputes the address in Python and checks every
+    word, which is what actually pins the layout; this pins the strength
+    reduction that replaced the multiplies.
+    """
     v = gen_drain_struct(8, npos_max=64)
-    assert "(wr_i / 8) + ((wr_i % 8) * P * Q)" in v
+    assert "cbase <= cbase + pq_r;" in v, "column stride must be P*Q, added not multiplied"
+    assert "mb_obase <= mb_obase + 8 * pq_r;" in v, "batch stride must be COLS*P*Q"
+    assert "cbase <= mb_obase;" in v, "column 0 starts at the batch base"
+    assert "(wr_i / 8)" not in v and "((wr_i % 8) * P * Q)" not in v, \
+        "the per-word combinational address (and its two multiplies) must be gone"
 
 
 def test_top_can_use_either_drain():

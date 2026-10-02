@@ -179,7 +179,6 @@ KNOWN_UNSIZED_INDICES = {
     "wbuf[wcol*{rows} + wi]",      # feeder: weight buffer write, loop variable
     "wraw[wbeat*16 + wi]",         # feeder: two-beat window write
     "wraw[woff + wi]",             # feeder: two-beat window read
-    "acc{c}[wr_i / {cols}]",       # drain: per-column accumulator
 }
 
 

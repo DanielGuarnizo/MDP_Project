@@ -632,7 +632,7 @@ module tb_sdrain;
     always @(posedge clock) if (reset) cycles = cycles + 1;
 
     wire done_port;
-    wire [31:0] g_awaddr;  wire g_awvalid; wire g_awready;
+    wire [31:0] g_awaddr;  wire g_awvalid; wire g_awready;   // gated, see below
     wire [7:0]  g_awlen;   wire [2:0] g_awsize; wire [1:0] g_awburst;
     wire [511:0] g_wdata;  wire [63:0] g_wstrb;
     wire g_wvalid, g_wlast; wire g_wready;
@@ -651,7 +651,16 @@ module tb_sdrain;
     for c in range(cols):
         L.append(f"""    integer j{c} = 0;
     wire ps{c}_read;
-    wire ps{c}_empty_n = (j{c} < N_CHUNK*N_POS*N_MB);
+    // THE BUDGET IS PER BATCH, and that is not cosmetic. `take{c}` is only
+    // gated on `empty_n`, not on `ch{c} < n_chunk`, so a column that finishes
+    // its chunks early keeps consuming while the skewed columns catch up. In
+    // hardware the psum FIFO is fed by the mesh, which has produced exactly
+    // this batch's psums and no more, so `empty_n` falls and the column stops.
+    // A fixture that offers every batch's data at once lets the fast columns
+    // eat the NEXT batch's values, the slow ones then run dry, `all_done`
+    // never asserts and the drain hangs -- which is what happened, and it
+    // looked exactly like an RTL deadlock (BOTTLENECK_LOG #90).
+    wire ps{c}_empty_n = (j{c} < (dut.mb + 1) * N_CHUNK * N_POS);
     // chunk 0 of each (mb) carries the identifying value; later chunks add 0.
     wire [{width-1}:0] ps{c}_dout =
         (((j{c} % (N_CHUNK*N_POS)) / N_POS) == 0)
@@ -675,10 +684,22 @@ module tb_sdrain;
     L.append(f"""
     // Seeded backpressure on AW. The write path is a two-state handshake and a
     // slave that always accepts cannot expose a dropped or duplicated beat.
+    //
+    // IT MUST THROTTLE `awready` TOWARD THE MASTER, NOT `awvalid` TOWARD THE
+    // SLAVE. Masking awvalid while leaving the slave's awready visible means
+    // the master sees awready high, drops awvalid on a handshake the slave
+    // never saw, and the transaction is lost -- then `wready` never rises and
+    // the drain waits in S_WB_W for ever. That is a fixture bug that presented
+    // as an RTL deadlock in the SHIPPING drain (BOTTLENECK_LOG #90), which is
+    // how it was caught: a design that has run bit-exact on hardware does not
+    // deadlock, so the instrument was wrong.
     reg [15:0] lfsr = 16'hACE1;
     always @(posedge clock) if (reset)
         lfsr <= {{lfsr[14:0], lfsr[15] ^ lfsr[13] ^ lfsr[12] ^ lfsr[10]}};
-    wire stall_aw = BP_AW && lfsr[3];
+    wire stall = BP_AW && lfsr[3];
+    wire s_awready, s_wready;
+    assign g_awready = s_awready && !stall;
+    assign g_wready  = s_wready  && !stall;
 
     axi_mem #(.WORDS({mem_words}), .INIT(""), .LATENCY({latency}), .SELF_ID(0),
               .OUTSTANDING(32), .STRICT_4K(1)) mem (
@@ -689,16 +710,16 @@ module tb_sdrain;
         .rid(g_rid), .rdata(g_rdata), .rresp(g_rresp), .rlast(g_rlast),
         .rvalid(g_rvalid), .rready(g_rready),
         .awid(6'd0), .awaddr(g_awaddr), .awlen(g_awlen), .awsize(g_awsize),
-        .awburst(g_awburst), .awvalid(g_awvalid && !stall_aw), .awready(g_awready),
+        .awburst(g_awburst), .awvalid(g_awvalid && g_awready), .awready(s_awready),
         .wdata(g_wdata), .wstrb(g_wstrb), .wlast(g_wlast),
-        .wvalid(g_wvalid), .wready(g_wready),
+        .wvalid(g_wvalid && g_wready), .wready(s_wready),
         .bid(g_bid), .bresp(g_bresp), .bvalid(g_bvalid), .bready(g_bready));
 
     // ---- transaction accounting -----------------------------------------
     integer aw_n = 0, w_n = 0, strb_words = 0;
     integer b;
     always @(posedge clock) if (reset) begin
-        if (g_awvalid && !stall_aw && g_awready) aw_n = aw_n + 1;
+        if (g_awvalid && g_awready) aw_n = aw_n + 1;
         if (g_wvalid && g_wready) begin
             w_n = w_n + 1;
             for (b = 0; b < 16; b = b + 1) if (g_wstrb[b*4]) strb_words = strb_words + 1;

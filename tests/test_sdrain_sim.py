@@ -109,28 +109,26 @@ def test_an_unaligned_output_base_still_lands_correctly(tmp_path):
 
 
 @needs_xsim
-def test_write_amplification_is_recorded_and_still_present(tmp_path):
-    """The defect #89 specifies, pinned so a fix for it visibly clears it.
+def test_writes_are_packed_into_full_lines(tmp_path):
+    """One full-strobe transaction per 16 words, not one per word.
 
-    Today every 4-byte output word costs one 64-byte AXI transaction with 4 of
-    64 strobe bytes live: 1.000 transactions per word, 6% strobe efficiency,
-    3.648 cycles per word. The loop interchange plus a 16-word line buffer takes
-    that to 1/16 and 100% -- measured, in a prototype that is NOT merged because
-    it fails this suite's multi-batch and backpressure cases (#90).
-
-    When the packing lands this test fails, which is the point: the same
-    discipline as the 4 KB crossing test, which failed when Stage 1 fixed the
-    burst split (#85).
+    This asserted the DEFECT first -- 1.000 transactions per word at 6% strobe,
+    3.648 cycles per word -- so that fixing it would fail loudly rather than go
+    unnoticed. It did (#90), and these are the numbers it was replaced with.
+    A regression to one transaction per word fails here in seconds instead of
+    costing a 4.5 h build.
     """
     r = _run(tmp_path)
-    assert "aw" in r and "strobe_pct" in r, "the fixture stopped accounting writes"
+    assert r["verdict"] == "PASS", r["raw"][-3000:]
     words = N_POS * COLS
-    assert r["aw"] == words, (
-        f"{r['aw']} AXI write transactions for {words} words; if this is now "
-        f"~{words // 16}, the packing landed -- assert that instead")
-    assert r["strobe_pct"] <= 10, (
-        f"strobe efficiency is {r['strobe_pct']}%, no longer the 1-word-per-beat "
-        "defect -- update this test to the packed expectation")
+    assert r["mismatches"] == 0
+    assert r["aw"] == words // 16, (
+        f"{r['aw']} transactions for {words} words; packed should be "
+        f"{words // 16}. Back at {words} means the loop interchange reverted")
+    assert r["strobe_pct"] == 100, (
+        f"strobe efficiency {r['strobe_pct']}%, not 100% -- a line is going out "
+        "with dead lanes, so the gather is not filling it")
+    assert r["live"] == words, "a packed line dropped or duplicated a word"
 
 
 @needs_xsim
