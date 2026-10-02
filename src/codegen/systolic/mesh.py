@@ -1063,8 +1063,52 @@ endmodule
             return "0"
         e = idx if div == 1 else f"({idx} / {div})"
         return f"({e} % {mod})"
+    # STAGE 4: the chunk decode becomes a COUNTER CHAIN, not a division.
+    #
+    # `(ch / 3) % 16` and `ch % 3` were the measured critical path -- ch_reg[4]
+    # -> DSP_A_B_DATA/B[9], 7.101 ns over 31 logic levels, capping the design at
+    # 134.9 MHz (#77, still the top path at K=1 after Stage 1/2). `ch` only ever
+    # advances by one, so each digit is a counter with a wrap and the divider
+    # disappears. The chain order is least-significant-first, matching
+    # reduction_tap's `for d in reversed(REDUCTION)`.
+    _chain = [d for d in reversed(("C", "R", "S")) if _chkdec[d][1] > 1]
+    _dw = {d: max((_chkdec[d][1] - 1).bit_length(), 1) for d in ("C", "R", "S")}
+    chain_decl = "\n".join(
+        f"    reg [{_dw[d]-1}:0] chd_{d.lower()};"
+        f"   // chunk digit for {d}, modulus {_chkdec[d][1]}"
+        for d in _chain)
+    chain_rst = " ".join(f"chd_{d.lower()} <= 0;" for d in _chain)
+
+    def _chain_advance(indent: str) -> str:
+        """Ripple the chunk digits by one, innermost first."""
+        if not _chain:
+            return ""
+        # Compare against m-1, never m. A digit's register is clog2(m) bits
+        # wide, so a literal of value m does NOT fit it: `4'd16` is four bits
+        # holding 16, which truncates to 0, and `chd_c + 1 >= 4'd16` is then
+        # always true -- the outer digit reset on every chunk and C never
+        # advanced past 0. Same class as #80: a literal narrower than its own
+        # value. m-1 fits by construction.
+        out, pad = [], indent
+        for i, d in enumerate(_chain):
+            v, m = f"chd_{d.lower()}", _chkdec[d][1]
+            out.append(f"{pad}if ({v} == {_dw[d]}'d{m - 1}) begin")
+            out.append(f"{pad}    {v} <= 0;")
+            pad += "    "
+        # the outermost digit simply wraps; nothing carries past it
+        for i, d in reversed(list(enumerate(_chain))):
+            v = f"chd_{d.lower()}"
+            pad = pad[:-4]
+            out.append(f"{pad}end else {v} <= {v} + 1'd1;")
+        return "\n".join(out)
+
+    chain_step = _chain_advance("                ")
+
+    def _chunk_digit(d):
+        return f"chd_{d.lower()}" if _chkdec[d][1] > 1 else "0"
+
     decode_body = "\n".join(
-        f"    wire [31:0] map_{d.lower()} = {_dec('ch', _chkdec, d)} * {_split[d][0]}"
+        f"    wire [31:0] map_{d.lower()} = {_chunk_digit(d)} * {_split[d][0]}"
         f" + {_dec('lane', _rowdec, d)};"
         f"   // {d}: rows x{_split[d][0]}, time x{_split[d][1]}"
         for d in ("C", "R", "S"))
@@ -1143,6 +1187,8 @@ module sfeed #(parameter WIDTH = {width}) (
     integer i;
 
     localparam MAPPED = {_mapped};
+
+{chain_decl}
 
     // Weight side: one beat per column holds that column's ROWS weights in r
     // order, which is exactly what PE(0,c) consumes.
@@ -1279,7 +1325,7 @@ module sfeed #(parameter WIDTH = {width}) (
             end
             mul_t <= 0; mul_ph <= 1'b0;
             mb <= 0; ch <= 0; p <= 0; q <= 0; beat <= 0; lane <= 0;
-            mb_base <= 32'd0;
+            mb_base <= 32'd0; {chain_rst}
             wcol <= 0; wpush <= 0; warvalid <= 1'b0; wbase <= 0;
             woff <= 0; wbeat <= 0; ar_lane <= 0; r_lane <= 0;
             ar_split <= 1'b0; war_split <= 1'b0;
@@ -1290,7 +1336,7 @@ module sfeed #(parameter WIDTH = {width}) (
             case (state)
             S_IDLE: if (start_port) begin
                 mb <= 0; ch <= 0; state <= S_LANE; lane <= 0; mul_ph <= 1'b0;
-                mb_base <= 32'd0;
+                mb_base <= 32'd0; {chain_rst}
                 fstate <= F_IDLE; used <= 4'd0; filled <= 4'd0;
                 {_slot_rst}fill_start <= 1'b0;
                 // j = ch*ROWS -> (c_in, rk, s), walked incrementally below
@@ -1415,11 +1461,12 @@ module sfeed #(parameter WIDTH = {width}) (
                 if (p + 1 >= P) begin
                     p <= 0;
                     if (ch + 1 >= n_chunk) begin
-                        ch <= 0;
+                        ch <= 0; {chain_rst}
                         if (mb + 1 >= n_mb) state <= S_DONE;
                         else begin mb <= mb + 1; mb_base <= mb_base + Crs*{cols}; lane <= 0; jc <= 0; jr <= 0; js <= 0; mul_ph <= 1'b0; state <= S_LANE; end
                     end else begin
                         ch <= ch + 1; lane <= 0; mul_ph <= 1'b0; state <= S_LANE;
+{chain_step}
                     end
                 end else begin p <= p + 1; state <= S_RWAIT; end
             end

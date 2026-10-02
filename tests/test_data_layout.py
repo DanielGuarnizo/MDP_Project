@@ -6,6 +6,42 @@ from codegen.ff_mapping import parse
 from codegen.data_layout import reduction_tap, permute_weights
 from codegen.systolic.mesh import gen_feeder_struct
 
+
+def _chunk_divs(sp):
+    """Positional divisor of each reduction dim in the chunk index.
+
+    Mirrors reduction_tap's `for d in reversed(REDUCTION)`: S is least
+    significant, then R, then C.
+    """
+    divs, div = {}, 1
+    for d in reversed(("C", "R", "S")):
+        divs[d] = div
+        div *= sp[d][1]
+    return divs
+
+
+def _eval_decode(expr: str, sp, ch: int, lane: int) -> int:
+    """Evaluate an emitted `map_*` expression in Python.
+
+    The chunk digits are COUNTER REGISTERS, not expressions of `ch`
+    (BOTTLENECK_LOG #88) -- the generator replaced `(ch / 3) % 16` with a ripple
+    counter because that divide was the critical path. Substituting the closed
+    form here is what pins the two together: if the counter chain ever stops
+    being `(ch / div) % mod`, the emitted decode stops matching reduction_tap
+    and these tests fail.
+    """
+    import re as _re
+    divs = _chunk_divs(sp)
+    out = expr
+    for d in ("C", "R", "S"):
+        # single slash: the Verilog-to-Python `/` -> `//` pass below rewrites
+        # it, and inserting `//` here would be doubled into `////`.
+        out = _re.sub(rf"\bchd_{d.lower()}\b",
+                      f"(({ch} / {divs[d]}) % {sp[d][1]})", out)
+    out = _re.sub(r"\bch\b", str(ch), out)
+    out = _re.sub(r"\blane\b", str(lane), out)
+    return eval(out.replace("/", "//"))
+
 WL_EX12 = {"M": 64, "C": 64, "P": 56, "Q": 56, "R": 3, "S": 3}
 MAPPING_12x8 = """
 DRAM ----------> R: 3, C: 16, M: 8, Q: 56, P: 56
@@ -68,8 +104,7 @@ def test_hardware_decode_matches_the_host_permutation():
     n_chunk = sp["C"][1] * sp["R"][1] * sp["S"][1]
     for ch in range(n_chunk):
         for r in range(MP.rows):
-            got = tuple(eval(ex[k].replace("ch", str(ch)).replace("lane", str(r))
-                                  .replace("/", "//")) for k in "crs")
+            got = tuple(_eval_decode(ex[k], sp, ch, r) for k in "crs")
             assert got == reduction_tap(MP, ch, r), (ch, r, got)
 
 
@@ -135,8 +170,7 @@ SARows --------> S: 3, C: 4
         ex = dict(re.findall(r"wire \[31:0\] map_([crs]) = (.+?);", v))
         for ch in range(n_chunk):
             for r in range(m.rows):
-                got = tuple(eval(ex[k].replace("ch", str(ch)).replace("lane", str(r))
-                                      .replace("/", "//")) for k in "crs")
+                got = tuple(_eval_decode(ex[k], sp, ch, r) for k in "crs")
                 assert got == reduction_tap(m, ch, r), (ch, r, got)
 
 
@@ -149,8 +183,25 @@ DRAM ----------> R: 3, C: 16, M: 8, Q: 56, P: 56
 SACols --------> M: 8
 SARows --------> S: 3, C: 4
 """, WL)
+    import re
+    from codegen.data_layout import reduction_tap, split_reduction
     v = gen_feeder_struct(m.rows, m.cols, mapping=m)
-    assert "map_r = (ch % 3) * 1 + 0;" in v, "unit row factor must contribute 0"
+    ex = dict(re.findall(r"wire \[31:0\] map_([crs]) = (.+?);", v))
+    sp = split_reduction(m)
+    # S has row factor 3 and TIME factor 1, so its chunk digit must contribute
+    # nothing at all. The old form of this test asserted the literal string
+    # "map_r = (ch % 3) * 1 + 0;", which the counter chain rewrote and which
+    # said nothing about the semantics anyway. Evaluate it instead: the row
+    # index must be the only thing that moves S.
+    assert {_eval_decode(ex["s"], sp, ch, 0) for ch in range(sp["C"][1] * sp["R"][1])} == {0}, \
+        "S has a unit time factor, so no chunk may change its tap at row 0"
+    n_chunk = sp["C"][1] * sp["R"][1] * sp["S"][1]
+    for ch in range(n_chunk):
+        for r in range(m.rows):
+            got = tuple(_eval_decode(ex[k], sp, ch, r) for k in "crs")
+            assert got == reduction_tap(m, ch, r), (
+                f"unit factors must decode to 0, not the index: ch={ch} row={r} "
+                f"gave {got}, reduction_tap says {reduction_tap(m, ch, r)}")
 
 
 # ---------------------------------------------------------------------------
