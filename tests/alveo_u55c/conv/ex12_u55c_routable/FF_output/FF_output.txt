@@ -46,88 +46,88 @@ No valid follow-up configuration, stopping, current Wart: 4.660e-08
 └ Moving DRAM --C:64--> BRAM
 ┌ Moving DRAM --M:2--> OutRegister
 └ Moving DRAM --S:3--> BRAM
-┌ Moving DRAM --Q:7--> BRAM
-└ Moving BRAM --R:3--> WRegister
-┌ Moving BRAM --C:8--> WRegister
-└ Moving OutRegister --M:2--> BRAM
-┌ Moving BRAM --Q:7--> DRAM
-└ Moving DRAM --P:8--> BRAM
+┌ Moving BRAM --C:2--> WRegister
+└ Moving DRAM --Q:7--> BRAM
+┌ Moving BRAM --R:3--> WRegister
+└ Moving BRAM --C:4--> WRegister
 ┌ Moving BRAM --C:8--> DRAM
+└ Moving DRAM --P:8--> BRAM
+┌ Moving BRAM --Q:7--> DRAM
 └ Moving DRAM --P:7--> BRAM
-┌ Moving BRAM --M:2--> DRAM
-└ Moving DRAM --M:2--> OutRegister
-No valid follow-up configuration, stopping, current Wart: 6.513e-07
+┌ Moving BRAM --P:4--> DRAM
+└ Moving DRAM --C:8--> BRAM
+Stopping with current Wart: 6.652e-07, while best choice is: 6.352e-07
 -- spatial-memory levels co-optimization --
-┌ Moving SARows --M:8--> DRAM
-└ Moving DRAM --C:8--> SARows
-┌ Moving SACols --Q:8--> DRAM
-└ Moving DRAM --M:8--> SACols
-Stopping with current Wart: 6.972e-07, while best choice is: 6.929e-07
+┌ Moving SARows --M:8--> OutRegister
+└ Moving BRAM --C:8--> SARows
+┌ Moving SACols --Q:4--> BRAM
+└ Moving OutRegister --M:4--> SACols
+Stopping with current Wart: 7.022e-07, while best choice is: 7.014e-07
 
 Final condition:
-Wart: 6.972e-07
-EDP: 3.316e+02 (J*cycle)
-DRAM ----------> Q: 56
-BRAM ----------> S: 3, P: 56
-SACols --------> M: 16
+Wart: 7.022e-07
+EDP: 3.293e+02 (J*cycle)
+DRAM ----------> P: 4, Q: 7
+BRAM ----------> S: 3, Q: 4, P: 14
+SACols --------> Q: 2, M: 8
 SARows --------> C: 8, M: 2
 InRegister ----
 WRegister -----> C: 8, R: 3
-OutRegister ---> M: 2
+OutRegister ---> M: 4
 Compute -------
 
-Visited mappings: 7077
+Visited mappings: 7686
 
 Performed moves: 22
 
-Finished in: 12.571s
+Finished in: 14.057s
 
 Best mapping found with:
-	Wart: 6.972e-07
-	EDP: 3.316e+02 (J*cycle)
-	Energy: 7.344e+02 (uJ)
+	Wart: 7.022e-07
+	EDP: 3.293e+02 (J*cycle)
+	Energy: 7.292e+02 (uJ)
 	Latency: 4.516e+05 (cc)
 
 Mapping:
-DRAM ----------> Q: 56
-BRAM ----------> S: 3, P: 56
-SACols --------> M: 16
+DRAM ----------> P: 4, Q: 7
+BRAM ----------> S: 3, Q: 4, P: 14
+SACols --------> Q: 2, M: 8
 SARows --------> C: 8, M: 2
 InRegister ----
 WRegister -----> C: 8, R: 3
-OutRegister ---> M: 2
+OutRegister ---> M: 4
 Compute -------
 
 Final MOPs per memory level:
 DRAM:		Out_R = 0 (reads) + 0 (drains), Out_W = 200704 (updates) + 0 (fills)
-DRAM:		215296 In_R, 36864 W_R, 0 Our_R, 252160 Tot_R,
+DRAM:		237568 In_R, 36864 W_R, 0 Our_R, 274432 Tot_R,
 		0 In_W, 0 W_W, 200704 Out_W, 200704 Tot_W
 BRAM:		Out_R = 401408 (reads) + 200704 (drains), Out_W = 602112 (updates) + 0 (fills)
-BRAM:		623616 In_R, 2064384 W_R, 602112 Our_R, 3290112 Tot_R,
-		215296 In_W, 36864 W_W, 602112 Out_W, 854272 Tot_W
+BRAM:		688128 In_R, 1032192 W_R, 602112 Our_R, 2322432 Tot_R,
+		237568 In_W, 36864 W_W, 602112 Out_W, 876544 Tot_W
 InRegister:	115605504 In_R, 0 W_R, 0 Our_R, 115605504 Tot_R,
-		19955712 In_W, 0 W_W, 0 Out_W, 19955712 Tot_W
+		11010048 In_W, 0 W_W, 0 Out_W, 11010048 Tot_W
 WRegister:	0 In_R, 115605504 W_R, 0 Our_R, 115605504 Tot_R,
 		0 In_W, 2064384 W_W, 0 Out_W, 2064384 Tot_W
 OutRegister:	Out_R = 113999872 (reads) + 4816896 (drains), Out_W = 115605504 (updates) + 3211264 (fills)
 OutRegister:	0 In_R, 0 W_R, 118816768 Our_R, 118816768 Tot_R,
 		0 In_W, 0 W_W, 118816768 Out_W, 118816768 Tot_W
-Totals:		353570048 R, 141891840 W, 495461888 Tot
-Energy:		734.391 uJ
+Totals:		352624640 R, 132968448 W, 485593088 Tot
+Energy:		729.160 uJ
 
 Final Latency per level:
 DRAM:		451584cc RD and 451584cc FU Latency, 15.1 R and 4.6 W Bandwidth,
-		0.558 R and 0.444 U and 0.000 F and 0.000 D Ideal Bandwidth,
-		8064cc per Tile, 0 Stall Cycles
+		0.608 R and 0.444 U and 0.000 F and 0.000 D Ideal Bandwidth,
+		16128cc per Tile, 0 Stall Cycles
 BRAM:		451584cc RD and 451584cc FU Latency, 1512.0 R and 1512.0 W Bandwidth,
-		6.841 R and 1.333 U and 0.558 F and 0.444 D Ideal Bandwidth,
-		48cc per Tile, 0 Stall Cycles
+		4.698 R and 1.333 U and 0.608 F and 0.444 D Ideal Bandwidth,
+		96cc per Tile, 0 Stall Cycles
 InRegister:	451584cc RD and 451584cc FU Latency, 2.0 R and 2.0 W Bandwidth,
-		1.000 R and 0.000 U and 0.173 F and 0.000 D Ideal Bandwidth,
-		48cc per Tile, 0 Stall Cycles
+		1.000 R and 0.000 U and 0.095 F and 0.000 D Ideal Bandwidth,
+		96cc per Tile, 0 Stall Cycles
 WRegister:	451584cc RD and 451584cc FU Latency, 2.0 R and 2.0 W Bandwidth,
 		1.000 R and 0.000 U and 0.018 F and 0.000 D Ideal Bandwidth,
-		2cc per Tile, 0 Stall Cycles
+		4cc per Tile, 0 Stall Cycles
 OutRegister:	451584cc RD and 451584cc FU Latency, 2.0 R and 2.0 W Bandwidth,
 		0.986 R and 1.000 U and 0.028 F and 0.042 D Ideal Bandwidth,
 		1cc per Tile, 0 Stall Cycles
