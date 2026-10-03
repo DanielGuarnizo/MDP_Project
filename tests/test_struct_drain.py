@@ -112,3 +112,54 @@ def test_collector_is_omitted_with_the_structural_drain():
     assert "u_coll" not in v
     for c in range(8):
         assert v.count(f".ps{c}_read(ps{c}_read)") == 1
+
+
+# ---------------------------------------------------------------------------
+# BOTTLENECK_LOG #99. The feeder writes all ROWS lanes on one cycle, gated on
+# the AND of every lane's room, and a position needs rows*LAT cycles to cross
+# the psum chain. If the west-edge FIFOs cannot cover that traversal, rows
+# 1..ROWS-1 back up while waiting for partial sums, one full FIFO drops
+# a_ready for ALL lanes, and row 0 starves -- 69 cycles per output position on
+# the board against an ideal of 1.
+#
+# This is the whole 1.08x-instead-of-31.8x story, and the fix is twelve FIFOs.
+# ---------------------------------------------------------------------------
+def test_west_edge_fifos_cover_the_psum_chain_latency():
+    import re
+    from codegen.systolic.mesh import gen_mesh
+    for rows, cols, lat in ((12, 8, 19), (8, 8, 19), (4, 4, 19), (12, 8, 7)):
+        v = gen_mesh(rows, cols, pe_lat=lat)
+        got = dict()
+        for d, a, name in re.findall(
+                r"sfifo #\(\.WIDTH\(WIDTH\), \.DEPTH\((\w+)\), \.AW\((\d+)\)\) (f\w+) \(", v):
+            got[name] = (d, a)
+        need = rows * lat
+        for r in range(rows):
+            d, a = got[f"fa_{r}_0"]
+            assert d.isdigit() and int(d) >= need, (
+                f"rows={rows} lat={lat}: west-edge FIFO fa_{r}_0 is depth {d}, "
+                f"needs >= rows*LAT = {need} or the lockstep write deadlocks "
+                "throughput down to depth/(rows*LAT)")
+            assert int(a) == max(1, (int(d) - 1).bit_length()), \
+                f"fa_{r}_0 AW={a} does not address DEPTH={d}"
+        # and ONLY those: deepening the rest measured no further gain, so it
+        # must not be paid for.
+        for r in range(rows):
+            for c in range(1, cols):
+                assert got[f"fa_{r}_{c}"][0] == "DEPTH", \
+                    f"fa_{r}_{c} was widened; only the west edge needs it"
+
+
+def test_only_twelve_fifos_are_widened():
+    """The cost of #99's fix, pinned. 12 x 256 x 32 bits = 98 Kbit = 3 BRAM36
+    out of 2016, against a 4.8x cycle gain. If a future change widens all 316
+    it would be 2.59 Mbit for no measured benefit."""
+    import re
+    from codegen.systolic.mesh import gen_mesh
+    v = gen_mesh(12, 8)
+    wide = re.findall(r"\.DEPTH\((\d+)\), \.AW\(\d+\)\) (f\w+) \(", v)
+    assert len(wide) == 12, f"{len(wide)} FIFOs widened, expected exactly 12"
+    assert all(int(d) == 256 for d, _ in wide), [d for d, _ in wide]
+    assert all(re.fullmatch(r"fa_\d+_0", n) for _, n in wide), [n for _, n in wide]
+    bits = 12 * 256 * 32
+    assert bits == 98_304, bits
