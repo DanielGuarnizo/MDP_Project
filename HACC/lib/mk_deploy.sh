@@ -99,12 +99,26 @@ print("  script_to_xo.tcl: declared NUM_READ_OUTSTANDING=32 on all three bundles
 PYTCL
 
 echo "--- diff vs the shipped bit-exact design (src/*.v) ---"
-for f in mesh.v pe_fp.v; do
-    if ! diff -q "$BASE/src/$f" "$D/src/$f" >/dev/null; then
-        echo "REFUSING: $f differs from the bit-exact design"; diff -u "$BASE/src/$f" "$D/src/$f" | head -20; exit 1
+# pe_fp.v must be byte-identical: it is the datapath that produced the
+# bit-exact result and nothing in the performance work should touch it.
+if ! diff -q "$BASE/src/pe_fp.v" "$D/src/pe_fp.v" >/dev/null; then
+    echo "REFUSING: pe_fp.v differs from the bit-exact design"
+    diff -u "$BASE/src/pe_fp.v" "$D/src/pe_fp.v" | head -20; exit 1
+fi
+echo "  pe_fp.v  identical"
+# mesh.v may differ ONLY in sfifo DEPTH/AW. The west-edge FIFOs are sized to
+# the psum chain latency (#100), so byte-equality is the wrong guard -- but a
+# change to the PE wiring or the psum topology still has to be refused.
+mdiff=$(diff "$BASE/src/mesh.v" "$D/src/mesh.v" | grep '^[<>]' || true)
+if [ -n "$mdiff" ]; then
+    bad=$(echo "$mdiff" | grep -v 'sfifo #(\.WIDTH(WIDTH), \.DEPTH([A-Za-z0-9_]*), \.AW([0-9]*))' || true)
+    if [ -n "$bad" ]; then
+        echo "REFUSING: mesh.v differs outside sfifo depth:"; echo "$bad" | head -10; exit 1
     fi
-    echo "  $f  identical"
-done
+    echo "  mesh.v   differs only in sfifo depth ($(echo "$mdiff" | grep -c '^>') lines) -- OK"
+else
+    echo "  mesh.v   identical"
+fi
 for f in sfeed.v top_level.v sdrain.v; do
     echo "  $f  $(diff -u "$BASE/src/$f" "$D/src/$f" | grep -c '^[+-][^+-]') changed lines"
 done
