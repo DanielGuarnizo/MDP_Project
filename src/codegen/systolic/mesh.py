@@ -921,6 +921,13 @@ def gen_feeder_struct(rows: int, cols: int = None, width: int = 32, dw: int = 51
     nbw = max((nb - 1).bit_length(), 1)     # beat index width
     wpbw = (wpb - 1).bit_length()           # word-within-beat index width
     kw = max((K - 1).bit_length(), 0)       # slot index width (0 when K == 1)
+    # `used`/`filled` count 0..K INCLUSIVE, so they need K.bit_length() bits and
+    # every literal must carry that width. Hardcoding `4'd{K}` made `4'd16` == 0
+    # at K=16, so `used < 0` was never true, the fill engine never claimed a slot
+    # and the feeder emitted NOTHING -- a silent hang, not an error (#114). This
+    # is the `4'd16 is zero` bug class from #88, recurring in a second module.
+    uw = max(K.bit_length(), 1)             # width of used/filled
+    UD = f"{uw}'d"                          # correctly sized decimal literal
     # The ring address: no slot bits at all at K == 1, so the K=1 build is
     # exactly as wide as the single-buffer design it replaces.
     _ra = (lambda sl, bt: f"{{{sl}, {bt}}}") if kw else (lambda sl, bt: bt)
@@ -1206,7 +1213,7 @@ module sfeed #(parameter WIDTH = {width}) (
     reg [31:0] fp;                  // its own output-row counter
     reg        fill_start;          // one pass's worth of rows is now fetchable
 {_slot_decl}
-    reg [3:0]  used, filled;        // slots claimed by issue / ready for drain
+    reg [{uw-1}:0]  used, filled;        // slots claimed by issue / ready for drain
     reg [31:0] mb, ch, p, q, beat, lane;
     reg [31:0] jc, jr, js;                       // running (c_in, rk, s)
     reg [31:0] c_in_r [0:{rows-1}];
@@ -1321,7 +1328,7 @@ module sfeed #(parameter WIDTH = {width}) (
     // counts slots whose last beat has landed. The fill engine may claim while
     // used < K, so at K=1 it blocks until the drain releases -- which is
     // precisely the single-buffer behaviour of the design this replaces.
-    wire f_claim = (fstate == F_ROW) && (used < 4'd{K});
+    wire f_claim = (fstate == F_ROW) && (used < {UD}{K});
     wire f_done  = rvalid && (beat + 1 >= nbeats) && (r_lane + 1 >= {ng});
     wire d_rel   = (state == S_DRAIN) && a_ready && (q + 1 >= Q);
 """)
@@ -1364,14 +1371,14 @@ module sfeed #(parameter WIDTH = {width}) (
             woff <= 0; wbeat <= 0; ar_lane <= 0; r_lane <= 0;
             ar_split <= 1'b0; war_split <= 1'b0;
             fstate <= F_IDLE; fp <= 0; fill_start <= 1'b0;
-            {_slot_rst}used <= 4'd0; filled <= 4'd0;
+            {_slot_rst}used <= {UD}0; filled <= {UD}0;
             nbeats <= 0;
         end else begin
             case (state)
             S_IDLE: if (start_port) begin
                 mb <= 0; ch <= 0; state <= S_LANE; lane <= 0; mul_ph <= 1'b0;
                 mb_base <= 32'd0; {chain_rst}
-                fstate <= F_IDLE; used <= 4'd0; filled <= 4'd0;
+                fstate <= F_IDLE; used <= {UD}0; filled <= {UD}0;
                 {_slot_rst}fill_start <= 1'b0;
                 // j = ch*ROWS -> (c_in, rk, s), walked incrementally below
                 jc <= 0; jr <= 0; js <= 0;
@@ -1480,7 +1487,7 @@ module sfeed #(parameter WIDTH = {width}) (
             // spent here IS the memory latency that run-ahead hides: at K=1 it
             // is the whole of it (measured 112.7 of 260 cycles per round), and
             // every extra slot pays for one more row's worth of it in advance.
-            S_RWAIT: if (filled != 4'd0) begin
+            S_RWAIT: if (filled != {UD}0) begin
                 q <= 0; state <= S_DRAIN;
             end
 
@@ -1525,7 +1532,7 @@ module sfeed #(parameter WIDTH = {width}) (
             // base(p+1) - base(p) = W exactly, because p appears only inside
             // the *W term, so this is a plain ADD with no multiplier on the
             // path. Only base % {wpb} is handed to the drain side.
-            F_ROW: if (used < 4'd{K}) begin
+            F_ROW: if (used < {UD}{K}) begin
 {frow_body}                ar_lane <= 0; ar_split <= 1'b0;
                 fstate <= F_REQ;
             end
@@ -1582,13 +1589,13 @@ module sfeed #(parameter WIDTH = {width}) (
             // simultaneous claim and release is a no-op rather than relying on
             // the width of `used + claim - rel`.
             case ({{f_claim, d_rel}})
-                2'b10: used <= used + 4'd1;
-                2'b01: used <= used - 4'd1;
+                2'b10: used <= used + {UD}1;
+                2'b01: used <= used - {UD}1;
                 default: ;
             endcase
             case ({{f_done, d_rel}})
-                2'b10: filled <= filled + 4'd1;
-                2'b01: filled <= filled - 4'd1;
+                2'b10: filled <= filled + {UD}1;
+                2'b01: filled <= filled - {UD}1;
                 default: ;
             endcase
             {_dslot_inc}
