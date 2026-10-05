@@ -1840,7 +1840,8 @@ def gen_conv_top_struct(rows: int, cols: int, feeder_v: str, drain_v: str,
 
 
 def gen_drain_struct(cols: int, width: int = 32, dw: int = 512,
-                     npos_max: int = 3136, lat: int = 19) -> str:
+                     npos_max: int = 3136, lat: int = 19,
+                     dual_gather: bool = False) -> str:
     """Structural drain: per-column FLOATING-POINT accumulation.
 
     WHY AN FP ADDER AND NOT `+` (docs/BOTTLENECK_LOG.md #67)
@@ -1915,10 +1916,23 @@ def gen_drain_struct(cols: int, width: int = 32, dw: int = 512,
           "    // gather presents the NEXT slot's index: at gi the memory is given",
           "    // gi+1, and S_GSTART primes it with gi=0. Same read-ahead trick as the",
           "    // accumulate side, and equally free because gi only advances by one.",
+          *(["    // DUAL-PORT GATHER (#111): the accumulators are BRAM, natively",
+             "    // dual-ported, but the gather used ONE port and so emitted one word",
+             "    // per cycle -- 16 of the 20 cycles a 64-byte line costs. Port A now",
+             "    // takes the even offsets and port B the odd ones. SAME array, second",
+             "    // port: no extra BRAM.",
+             "    wire [31:0] g_addr_a_nx = (state == S_GSTART) ? lbase",
+             "                            : (lbase + {27'd0, gi} + 32'd2);",
+             "    wire [31:0] g_addr_b_nx = (state == S_GSTART) ? (lbase + 32'd1)",
+             "                            : (lbase + {27'd0, gi} + 32'd3);"]
+            if dual_gather else []),
           "    wire [31:0] g_addr_nx = (state == S_GSTART) ? lbase",
           f"                          : (lbase + {{27'd0, gi}} + 32'd1);",
           f"    wire [{ab-1}:0] g_idx_nx = g_addr_nx - cbase;",
           "    wire g_rd_en = (state == S_GSTART) || (state == S_GATHER);",
+          *([f"    wire [{ab-1}:0] g_idx_a_nx = g_addr_a_nx - cbase;",
+             f"    wire [{ab-1}:0] g_idx_b_nx = g_addr_b_nx - cbase;"]
+            if dual_gather else []),
           "",
           "    // n_pos must exceed the adder latency or an entry is read again",
           "    // before its result lands. The accumulators are BRAM, whose read",
@@ -1952,13 +1966,17 @@ def gen_drain_struct(cols: int, width: int = 32, dw: int = 512,
               f"    // cycle early -- the addend is then ready on the cycle the adder",
               f"    // samples it and no pipeline stage is added to the accumulate loop.",
               f"    reg [WIDTH-1:0] rdq{c};",
+              *([f"    reg [WIDTH-1:0] rdq{c}b;",
+                 f"    wire [{ab-1}:0] rdb{c} = g_idx_b_nx;",
+                 f"    wire rdeb{c} = g_rd_en;"] if dual_gather else []),
               f"    wire [{ab-1}:0] knext{c} = (k{c} + 1 >= n_pos) ? {ab}'d0 : k{c} + 1'd1;",
               f"    // ONE read port, address-muxed by phase. S_ACC accumulates and",
               f"    // S_GATHER writes back, and they never overlap, so the accumulate",
               f"    // addend and the writeback gather can share it -- which is what",
               f"    // lets the array be a simple dual-port BRAM (one write port, one",
               f"    // read port) instead of LUTRAM (#94).",
-              f"    wire [{ab-1}:0] rda{c} = (state == S_ACC) ? knext{c} : g_idx_nx;",
+              f"    wire [{ab-1}:0] rda{c} = (state == S_ACC) ? knext{c} : "
+              + ("g_idx_a_nx;" if dual_gather else "g_idx_nx;"),
               f"    wire rde{c} = (state == S_ACC) ? take{c} : g_rd_en;",
               f"    // addend is 0.0 on the first chunk, so one datapath covers init",
               f"    wire [WIDTH-1:0] addend{c} = (ch{c} == 0) ? {{WIDTH{{1'b0}}}} : rdq{c};",
@@ -1981,9 +1999,13 @@ def gen_drain_struct(cols: int, width: int = 32, dw: int = 512,
           "    // A line may overhang the column at either end, so each word in it",
           "    // is strobed only if it belongs to this column.",
           "    wire g_live = (g_addr >= cbase) && (g_addr < cbase + n_pos);",
+          *([f"    wire [31:0] g_addr_b = lbase + {{27'd0, gi}} + 32'd1;",
+             "    wire g_live_b = (g_addr_b >= cbase) && (g_addr_b < cbase + n_pos);"]
+            if dual_gather else []),
           "    // Sized wire, never arithmetic at the index site itself (#80).",
           f"    wire [{ab-1}:0] g_idx = g_addr - cbase;",
           f"    reg  [{width-1}:0] gword;",
+          *([f"    reg  [{width-1}:0] gwordb;"] if dual_gather else []),
           "",
           "    always @(posedge clock) begin",
           "        if (!reset) begin",
@@ -1992,7 +2014,8 @@ def gen_drain_struct(cols: int, width: int = 32, dw: int = 512,
           "            wc <= 0; cbase <= 0; mb_obase <= 0; pq_r <= 0;",
           "            lbase <= 0; gi <= 0; wdata <= 0;"]
     for c in range(cols):
-        L.append(f"            k{c} <= 0; ch{c} <= 0; vsr{c} <= 0; rdq{c} <= 0;")
+        L.append(f"            k{c} <= 0; ch{c} <= 0; vsr{c} <= 0; rdq{c} <= 0;"
+                 + (f" rdq{c}b <= 0;" if dual_gather else ""))
     L += ["        end else begin",
           "            if (start_port) started <= 1'b1;",
           "            // One multiply, registered. The old address expression put",
@@ -2012,6 +2035,8 @@ def gen_drain_struct(cols: int, width: int = 32, dw: int = 512,
               f"            // at the take for k it still held acc[k-1], so every",
               f"            // accumulator came out shifted by one (#93).",
               f"            if (rde{c}) rdq{c} <= acc{c}[rda{c}];"]
+        if dual_gather:
+            L.append(f"            if (rdeb{c}) rdq{c}b <= acc{c}[rdb{c}];")
     L += ["            case (state)",
           "            S_ACC: begin"]
     for c in range(cols):
@@ -2035,12 +2060,18 @@ def gen_drain_struct(cols: int, width: int = 32, dw: int = 512,
           "",
           "            // One word per cycle out of this column's accumulator.",
           "            S_GATHER: begin",
+          *(["                if (g_live_b) begin",
+             "                    wdata[{(gi + 5'd1), 5'b0} +: 32] <= gwordb;",
+             "                    wstrb[{(gi + 5'd1), 2'b0} +: 4] <= 4'hF;",
+             "                end"] if dual_gather else []),
           "                if (g_live) begin",
           "                    wdata[{gi, 5'b0} +: 32] <= gword;",
           f"                    wstrb[{{gi, 2'b0}} +: 4] <= 4'hF;",
           "                end",
-          f"                if (gi == 5'd{wpb-1}) state <= S_WB;",
-          "                else gi <= gi + 5'd1;",
+          (f"                if (gi == 5'd{wpb-1}) state <= S_WB;" if not dual_gather
+           else f"                if (gi + 5'd2 >= 5'd{wpb}) state <= S_WB;"),
+          "                else gi <= gi + 5'd1;" if not dual_gather
+          else "                else gi <= gi + 5'd2;",
           "            end",
           "",
           "            // One FULL-STROBE beat per 16 words, at a 64-byte aligned",
@@ -2086,14 +2117,22 @@ def gen_drain_struct(cols: int, width: int = 32, dw: int = 512,
           "        end",
           "    end",
           "",
-          "    // Which column's accumulator the gather reads. One read port, one",
-          "    // word per cycle -- the accumulators are single-ported, so this is",
-          "    // the floor for the write path.",
+          "    // Which column's accumulator the gather reads. One read port, one"
+          if not dual_gather else "    // Which column the gather reads, two words per cycle.",
+          "    // word per cycle -- the accumulators are single-ported, so this is"
+          if not dual_gather else "    // Port A takes even offsets, port B odd (#111).",
+          "    // the floor for the write path." if not dual_gather else
+          "    // Two words per cycle: port A even offsets, port B odd (#111).",
           "    always @(*) begin",
           "        gword = 0;",
           "        case (wc)"]
     for c in range(cols):
         L.append(f"            {c}: gword = rdq{c};")
+    if dual_gather:
+        L += ["            default: gword = 0;", "        endcase", "    end",
+              "    always @(*) begin", "        gwordb = 0;", "        case (wc)"]
+        for c in range(cols):
+            L.append(f"            {c}: gwordb = rdq{c}b;")
     L += ["            default: gword = 0;",
           "        endcase",
           "    end",
