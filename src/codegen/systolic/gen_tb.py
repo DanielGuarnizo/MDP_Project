@@ -323,7 +323,7 @@ def gen_feeder_tb(rows: int, cols: int, mapping, *, P: int, Q: int, H: int, W: i
 `timescale 1ns/1ps
 
 module tb_sfeed;
-    localparam ROWS = {rows}, COLS = {cols};
+    localparam ROWS = {rows}, COLS = {cols}, CRS = {Crs};
     localparam integer N_MB = {n_mb}, N_CHUNK = {n_chunk};
     localparam integer PP = {P}, QQ = {Q}, HH = {H}, WW = {W};
     localparam integer BUDGET = {cycle_budget};
@@ -447,6 +447,37 @@ module tb_sfeed;
         cnt[{r}] = cnt[{r}] + 1; total_words = total_words + 1;
     end""")
 
+    # ---- WEIGHT value check -------------------------------------------------
+    # The feeder fixture checked only activations, so a wrong WEIGHT passed it
+    # silently -- which is how #80 shipped a truncated weight index to hardware,
+    # and what the pipelined weight fetch (#117) could have broken unnoticed.
+    # The AXI slave answers with the requested WORD ADDRESS, so the weight a
+    # column is handed must equal its own address:
+    #     mb*COLS*Crs + ch*ROWS + c*Crs + r
+    # Pushes are parallel across columns, ROWS per pass, mb outer and ch inner.
+    L.append("""
+    integer wcnt  [0:COLS-1];
+    integer wbadc [0:COLS-1];
+    integer total_wbad = 0, total_wwords = 0;
+    integer ci, wmb_i, wch_i, wr_i;
+    reg [31:0] expect_wt;
+    initial for (ci = 0; ci < COLS; ci = ci + 1) begin wcnt[ci] = 0; wbadc[ci] = 0; end
+""")
+    for c in range(cols):
+        L.append(f"""    always @(posedge clock) if (reset && w{c}_write && w{c}_full_n) begin
+        wr_i  = wcnt[{c}] % ROWS;
+        wch_i = (wcnt[{c}] / ROWS) % N_CHUNK;
+        wmb_i = (wcnt[{c}] / ROWS) / N_CHUNK;
+        expect_wt = wmb_i*COLS*CRS + wch_i*ROWS + {c}*CRS + wr_i;
+        if (w{c}_din !== expect_wt) begin
+            if (wbadc[{c}] < 3)
+                $display("WEIGHT COL {c} MISMATCH #%0d (mb=%0d ch=%0d r=%0d): got %0d want %0d",
+                         wcnt[{c}], wmb_i, wch_i, wr_i, w{c}_din, expect_wt);
+            wbadc[{c}] = wbadc[{c}] + 1; total_wbad = total_wbad + 1;
+        end
+        wcnt[{c}] = wcnt[{c}] + 1; total_wwords = total_wwords + 1;
+    end""")
+
     L.append(f"""
     // ---- profiler: where the cycles go -----------------------------------
     integer st_cyc [0:15];
@@ -504,6 +535,7 @@ module tb_sfeed;
         wait (done_port || cycles > 200000000);
         repeat (50) @(posedge clock);
 
+        $display("FEEDER: weights=%0d mismatches=%0d", total_wwords, total_wbad);
         $display("FEEDER: words=%0d/%0d mismatches=%0d cycles=%0d",
                  total_words, expect_words*ROWS, total_bad, cycles);
         $display("FEEDER: rounds=%0d cyc/round=%0d max_round=%0d",
@@ -521,6 +553,7 @@ module tb_sfeed;
 
         if (!done_port)                      $display("FEEDER FAIL: never finished");
         else if (total_bad != 0)              $display("FEEDER FAIL: %0d mismatched words", total_bad);
+        else if (total_wbad != 0)             $display("FEEDER FAIL: %0d mismatched WEIGHTS", total_wbad);
         else if (total_words != expect_words*ROWS)
                                               $display("FEEDER FAIL: emitted %0d words, expected %0d",
                                                        total_words, expect_words*ROWS);
