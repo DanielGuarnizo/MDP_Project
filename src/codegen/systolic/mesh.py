@@ -874,7 +874,8 @@ def _prod(xs):
 
 def gen_feeder_struct(rows: int, cols: int = None, width: int = 32, dw: int = 512,
                       bufw: int = 128, mapping=None, K: int = 1,
-                      wt_pipeline: bool = False) -> str:
+                      wt_pipeline: bool = False,
+                      wt_preload: bool = False) -> str:
     """Structural activation feeder: ROWS lanes, one element per lane per cycle.
 
     WHY BAMBU CANNOT DO THIS (docs/BOTTLENECK_LOG.md #35, #44)
@@ -914,14 +915,92 @@ def gen_feeder_struct(rows: int, cols: int = None, width: int = 32, dw: int = 51
     pgw = max(bpp.bit_length(), 1)          # width that holds bpp itself
     # Pipelined weights use two single-beat ARs per column, so the burst length
     # is a constant and the 4 KB split case cannot arise (#117).
-    wtlen = "8'd0" if wt_pipeline else "war_split ? 8'd0 : 8'd1"
+    wtlen = "8'd0" if (wt_pipeline or wt_preload) else "war_split ? 8'd0 : 8'd1"
+    # WEIGHT PRELOAD (#124). Every weight is read exactly once
+    # (Crs*M == n_pass*COLS*ROWS), so there is no reuse to win: the gain is
+    # replacing 192 latency-exposed per-pass fetches with ONE contiguous load
+    # into a BRAM mirror, then reading the mirror per pass.
+    _wl = (mapping.workload if mapping is not None else
+           {"M": 64, "C": 64, "R": 3, "S": 3})
+    wt_words = _wl["M"] * _wl["C"] * _wl["R"] * _wl["S"]
+    went = -(-wt_words // wpb)          # 512-bit entries, round up
+    wab = max((went - 1).bit_length(), 1)
     wtstate = ""
+    plstate = ("\n    localparam S_PL_ISSUE=13;" if wt_preload else "")
+    _first_state = "S_PL_ISSUE" if wt_preload else "S_LANE"
+    _pl_rst = ("\n                pl_iss <= 0; pl_rcv <= 0; wpl_done <= 1'b0;"
+               if wt_preload else "")
+    _pl_states = ("""
+            // ---- WEIGHT PRELOAD (#124) ----------------------------------
+            // One contiguous sweep of dram_w into the mirror, once. Issue and
+            // collect run CONCURRENTLY: wrready is tied high so a returning
+            // beat cannot be made to wait, and issue-then-collect would drop
+            // the early ones -- the same trap as #117.
+            S_PL_ISSUE: begin
+                if ((pl_iss < %(went)s) && (!warvalid || warready)) begin
+                    waraddr  <= (dram_w & ~32'd%(bmask)s) + {pl_iss, %(bsh)s'b0};
+                    warvalid <= 1'b1;
+                    pl_iss   <= pl_iss + 1'd1;
+                end else if (warvalid && warready) warvalid <= 1'b0;
+                if (wrvalid) begin
+                    wmem[pl_rcv] <= wrdata;
+                    if (pl_rcv + 1 >= %(went)s) begin
+                        wpl_done <= 1'b1; state <= S_LANE;
+                    end else pl_rcv <= pl_rcv + 1'd1;
+                end
+            end
+""" % {"went": went, "bmask": dw//8 - 1, "bsh": (dw//8 - 1).bit_length()}) if wt_preload else ""
+    pldecl = ("""
+    // The weight mirror: one contiguous copy of dram_w, loaded once. Per pass
+    // the feeder reads the ROWS words a column needs straight out of it, so no
+    // pass pays a memory round trip for weights (#124).
+"""
+              f"    (* ram_style = \"block\" *) reg [{dw-1}:0] wmem [0:{went-1}];\n"
+              f"    reg [{wab-1}:0] pl_iss, pl_rcv;   // preload issue / receive index\n"
+              f"    reg [{dw-1}:0] wm_q0, wm_q1;      // the two beats a column straddles\n"
+              f"    reg [{wab-1}:0] wm_a;             // mirror read address\n"
+              "    reg        wpl_done;             // the mirror is loaded\n"
+              f"    // the two mirror entries a column's ROWS words can straddle\n"
+              f"    always @(posedge clock) begin\n"
+              f"        wm_q0 <= wmem[wm_a];\n"
+              f"        wm_q1 <= wmem[wm_a + 1'd1];\n"
+              f"    end\n"
+              f"    // word index inside the mirror, which starts at the beat dram_w\n"
+              f"    // was aligned down to during the preload\n"
+              f"    wire [31:0] wm_word = wbase - ((dram_w >> 2) & ~32'd{wpb-1});\n"
+              f"    wire [{wab-1}:0] wm_beat = wm_word[{wab-1+(wpb-1).bit_length()}:{(wpb-1).bit_length()}];\n"
+              f"    wire [{(wpb-1).bit_length()-1}:0] wm_off = wm_word[{(wpb-1).bit_length()-1}:0];"
+              if wt_preload else "")
     wtrst = ("\n            wrcv <= 0; wbeat_i <= 0; wbeat_r <= 0; wiss_done <= 1'b0;"
              if wt_pipeline else "")
     _wtsub = {"beat_lsb": beat_lsb, "pgw": pgw, "bpp_1": bpp - 1,
               "offmsb": (wpb - 1).bit_length() - 1, "wpb": wpb,
               "dwb": dw // 8, "rows": rows, "cols": cols}
-    wtstates = ("            // ISSUE and COLLECT run CONCURRENTLY in one state. They must: with\n            // 32 requests in flight and a short round trip the first responses\n            // land while ARs are still going out, and `wrready` is tied high so\n            // a beat cannot be made to wait. Issue-then-collect in sequence\n            // dropped those early beats and hung with words=0 (#117).\n            // Two single-beat ARs per column, so no request can cross a 4 KB\n            // page and the war_split case (#84/#85) does not arise.\n            S_WFETCH: begin\n                if (!wiss_done && (!warvalid || warready)) begin\n                    if (wbeat_i == 0) begin\n                        waraddr      <= war_align;\n                        woff_q[wcol] <= wbase[%(offmsb)s:0];\n                        wbeat_i      <= 1;\n                        warvalid     <= 1'b1;\n                    end else begin\n                        waraddr  <= war_align + 32'd%(dwb)s;\n                        warvalid <= 1'b1;\n                        wbeat_i  <= 0;\n                        wbase    <= wbase + Crs;\n                        if (wcol + 1 >= %(cols)s) wiss_done <= 1'b1;\n                        else wcol <= wcol + 1;\n                    end\n                end else if (warvalid && warready) warvalid <= 1'b0;\n\n                if (wrvalid) begin\n                    for (wi = 0; wi < %(rows)s; wi = wi + 1) begin\n                        if (wbeat_r == 0) begin\n                            if (woff_q[wrcv] + wi < %(wpb)s)\n                                wbuf[wrcv*%(rows)s + wi] <= wrdata[(woff_q[wrcv] + wi)*32 +: 32];\n                        end else begin\n                            if (woff_q[wrcv] + wi >= %(wpb)s)\n                                wbuf[wrcv*%(rows)s + wi] <= wrdata[(woff_q[wrcv] + wi - %(wpb)s)*32 +: 32];\n                        end\n                    end\n                    if (wbeat_r == 1) begin\n                        wbeat_r <= 0;\n                        if (wrcv + 1 >= %(cols)s) begin\n                            wpush <= 0; wcol <= 0; wrcv <= 0;\n                            wbeat_i <= 0; wiss_done <= 1'b0;\n                            state <= S_WPUSH;\n                        end else wrcv <= wrcv + 1;\n                    end else wbeat_r <= 1;\n                end\n            end" if wt_pipeline else "            S_WFETCH: begin\n                waraddr  <= war_align;\n                war_split <= (war_align[11:%(beat_lsb)s] == %(pgw)s'd%(bpp_1)s);\n                woff     <= wbase[%(offmsb)s:0];\n                wbase    <= wbase + Crs;\n                wbeat    <= 0;\n                warvalid <= 1'b1;\n                state    <= S_WWAIT;\n            end\n\n            S_WWAIT: begin\n                if (warvalid && warready) warvalid <= 1'b0;\n                if (wrvalid) begin\n                    for (wi = 0; wi < %(wpb)s; wi = wi + 1)\n                        wraw[wbeat*%(wpb)s + wi] <= wrdata[wi*32 +: 32];\n                    if (wbeat == 1) begin\n                        wbeat <= 0;\n                        state <= S_WSEL;\n                    end else begin\n                        wbeat <= wbeat + 1;\n                        if (war_split) begin        // second page, second AR\n                            waraddr  <= waraddr + 32'd%(dwb)s;\n                            warvalid <= 1'b1;\n                        end\n                    end\n                end\n            end\n\n            // Copy the ROWS words this column needs out of the two-beat window.\n            S_WSEL: begin\n                for (wi = 0; wi < %(rows)s; wi = wi + 1)\n                    wbuf[wcol*%(rows)s + wi] <= wraw[woff + wi];\n                if (wcol + 1 >= %(cols)s) begin\n                    wcol <= 0; wpush <= 0; state <= S_WPUSH;\n                end else begin\n                    wcol  <= wcol + 1;\n                    state <= S_WFETCH;\n                end\n            end") % _wtsub
+    wtstates = (("""            // Per-pass weights now come from the on-chip mirror: present the
+            // two entries this column straddles, wait one cycle for the
+            // registered BRAM read, then select its ROWS words. Three cycles a
+            // column and NO memory round trip (#124).
+            S_WFETCH: begin
+                wm_a  <= wm_beat;
+                woff  <= wm_off;
+                state <= S_WWAIT;
+            end
+
+            S_WWAIT: state <= S_WSEL;   // wm_q0/wm_q1 are landing
+
+            S_WSEL: begin
+                for (wi = 0; wi < %(rows)s; wi = wi + 1)
+                    wbuf[wcol*%(rows)s + wi] <=
+                        ((woff + wi) < %(wpb)s) ? wm_q0[(woff + wi)*32 +: 32]
+                                       : wm_q1[(woff + wi - %(wpb)s)*32 +: 32];
+                wbase <= wbase + Crs;
+                if (wcol + 1 >= %(cols)s) begin
+                    wcol <= 0; wpush <= 0; state <= S_WPUSH;
+                end else begin
+                    wcol  <= wcol + 1;
+                    state <= S_WFETCH;
+                end
+            end""" % {"rows": rows, "cols": cols, "wpb": wpb}) if wt_preload else ("            // ISSUE and COLLECT run CONCURRENTLY in one state. They must: with\n            // 32 requests in flight and a short round trip the first responses\n            // land while ARs are still going out, and `wrready` is tied high so\n            // a beat cannot be made to wait. Issue-then-collect in sequence\n            // dropped those early beats and hung with words=0 (#117).\n            // Two single-beat ARs per column, so no request can cross a 4 KB\n            // page and the war_split case (#84/#85) does not arise.\n            S_WFETCH: begin\n                if (!wiss_done && (!warvalid || warready)) begin\n                    if (wbeat_i == 0) begin\n                        waraddr      <= war_align;\n                        woff_q[wcol] <= wbase[%(offmsb)s:0];\n                        wbeat_i      <= 1;\n                        warvalid     <= 1'b1;\n                    end else begin\n                        waraddr  <= war_align + 32'd%(dwb)s;\n                        warvalid <= 1'b1;\n                        wbeat_i  <= 0;\n                        wbase    <= wbase + Crs;\n                        if (wcol + 1 >= %(cols)s) wiss_done <= 1'b1;\n                        else wcol <= wcol + 1;\n                    end\n                end else if (warvalid && warready) warvalid <= 1'b0;\n\n                if (wrvalid) begin\n                    for (wi = 0; wi < %(rows)s; wi = wi + 1) begin\n                        if (wbeat_r == 0) begin\n                            if (woff_q[wrcv] + wi < %(wpb)s)\n                                wbuf[wrcv*%(rows)s + wi] <= wrdata[(woff_q[wrcv] + wi)*32 +: 32];\n                        end else begin\n                            if (woff_q[wrcv] + wi >= %(wpb)s)\n                                wbuf[wrcv*%(rows)s + wi] <= wrdata[(woff_q[wrcv] + wi - %(wpb)s)*32 +: 32];\n                        end\n                    end\n                    if (wbeat_r == 1) begin\n                        wbeat_r <= 0;\n                        if (wrcv + 1 >= %(cols)s) begin\n                            wpush <= 0; wcol <= 0; wrcv <= 0;\n                            wbeat_i <= 0; wiss_done <= 1'b0;\n                            state <= S_WPUSH;\n                        end else wrcv <= wrcv + 1;\n                    end else wbeat_r <= 1;\n                end\n            end" if wt_pipeline else "            S_WFETCH: begin\n                waraddr  <= war_align;\n                war_split <= (war_align[11:%(beat_lsb)s] == %(pgw)s'd%(bpp_1)s);\n                woff     <= wbase[%(offmsb)s:0];\n                wbase    <= wbase + Crs;\n                wbeat    <= 0;\n                warvalid <= 1'b1;\n                state    <= S_WWAIT;\n            end\n\n            S_WWAIT: begin\n                if (warvalid && warready) warvalid <= 1'b0;\n                if (wrvalid) begin\n                    for (wi = 0; wi < %(wpb)s; wi = wi + 1)\n                        wraw[wbeat*%(wpb)s + wi] <= wrdata[wi*32 +: 32];\n                    if (wbeat == 1) begin\n                        wbeat <= 0;\n                        state <= S_WSEL;\n                    end else begin\n                        wbeat <= wbeat + 1;\n                        if (war_split) begin        // second page, second AR\n                            waraddr  <= waraddr + 32'd%(dwb)s;\n                            warvalid <= 1'b1;\n                        end\n                    end\n                end\n            end\n\n            // Copy the ROWS words this column needs out of the two-beat window.\n            S_WSEL: begin\n                for (wi = 0; wi < %(rows)s; wi = wi + 1)\n                    wbuf[wcol*%(rows)s + wi] <= wraw[woff + wi];\n                if (wcol + 1 >= %(cols)s) begin\n                    wcol <= 0; wpush <= 0; state <= S_WPUSH;\n                end else begin\n                    wcol  <= wcol + 1;\n                    state <= S_WFETCH;\n                end\n            end")) % _wtsub
     wtdecl = ("""    // WEIGHT AR PIPELINING (BOTTLENECK_LOG #117). The per-column weight fetch
     // was issue-one-and-block: S_WFETCH -> S_WWAIT -> S_WSEL -> S_WFETCH, COLS
     // times per pass, each waiting a full memory round trip. Measured: the
@@ -1220,7 +1299,7 @@ module sfeed #(parameter WIDTH = {width}) (
     // run-ahead is meant to hide. 6 and 7 are retired -- those two states moved
     // into the fill engine below, which is the whole point of the split.
     localparam S_IDLE=0, S_LANE=1, S_WFETCH=2, S_WWAIT=3, S_WPUSH=4, S_RWAIT=5,
-               S_DRAIN=8, S_NEXT=9, S_DONE=10, S_WSEL=11{wtstate};
+               S_DRAIN=8, S_NEXT=9, S_DONE=10, S_WSEL=11{wtstate};{plstate}
     reg [3:0]  state;
 
     // ---- the fill engine, K={K} rows of run-ahead -------------------------
@@ -1272,7 +1351,7 @@ module sfeed #(parameter WIDTH = {width}) (
     reg [WIDTH-1:0] wraw [0:{2*wpb - 1}];   // two-beat fetch window
     reg [31:0] woff, wbeat;
     reg [31:0] wcol, wpush;
-    reg [31:0] wbase;          // running weight word-address, per pass
+    reg [31:0] wbase;          // running weight word-address, per pass{pldecl}
     // mb_base holds (mb*COLS)*Crs incrementally. Written as a product it is a
     // runtime 32x32 multiply, because Crs is an s_axi_control scalar -- and it
     // was MEASURED as the critical path: ch_reg -> p_0_out/DSP_A_B_DATA_INST,
@@ -1402,14 +1481,14 @@ module sfeed #(parameter WIDTH = {width}) (
         end else begin
             case (state)
             S_IDLE: if (start_port) begin
-                mb <= 0; ch <= 0; state <= S_LANE; lane <= 0; mul_ph <= 1'b0;
+                mb <= 0; ch <= 0; state <= {_first_state}; lane <= 0; mul_ph <= 1'b0;
                 mb_base <= 32'd0; {chain_rst}
                 fstate <= F_IDLE; used <= {UD}0; filled <= {UD}0;
                 {_slot_rst}fill_start <= 1'b0;
                 // j = ch*ROWS -> (c_in, rk, s), walked incrementally below
-                jc <= 0; jr <= 0; js <= 0;
+                jc <= 0; jr <= 0; js <= 0;{_pl_rst}
             end
-
+{_pl_states}
             // Latch each lane's (c_in, rk, s) by walking j one step at a time.
             // Two cycles per lane so only ONE multiply is in flight at a time.
             // The old single-cycle form chained c_in*H and *W across all ROWS
