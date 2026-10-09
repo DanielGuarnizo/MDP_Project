@@ -875,7 +875,8 @@ def _prod(xs):
 def gen_feeder_struct(rows: int, cols: int = None, width: int = 32, dw: int = 512,
                       bufw: int = 128, mapping=None, K: int = 1,
                       wt_pipeline: bool = False,
-                      wt_preload: bool = False) -> str:
+                      wt_preload: bool = False,
+                      row_fuse: bool = False) -> str:
     """Structural activation feeder: ROWS lanes, one element per lane per cycle.
 
     WHY BAMBU CANNOT DO THIS (docs/BOTTLENECK_LOG.md #35, #44)
@@ -1033,6 +1034,19 @@ def gen_feeder_struct(rows: int, cols: int = None, width: int = 32, dw: int = 51
     # is the `4'd16 is zero` bug class from #88, recurring in a second module.
     uw = max(K.bit_length(), 1)             # width of used/filled
     UD = f"{uw}'d"                          # correctly sized decimal literal
+    # ROW FUSE (#125). Measured per row: DRAIN 56 (the work) + NEXT 1 + RWAIT
+    # 1.58 at zero latency. NEXT and RWAIT are pure state transitions in the
+    # common case (p+1 < P), so the row advance is folded into the last DRAIN
+    # cycle and the drain goes straight into the next row when a slot is already
+    # filled. The pass-boundary case still uses the full S_NEXT logic, so only a
+    # `p+1>=P` compare and a two-way mux are added to the DRAIN path -- which is
+    # the feeder's clock-critical path (#77), hence the OOC timing check.
+    _drain_exit = ("""
+                    if (p + 1 >= P) state <= S_NEXT;
+                    else begin
+                        p <= p + 1;
+                        state <= (filled != """ + UD + """0) ? S_DRAIN : S_RWAIT;
+                    end""" if row_fuse else "state <= S_NEXT;")
     # The ring address: no slot bits at all at K == 1, so the K=1 build is
     # exactly as wide as the single-buffer design it replaces.
     _ra = (lambda sl, bt: f"{{{sl}, {bt}}}") if kw else (lambda sl, bt: bt)
@@ -1561,7 +1575,7 @@ module sfeed #(parameter WIDTH = {width}) (
             // Every lane emits its q-th element on the same cycle: this is the
             // whole point -- ROWS writes per cycle instead of one per 12.8.
             S_DRAIN: if (a_ready) begin
-                if (q + 1 >= Q) begin q <= 0; state <= S_NEXT; end
+                if (q + 1 >= Q) begin q <= 0; {_drain_exit} end
                 else q <= q + 1;
             end
 
