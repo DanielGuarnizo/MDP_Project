@@ -163,3 +163,53 @@ def test_only_twelve_fifos_are_widened():
     assert all(re.fullmatch(r"fa_\d+_0", n) for _, n in wide), [n for _, n in wide]
     bits = 12 * 256 * 32
     assert bits == 98_304, bits
+
+
+# ── #131: the writeback fuses ───────────────────────────────────────────────
+
+def test_the_shipped_drain_configuration_is_byte_identical_to_what_was_measured():
+    """Both fuses default off. If the shipped emission drifts, a board A/B stops
+    being a single-variable experiment -- which is the whole point of the flags.
+    """
+    from pathlib import Path
+    shipped = Path("/home/dguarnizo/workspace/deploy/systolic_m16db/src/sdrain.v")
+    if not shipped.exists():                       # deploy tree not present
+        import pytest
+        pytest.skip("systolic_m16db deploy not available")
+    assert gen_drain_struct(16, dual_gather=True, dbl_buffer=True) == shipped.read_text()
+
+
+def test_wb_fuse_removes_the_w_wb_state_and_nothing_else():
+    base = gen_drain_struct(16, dual_gather=True, dbl_buffer=True)
+    fused = gen_drain_struct(16, dual_gather=True, dbl_buffer=True, wb_fuse=True)
+    assert "W_WB: begin" in base and "W_WB: begin" not in fused
+    # the write is now asserted on the last gather cycle
+    assert "awvalid <= 1'b1; wvalid <= 1'b1; wlast <= 1'b1;" in fused
+
+
+def test_wb_pipe_requires_the_states_it_folds_into():
+    import pytest
+    with pytest.raises(ValueError, match="needs wb_fuse"):
+        gen_drain_struct(16, dual_gather=True, dbl_buffer=True, wb_pipe=True)
+    with pytest.raises(ValueError, match="double-buffered writer"):
+        gen_drain_struct(16, dual_gather=True, wb_fuse=True, wb_pipe=True)
+
+
+def test_wb_pipe_duplicates_the_address_advance_and_says_so():
+    """lbase_nx/cbase_nx are a second copy of what the FSM does. #80 was a
+    duplicated address computation that drifted; the comment must name it so
+    the next person maintains both arms together."""
+    rtl = gen_drain_struct(16, dual_gather=True, dbl_buffer=True,
+                           wb_fuse=True, wb_pipe=True)
+    assert "wire [31:0] lbase_nx" in rtl and "wire [31:0] cbase_nx" in rtl
+    assert "#80" in rtl, "the duplication must carry its own warning"
+    # W_GSTART survives for the FIRST beat of a writeback, entered from W_IDLE
+    # -- one cycle per writeback, not per beat. What must be gone is the
+    # per-beat return to it from W_WB_W, which is where the 3,135 cycles were.
+    body = rtl.split("case (wstate)")[1].split("endcase")[0]
+    wb_w = body.split("W_WB_W: begin")[1]
+    # the ASSIGNMENT, not the substring: the comment in that arm names the
+    # state it folds, and matching on the name alone found the comment
+    assert "wstate <= W_GSTART" not in wb_w, "W_WB_W must return straight to W_GATHER"
+    assert "wstate <= W_GATHER" in wb_w
+    assert "W_GSTART: begin" in body        # still there for the first beat
