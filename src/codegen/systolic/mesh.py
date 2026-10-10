@@ -1941,7 +1941,8 @@ def gen_conv_top_struct(rows: int, cols: int, feeder_v: str, drain_v: str,
 def gen_drain_struct(cols: int, width: int = 32, dw: int = 512,
                      npos_max: int = 3136, lat: int = 19,
                      dual_gather: bool = False,
-                     dbl_buffer: bool = False) -> str:
+                     dbl_buffer: bool = False,
+                     wb_fuse: bool = False) -> str:
     """Structural drain: per-column FLOATING-POINT accumulation.
 
     WHY AN FP ADDER AND NOT `+` (docs/BOTTLENECK_LOG.md #67)
@@ -2389,6 +2390,27 @@ def gen_drain_struct(cols: int, width: int = 32, dw: int = 512,
           "                    wdata[{gi, 5'b0} +: 32] <= gword;",
           "                    wstrb[{gi, 2'b0} +: 4] <= 4'hF;",
           "                end",
+          # WRITEBACK FUSE (#130). Per 512-bit beat the FSM spent
+          #   W_GSTART 1 + W_GATHER 8 + W_WB 1 + W_WB_W ~3 = 13.03 cycles
+          # measured in the drain fixture at the shipped geometry (50,176 words
+          # in 40,870 cycles, 3,136 beats). Only the 8 gather cycles are work --
+          # the dual-port gather already moves 2 words/cycle (#111). The board's
+          # final, unhidden flush is 46,256 cycles = 29% of the whole gap (#130),
+          # so a cycle removed here is removed from the critical path.
+          #
+          # W_WB did nothing but assert the write one cycle after the last two
+          # words were gathered. Both are non-blocking, so asserting it ON that
+          # cycle presents a complete wdata and a high wvalid at the same clock
+          # edge -- the slave samples them together. Saves 1 cycle in 13.
+          ] + ([
+          f"                if (gi + 5'd2 >= 5'd{wpb}) begin",
+          "                    awaddr  <= lbase << 2;",
+          "                    awvalid <= 1'b1; wvalid <= 1'b1; wlast <= 1'b1;",
+          "                    wstate  <= W_WB_W;",
+          "                end",
+          "                else gi <= gi + 5'd2;",
+          "            end",
+          ] if wb_fuse else [
           f"                if (gi + 5'd2 >= 5'd{wpb}) wstate <= W_WB;",
           "                else gi <= gi + 5'd2;",
           "            end",
@@ -2397,6 +2419,7 @@ def gen_drain_struct(cols: int, width: int = 32, dw: int = 512,
           "                awvalid <= 1'b1; wvalid <= 1'b1; wlast <= 1'b1;",
           "                wstate  <= W_WB_W;",
           "            end",
+          ]) + [
           "            W_WB_W: begin",
           "                if (awvalid && awready) awvalid <= 1'b0;",
           "                if (wvalid && wready) begin",
