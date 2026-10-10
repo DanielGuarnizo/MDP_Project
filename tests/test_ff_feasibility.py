@@ -188,3 +188,22 @@ def test_the_planner_states_what_it_cannot_know():
                      "routability is statistical", "clock is NOT predicted",
                      "energy is NOT ranked"):
         assert must_say in r
+
+
+def test_the_board_model_holds_on_points_it_was_not_fitted_on():
+    """ch24, nmb2, q28 and p42 were taken with the OLD host timer, so the mean
+    measured host overhead (7,568 cycles over four paired runs) is subtracted.
+    Three of four land within 0.3%; q28 is the P/Q asymmetry (#123, #128, #130).
+    """
+    HOST = 7_568
+    held = [("ch24", 96, 3136, 301_056, 414_685, 0.01),
+            ("nmb2", 96, 3136, 301_056, 415_628, 0.01),
+            ("q28", 192, 1568, 301_056, 442_768, 0.03),
+            ("p42", 192, 2352, 451_584, 600_285, 0.01)]
+    for tag, n_pass, n_pos, work, old_timer, tol in held:
+        pred = (P.BOARD_MODEL["floor"] + P.BOARD_MODEL["per_pass_const"] * n_pass
+                + P.PER_ROW_STRUCTURAL * 12 * n_pass + P.COMPUTE * work
+                + n_pos * 16 / P.FLUSH_RATE)
+        corrected = old_timer - HOST
+        assert abs(pred - corrected) / corrected < tol, (
+            f"{tag}: predicted {pred:,.0f} vs {corrected:,} corrected")
