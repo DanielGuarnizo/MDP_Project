@@ -1041,11 +1041,22 @@ def gen_feeder_struct(rows: int, cols: int = None, width: int = 32, dw: int = 51
     # filled. The pass-boundary case still uses the full S_NEXT logic, so only a
     # `p+1>=P` compare and a two-way mux are added to the DRAIN path -- which is
     # the feeder's clock-critical path (#77), hence the OOC timing check.
+    #
+    # THE GUARD IS `filled > 1`, NOT `filled != 0` (#128). `d_rel` releases the
+    # row being finished on this same cycle, so `filled` here still counts it:
+    # at `filled == 1` the only ready row is the one just consumed, and taking
+    # S_DRAIN reads `dslot+1` before the fill engine has written it. Measured on
+    # the board as 444 outputs wrong, all at p=1, q=0..6, in every one of the 64
+    # output channels -- a stale slot read at the first row transition of a pass,
+    # whose 0.08-0.97% relative error slipped UNDER the host's 1e-2 tolerance and
+    # was caught only by the bit-exact counter. The fixture cannot produce it:
+    # its axi_mem returns at a constant latency, so once row 0 lands the rest
+    # stream in behind it and `filled` is never exactly 1 at a row end.
     _drain_exit = ("""
                     if (p + 1 >= P) state <= S_NEXT;
                     else begin
                         p <= p + 1;
-                        state <= (filled != """ + UD + """0) ? S_DRAIN : S_RWAIT;
+                        state <= (filled > """ + UD + """1) ? S_DRAIN : S_RWAIT;
                     end""" if row_fuse else "state <= S_NEXT;")
     # The ring address: no slot bits at all at K == 1, so the K=1 build is
     # exactly as wide as the single-buffer design it replaces.
