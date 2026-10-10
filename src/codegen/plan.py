@@ -61,54 +61,62 @@ from .feasibility import (DEVICE, CALIB, PE_COST, PLATFORM_LUT, PLATFORM_FF,
 #     work 150k..602k, P and Q swept 28..56.
 # Inside it the model holds to 0.5%. At n_pass=1 it over-predicts 4.7x. Ranking
 # meshes for the full workload is inside the domain; anything small is not.
-# The lumped 3-term fit is DEGENERATE IN THE MESH SHAPE and must not be used to
-# choose one: n_pass = (M/cols)*(C*R*S/rows) = M*C*R*S/PEs, so every mesh with
-# the same PE count gets the same prediction. Ranking on it picked 192x1 over
-# 12x16 -- a 192-deep psum chain -- purely on iteration order.
+# ── The board model, four terms (BOTTLENECK_LOG #130) ─────────────────────
 #
-# So the per-pass term is decomposed into the per-row mechanisms that were
-# measured separately, each named with its provenance:
+#   cycles = FLOOR + per_pass(rows)*n_pass + COMPUTE*work + n_pos*cols/FLUSH_RATE
 #
-#   psum-chain fill   rows * 19   fp_mac latency 19, instrumented (#122)
-#   S_LANE setup      rows * 2    exact, from the feeder profiler (#125)
-#   S_WPUSH           rows * 1    exact, ROWS cycles per pass (#125)
-#   weight fetch      16.5        measured by the preload A/B (#128)
+# The 3-term fit of #128 was wrong in two ways, both now fixed:
 #
-# Structurally that is 16.5 + 22*rows = 280.5 at rows=12, where the board
-# measures 180.5 -- so 62.1% of the per-row part is exposed and the rest is
-# hidden behind the double-buffered drain. That exposure is ONE calibration
-# point, at rows=12.
-PE_LAT = 19                      # fp_mac latency, instrumented
+# 1. DEGENERATE IN THE MESH SHAPE. n_pass = M*C*R*S/PEs, so every 192-PE mesh
+#    scored identically and ranking picked 192x1 -- a 192-deep psum chain -- on
+#    iteration order. The per-pass term is decomposed per mesh ROW instead.
+# 2. A 55,964-cycle INTERCEPT THAT DOES NOT EXIST. Adding a term in n_pos (the
+#    output tile, P*Q) collapses it to 9,692 -- which independently matches the
+#    MEASURED per-invocation floor of ~10,000 cycles from two near-null runs
+#    (11,840 and 9,627 cycles, #129). Fitted on the four large board points it
+#    holds to 0.22%, against 9.2% for the 3-term form.
+#
+# TERM BY TERM, with provenance:
+#
+#   FLOOR 9,692     XRT start()/wait(). MEASURED directly, twice, and recovered
+#                   independently by this fit. ~90 us.
+#   per_pass        22*rows + 157.5. The rows part is mechanism: psum-chain fill
+#                   19 (fp_mac latency, instrumented #122) + S_LANE 2 + S_WPUSH
+#                   1 (feeder profiler, exact, #125). The 157.5 constant holds
+#                   the 16.5-cycle weight fetch (preload A/B, #128) and 141
+#                   cycles per pass that are measured but NOT attributed.
+#   COMPUTE 1.038   the mesh retires 0.963 MAC/PE/cycle. NOTE this replaces the
+#                   1.1159 of #128: once the flush is charged separately the
+#                   apparent throughput deficit falls from 11.6% to 3.8%, so
+#                   "the mesh is starved" was partly the drain's final flush
+#                   being attributed to compute.
+#   FLUSH_RATE 1.085 words/cycle. The drain is double-buffered (#120), so every
+#                   accumulator flush is hidden behind the next pass EXCEPT THE
+#                   LAST, which has nothing after it. The exposed cost is one
+#                   buffer, n_pos*cols = 50,176 words at 12x16, and the fitted
+#                   14.75 cycles per output position is 16/14.75 = 1.085 words
+#                   per cycle -- about HALF the dual-port gather's 2 w/cc.
+#                   46,256 cycles at the shipped point, 29% of the whole gap.
+PE_LAT = 19                                  # fp_mac latency, instrumented
 PER_ROW_STRUCTURAL = PE_LAT + 2 + 1          # 22 cycles per mesh row per pass
+PER_PASS_CONSTANT = 157.5                    # 16.5 weight fetch + 141 unattributed
 WEIGHT_FETCH_PER_PASS = 16.5                 # measured, #128
-_PER_PASS_MEASURED, _ROWS_MEASURED = 180.5, 12
-PER_ROW_EXPOSED = (_PER_PASS_MEASURED - WEIGHT_FETCH_PER_PASS) / _ROWS_MEASURED  # 13.67
-EXPOSED_FRACTION = PER_ROW_EXPOSED / PER_ROW_STRUCTURAL                          # 0.621
-
-# The compute coefficient 1.1159 is the feeder's per-row TURNAROUND, i.e. a cost
-# per emitted output row (n_pass*P of them), not per MAC. Re-expressed that way
-# it stops scaling with the mesh, which is what the mechanism says: the feeder
-# emits a row of Q words and loses a fixed turnaround between rows (#116, #123).
-_COMPUTE_MEASURED = 1.1159
-BOARD_MODEL = {"fixed": 55_964.0, "per_pass": _PER_PASS_MEASURED,
-               "compute": _COMPUTE_MEASURED}
-BOARD_MODEL_MESH = (12, 16)      # every coefficient above was measured here
+COMPUTE = 1.0380
+FLUSH_RATE = 1.085                           # words/cycle on the final, exposed flush
+BOARD_MODEL = {"floor": 9_692.0, "per_row": PER_ROW_STRUCTURAL,
+               "per_pass_const": PER_PASS_CONSTANT, "compute": COMPUTE,
+               "flush_rate": FLUSH_RATE}
+BOARD_MODEL_MESH = (12, 16)      # every coefficient was measured on this mesh
 BOARD_MODEL_CLOCK_MHZ = 111.1    # observed 107.5-111.1 across 7 builds
 # Measured, not fitted: the floor of one kernel invocation on this flow.
 MEASURED_INVOCATION_FLOOR = 10_000      # cycles, ~90 us; two near-null runs (#129)
 MODEL_DOMAIN = {"n_pass": (48, 192), "work": (150_528, 602_112), "n_mb": 4}
-# turnaround per emitted row, back-solved at the measured point
-TURNAROUND_PER_ROW = ((_COMPUTE_MEASURED - 1.0) * 602_112) / (192 * 56)   # 6.49
-
-# OUT-OF-SAMPLE ERROR, measured once. The only other routed design with a board
-# number is `systolic_s4`, 12x8 = 96 PEs: measured 1,696,152 cycles, this model
-# predicts 1,469,070 -- 13.4% low. It SHOULD be low, because s4 predates the
-# dual-port gather, the double-buffered drain and the weight pipelining that the
-# calibration design has, so the real 96-PE point carries costs this model has
-# already removed. 13.4% is therefore an upper bound on the error in a direction
-# we understand -- and it is the yardstick for whether a predicted gain is real.
-MODEL_OOS_ERROR = 0.134
-S4_CHECK = {"mesh": (12, 8), "measured": 1_696_152, "note": "systolic_s4, older generation"}
+# Out-of-sample error, measured once: this model predicts the 96-PE systolic_s4
+# (12x8) at 1,444,655 against 1,696,152 measured -- 14.8% low, in a direction we
+# understand, since s4 predates the dual gather, the double buffer and the
+# weight pipelining that the calibration design has. It is the yardstick for
+# whether a predicted gain is worth displacing a measured shape.
+MODEL_OOS_ERROR = 0.148
 
 def mesh_shapes(workload: dict, precision: str = "fp32",
                 allow_unmeasured: bool = False) -> list:
@@ -135,32 +143,28 @@ def mesh_shapes(workload: dict, precision: str = "fp32",
 
 
 def predict(rows: int, cols: int, workload: dict) -> dict:
-    """Board cycles for a mesh, from the measured model, decomposed per row.
+    """Board cycles for a mesh. Four terms, each with its own provenance above.
 
-        cycles = FIXED
-               + n_pass * (WEIGHT + EXPOSED * 22 * rows)      pass boundary
-               + MACs/PEs                                     the compute floor
-               + TURNAROUND * n_pass * P                      per-row turnaround
-
-    At 12x16 this reproduces the lumped fit exactly, by construction. Away from
-    rows=12 it is an EXTRAPOLATION of one calibration point, and away from
-    cols=16 it is worse than that -- nothing measured depends on cols at all, so
-    `cols_unmeasured` is reported rather than hidden.
+    The cols dependence is REAL and it comes from the flush: the drain holds one
+    accumulator per column, so the last, unhidden flush is n_pos*cols words.
+    That is why a wide shallow mesh is not free -- it shortens the psum chain
+    and lengthens the flush.
     """
     M, C, P, Q, R, S = (workload[k] for k in ("M", "C", "P", "Q", "R", "S"))
     pes = rows * cols
     macs = M * C * P * Q * R * S
     n_pass = (M // cols) * ((C * R * S) // rows)
+    n_pos = P * Q
     work = macs / pes
-    per_pass = WEIGHT_FETCH_PER_PASS + EXPOSED_FRACTION * PER_ROW_STRUCTURAL * rows
-    turnaround = TURNAROUND_PER_ROW * n_pass * P
-    cycles = BOARD_MODEL["fixed"] + per_pass * n_pass + work + turnaround
+    per_pass = PER_PASS_CONSTANT + PER_ROW_STRUCTURAL * rows
+    flush = n_pos * cols / FLUSH_RATE
+    cycles = BOARD_MODEL["floor"] + per_pass * n_pass + COMPUTE * work + flush
     lo, hi = MODEL_DOMAIN["n_pass"]
     in_domain = (lo <= n_pass <= hi) and (M // cols == MODEL_DOMAIN["n_mb"])
     return {"rows": rows, "cols": cols, "pes": pes, "n_pass": n_pass,
             "n_mb": M // cols, "in_model_domain": in_domain,
             "work": work, "floor": work, "cycles": cycles,
-            "per_pass": per_pass, "turnaround": turnaround,
+            "per_pass": per_pass, "flush": flush, "n_pos": n_pos,
             "ms": cycles / (BOARD_MODEL_CLOCK_MHZ * 1e6) * 1e3,
             "over_floor": cycles / work,
             "measured_shape": (rows, cols) == BOARD_MODEL_MESH,

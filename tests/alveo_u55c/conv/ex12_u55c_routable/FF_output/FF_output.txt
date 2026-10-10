@@ -39,16 +39,16 @@ Starting FactorFlow tiling optimization:
 [resource_model] THIS ARCHITECTURE CANNOT BE BUILT on the target device; every mapping in it scores 0.
 [resource_model]   LUT 424,130 > 391,104 (1.08x over, 30% routability ceiling)
 [resource_model] Choose a mesh with `python -m codegen.plan` instead of by hand.
-┌ Moving DRAM --M:8--> SARows
-│ Moving DRAM --Q:8--> SACols
-│ Moving SARows --M:2--> SACols
+┌ Moving DRAM --Q:8--> SACols
+│ Moving DRAM --M:2--> SACols
+│ Moving DRAM --M:4--> SARows
 └ Moving DRAM --S:3--> SARows
 No valid follow-up configuration, stopping, current Wart: 2.303e-09
 -- local search of memory levels --
 ┌ Moving DRAM --M:8--> OutRegister
 └ Moving DRAM --C:64--> BRAM
-┌ Moving DRAM --P:8--> BRAM
-└ Moving BRAM --C:16--> WRegister
+┌ Moving BRAM --C:16--> WRegister
+└ Moving DRAM --P:8--> BRAM
 ┌ Moving OutRegister --M:2--> BRAM
 └ Moving DRAM --R:3--> BRAM
 ┌ Moving WRegister --C:2--> BRAM
@@ -79,11 +79,11 @@ WRegister -----> C: 8, R: 3
 OutRegister ---> M: 8
 Compute -------
 
-Visited mappings: 6155
+Visited mappings: 6201
 
 Performed moves: 22
 
-Finished in: 12.302s
+Finished in: 13.186s
 
 Best mapping found with:
 	Wart: 3.987e-07

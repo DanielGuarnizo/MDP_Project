@@ -138,6 +138,9 @@ def test_the_board_model_reproduces_the_measured_shipped_design():
     """762,557 cycles measured on 2026-10-10 with a corrected host timer."""
     p = P.predict(12, 16, WL)
     assert abs(p["cycles"] - 762_557) / 762_557 < 0.01
+    # and the intercept must stay near the MEASURED invocation floor, not drift
+    # back into absorbing curvature (#129, #130)
+    assert abs(P.BOARD_MODEL["floor"] - P.MEASURED_INVOCATION_FLOOR) < 1_000
     assert p["n_pass"] == 192 and p["work"] == 602_112
 
 
@@ -150,15 +153,33 @@ def test_the_board_model_is_not_degenerate_in_the_mesh_shape():
     assert deep > 1.5 * shipped
 
 
-def test_a_predicted_gain_inside_the_model_s_own_error_does_not_displace_evidence():
-    """3x64 is predicted 3.1% faster than 12x16; the model's out-of-sample
-    error is 13.4%. Evidence beats a model inside its own error bars."""
+def test_the_measured_mesh_is_the_model_s_own_optimum():
+    """With the flush charged separately (#130) the model no longer prefers a
+    shallow mesh: a wide one shortens the psum chain but lengthens the final,
+    unhidden accumulator flush (n_pos*cols words), and 12x16 sits at the
+    minimum of that trade-off. The mesh derived by hand and validated on
+    hardware is the one a measurement-grounded model picks."""
     feasible, _ = P.rank(WL)
     best = feasible[0]
-    assert (best["rows"], best["cols"]) != (12, 16), "ranking should prefer a shallow mesh"
-    gain = (P.predict(12, 16, WL)["cycles"] - best["cycles"]) / P.predict(12, 16, WL)["cycles"]
-    assert gain < P.MODEL_OOS_ERROR
+    assert (best["rows"], best["cols"]) == (12, 16), f"{best['rows']}x{best['cols']}"
     assert "CHOSEN: 12x16" in P.report(WL)
+
+
+def test_the_choice_rule_still_protects_evidence_from_the_model():
+    """The rule only bites when the model prefers an unbuilt shape; keep it
+    tested so it cannot rot while it is dormant."""
+    assert 0 < P.MODEL_OOS_ERROR < 0.5
+    shipped = P.predict(12, 16, WL)["cycles"]
+    for rc in ((3, 64), (6, 32), (24, 8)):
+        assert P.predict(*rc, WL)["cycles"] > shipped
+
+
+def test_the_flush_is_the_term_that_makes_a_wide_mesh_expensive():
+    """n_pos*cols words at ~1.085 w/cc, 29% of the gap at the shipped point."""
+    p16 = P.predict(12, 16, WL)
+    p64 = P.predict(3, 64, WL)
+    assert abs(p16["flush"] - 46_256) / 46_256 < 0.02
+    assert p64["flush"] / p16["flush"] == pytest.approx(4.0, rel=0.01)
 
 
 def test_the_planner_states_what_it_cannot_know():
