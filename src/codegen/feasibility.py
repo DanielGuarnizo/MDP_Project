@@ -63,20 +63,24 @@ def in_mesh_pe_cost(precision: str = "fp32", allow_unmeasured: bool = False,
                     width_bits: dict = None):
     """LUT and DSP per PE *as built in a mesh*, which is what sizing needs.
 
-    A lone PE synthesises to 950 LUT (fp32, measured OOC), but the marginal cost
-    inside a mesh is 1,224.6 -- derived from the 4x4 and 8x8 routed designs. The
-    difference is the inter-PE FIFOs and wiring, which a lone PE does not have.
+    This used to add a positive "plumbing" term to the lone-PE figure, because
+    the old fit's marginal cost (1,224.6) was ABOVE the 950 LUT a single PE
+    synthesises to out of context. After refitting on the two designs that
+    actually routed the marginal cost is 833.9 -- BELOW the lone-PE figure --
+    and that is physical: OOC synthesis gives one PE its own I/O registers and
+    no sharing with neighbours, while inside a mesh the tools share and
+    optimise across the array. So there is no plumbing term to add; the
+    marginal in-mesh cost is simply what the routed designs measured.
 
-    Using the lone-PE figure to size a mesh under-counts by ~22% and produced a
-    budget the gate itself then rejected. ONE definition, used by both.
+    For a precision other than fp32 the marginal cost is scaled by the ratio of
+    lone-PE costs, since no mesh has been built at any other precision. That is
+    an inference on top of an inference, which is why `allow_unmeasured` has to
+    be passed to get it at all.
     """
-    width_bits = width_bits or {"fp32": 32, "fp16": 16, "int8": 8}
-    lut, dsp = pe_cost(precision, allow_unmeasured)
-    # Plumbing scales with datapath width (FIFOs and the delay line carry one
-    # operand), so derive it from the fp32 calibration and scale.
-    plumb_fp32 = CALIB["lut_per_pe"] - PE_COST["fp32"][0]
-    plumb = plumb_fp32 * (width_bits.get(precision, 32) / 32.0)
-    return lut + plumb, dsp
+    lut_lone, dsp = pe_cost(precision, allow_unmeasured)
+    if precision == "fp32":
+        return CALIB["lut_per_pe"], dsp
+    return CALIB["lut_per_pe"] * (lut_lone / PE_COST["fp32"][0]), dsp
 
 
 def pe_cost(precision: str = "fp32", allow_unmeasured: bool = False):

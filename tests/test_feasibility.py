@@ -21,8 +21,18 @@ def test_meshes_that_failed_to_route_are_rejected():
     # to call this out, or it would have waved that build through.
     assert not check(16, 16).feasible
     # The shipped arch_alveo_u55c_conv asks for 64x64 = 4,096 PEs.
+    #
+    # This used to assert `factor > 10`. That pinned an EXTRAPOLATION 21x beyond
+    # the largest design ever routed, so it was really asserting a property of
+    # the fitted slope rather than of the device: refitting on the two designs
+    # that actually routed (833.9 LUT/PE marginal, 2026-10-10) moved it to 9.27x
+    # while every measured outcome in this file stayed reproduced. What the gate
+    # must guarantee is a DECISIVE refusal with the right binding resource, so
+    # that is what is asserted.
     v = check(64, 64)
-    assert not v.feasible and v.factor > 10
+    assert not v.feasible
+    assert v.worst == "lut", f"the 4,096-lane design failed on WIRES, not DSP: {v.worst}"
+    assert v.factor > 5, f"refusal must be decisive, got {v.factor:.2f}x"
 
 
 def test_capacity_alone_is_not_enough():

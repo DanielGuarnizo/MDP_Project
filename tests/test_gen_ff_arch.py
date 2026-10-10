@@ -15,7 +15,13 @@ def test_one_cost_definition_shared_by_sizing_and_checking():
     budget = max_pes()
     v = check(*choose_mesh(budget))
     assert v.feasible, v
-    assert abs(lut - 1224.6) < 1.0
+    # One definition, used by both sizing and checking -- that is what this test
+    # is for. The VALUE moved from 1,224.6 to 833.9 when CALIB was refitted on
+    # the two designs that actually routed (2026-10-10), so pin the identity
+    # rather than the number, and keep the number where it is measured.
+    from codegen.feasibility import CALIB
+    assert lut == CALIB["lut_per_pe"], "sizing and checking must use ONE definition"
+    assert dsp == 4
 
 
 def test_generated_mesh_always_passes_the_gate():
@@ -140,20 +146,28 @@ def test_extrapolation_beyond_the_largest_routed_design_is_flagged():
 def test_calibration_is_checked_against_the_one_design_we_measured():
     """Records the gap rather than hiding it.
 
-    CALIB is fitted from 16->64 PE designs of the previous generation; the current
-    one measures 182,813 LUT at 96 PEs. The fit under-predicts by ~17%. This test
-    pins that number so a refit (plan step B1) visibly changes it, and so the gap
-    cannot quietly grow.
+    CALIB WAS fitted from 16->64 PE designs of the previous generation and
+    under-predicted the 96-PE design by ~17%. It was refitted on 2026-10-10
+    (BOTTLENECK_LOG #128) on the two designs of the current generation that
+    actually routed -- 96 and 192 PEs -- so it now reproduces BOTH exactly, and
+    this test does what its own failure message asked: tightens the bound.
+
+    A fit that cannot reproduce its own evidence is not a model, so the bound is
+    now 1%, and every point in MEASURED_ROUTED is checked rather than one.
     """
     from codegen.feasibility import CALIB, MEASURED_ROUTED
-    pes = 96
-    predicted = CALIB["lut_fixed"] + pes * CALIB["lut_per_pe"]
-    measured = MEASURED_ROUTED[pes]["lut"]
-    err = (measured - predicted) / measured
-    assert 0.10 < err < 0.25, (
-        f"calibration error vs the measured design is now {100*err:.0f}%, not ~17%. "
-        "If B1 refit it, tighten this bound; if it grew, the fit is drifting.")
-    assert MEASURED_ROUTED[pes]["bram"] == 0 and MEASURED_ROUTED[pes]["uram"] == 0
+    for pes, m in MEASURED_ROUTED.items():
+        predicted = CALIB["lut_fixed"] + pes * CALIB["lut_per_pe"]
+        err = abs(m["lut"] - predicted) / m["lut"]
+        assert err < 0.01, (
+            f"{pes} PEs ({m['design']}): CALIB predicts {predicted:,.0f} LUT against "
+            f"{m['lut']:,} measured, {100*err:.1f}% off. The fit must reproduce its "
+            "own evidence; if a new point was added, refit rather than widen this.")
+    # The 96-PE design's accumulators were LUTRAM, the 192-PE design's are BRAM.
+    # A per-PE BRAM fit cannot describe both, which is why the gate models the
+    # arrays the generator emits instead (feasibility.drain_bram_tiles).
+    assert MEASURED_ROUTED[96]["bram"] == 0 and MEASURED_ROUTED[96]["uram"] == 0
+    assert MEASURED_ROUTED[192]["bram"] == 326
 
 
 def test_a_committed_architecture_describes_the_validated_hardware():
