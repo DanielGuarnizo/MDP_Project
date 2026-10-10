@@ -135,16 +135,19 @@ mapping choices until the hardware cycle counter exists.
 
 ## 4. Work items, ordered, each independently testable
 
+**STATUS 2026-10-10 17:xx — W1, W2, W4, W6, W7, W8 DONE and committed; W3 done and it
+turned out to be free; W5 done in closed form. See BOTTLENECK_LOG #129.**
+
 | # | change | files | risk |
 |---|---|---|---|
-| **W1** | Make `FactorFlow/resource_model.py` a **thin adapter** over `codegen.feasibility`: delete `U55C`, `LUT_PER_PE_*`, `DSP_PER_FP32_MUL`, `FF_PER_PE_*`, `DEFAULT_HEADROOM`; import `DEVICE`, `PE_COST`, `CALIB`, `ROUTABLE_LUT_FRACTION`. Keep the `pe_to_pe` interconnect *shape*, which ours lacks. | `resource_model.py` | low, mechanical |
-| **W2** | Refit `CALIB` on the current generation; add the 192-PE `MEASURED_ROUTED` point; add **FF/registers** as a fourth gated resource (measured 1,672/PE, the model says 486). | `feasibility.py` | low |
-| **W3** | Cost on-chip memory for real: pass `on_chip_operands = cols*2*n_pos (+ mirror if enabled)`, fix RAMB36 to 1,152 fp32 words, and fix the BRAM under-prediction (254 vs 326). Then either **declare the drain accumulator as a `MemLevel`** or record in the arch why it is deliberately hidden. | `feasibility.py`, `gen_ff_arch.py`, arch files | medium — changes what FF tiles |
-| **W4** | Turn the penalty into a **hard constraint**: `Arch.feasible()` consulted in the mappers' candidate acceptance; soft penalty demoted to a tiebreaker; `RESOURCE_FEASIBILITY_IN_WART` defaults **True**; the `try/except` removed. | `model.py`, `mappers/*`, `settings.py` | medium — touches the search loop |
-| **W5** | **Search the mesh.** Enumerate `(rows, cols)` with `rows \| C*R*S`, `cols \| M`, `rows*cols <= budget(precision)`; run FF per candidate; rank on the **board** model. Promote the free-mesh search already in `gen_ff_arch.py` (it independently picks 12x16) to the entry point. | new `codegen/plan.py` | medium |
-| **W6** | Add `board_latency(mapping)` = `55,964 + 180.5*n_pass + 1.1159*work`, flagged that the intercept is contaminated, and rank candidates on it instead of `Wart`. Keep `Wart`/EDP for energy questions only — `value_access_energy` is still a 65 nm SRAM placeholder, so **energy numbers are not trustworthy**. | `codegen/plan.py`, `model.py` | low |
-| **W7** | **One entry point:** `python -m codegen.plan --config config.json` prints the chosen mesh, the mapping, a resource verdict with provenance per line, the predicted board cycles, and writes `arch.py` + `FF_output.txt` + `provenance.json` that `mk_deploy.sh` consumes directly — replacing its hardcoded f-string (#127's remaining plumbing). | new + `mk_deploy.sh` | low |
-| **W8** | Tests that pin the whole chapter: (a) `arch_alveo_u55c_conv`'s 4,096 lanes **must be refused**; (b) for ex12/fp32 the planner **must** return 12x16/192 PEs and the shipped mapping; (c) resource prediction within 10% of every `MEASURED_ROUTED` point; (d) int8 refused without the override; (e) a level whose bandwidth exceeds its size refused; (f) `rows \| C*R*S` and `cols \| M` hold for every returned mapping. | `tests/test_ff_feasibility.py` | low |
+| **W1** [DONE `575b5c3`] | Make `FactorFlow/resource_model.py` a **thin adapter** over `codegen.feasibility`: delete `U55C`, `LUT_PER_PE_*`, `DSP_PER_FP32_MUL`, `FF_PER_PE_*`, `DEFAULT_HEADROOM`; import `DEVICE`, `PE_COST`, `CALIB`, `ROUTABLE_LUT_FRACTION`. Keep the `pe_to_pe` interconnect *shape*, which ours lacks. | `resource_model.py` | low, mechanical |
+| **W2** [DONE `ab73b9a`] | Refit `CALIB` on the current generation; add the 192-PE `MEASURED_ROUTED` point; add **FF/registers** as a fourth gated resource (measured 1,672/PE, the model says 486). | `feasibility.py` | low |
+| **W3** [DONE `d38100f` — and it changes nothing in the mapping] | Cost on-chip memory for real: pass `on_chip_operands = cols*2*n_pos (+ mirror if enabled)`, fix RAMB36 to 1,152 fp32 words, and fix the BRAM under-prediction (254 vs 326). Then either **declare the drain accumulator as a `MemLevel`** or record in the arch why it is deliberately hidden. | `feasibility.py`, `gen_ff_arch.py`, arch files | medium — changes what FF tiles |
+| **W4** [DONE `575b5c3` — gate off fills 4,096 PEs, gate on fills 96] | Turn the penalty into a **hard constraint**: `Arch.feasible()` consulted in the mappers' candidate acceptance; soft penalty demoted to a tiebreaker; `RESOURCE_FEASIBILITY_IN_WART` defaults **True**; the `try/except` removed. | `model.py`, `mappers/*`, `settings.py` | medium — touches the search loop |
+| **W5** [DONE `ab73b9a` — closed form, no FF run per candidate] | **Search the mesh.** Enumerate `(rows, cols)` with `rows \| C*R*S`, `cols \| M`, `rows*cols <= budget(precision)`; run FF per candidate; rank on the **board** model. Promote the free-mesh search already in `gen_ff_arch.py` (it independently picks 12x16) to the entry point. | new `codegen/plan.py` | medium |
+| **W6** [DONE `ab73b9a`] | Add `board_latency(mapping)` = `55,964 + 180.5*n_pass + 1.1159*work`, flagged that the intercept is contaminated, and rank candidates on it instead of `Wart`. Keep `Wart`/EDP for energy questions only — `value_access_energy` is still a 65 nm SRAM placeholder, so **energy numbers are not trustworthy**. | `codegen/plan.py`, `model.py` | low |
+| **W7** [DONE `ab73b9a` + mk_deploy.sh] | **One entry point:** `python -m codegen.plan --config config.json` prints the chosen mesh, the mapping, a resource verdict with provenance per line, the predicted board cycles, and writes `arch.py` + `FF_output.txt` + `provenance.json` that `mk_deploy.sh` consumes directly — replacing its hardcoded f-string (#127's remaining plumbing). | new + `mk_deploy.sh` | low |
+| **W8** [DONE `ab73b9a` — 16 + 3 tests] | Tests that pin the whole chapter: (a) `arch_alveo_u55c_conv`'s 4,096 lanes **must be refused**; (b) for ex12/fp32 the planner **must** return 12x16/192 PEs and the shipped mapping; (c) resource prediction within 10% of every `MEASURED_ROUTED` point; (d) int8 refused without the override; (e) a level whose bandwidth exceeds its size refused; (f) `rows \| C*R*S` and `cols \| M` hold for every returned mapping. | `tests/test_ff_feasibility.py` | low |
 
 **Order:** W1+W2 first (they make everything downstream honest and are nearly free), then W8(c,d,e)
 to lock the calibration, then W4, then W5+W6+W7, then W3 last because it changes what FF tiles and
@@ -176,3 +179,33 @@ of an f-string; and `tests/test_ff_feasibility.py` fails if any of that regresse
 
 At that point "FF proposes a feasible mapping" is a property of the toolchain, enforced on every run,
 rather than a fact that happened to be true once for one mesh on 2026-10-10.
+
+
+---
+
+## Outcome (2026-10-10)
+
+Done, and recorded in BOTTLENECK_LOG #129:
+
+- **W1** one resource model. `FactorFlow/resource_model.py` imports `codegen.feasibility`; its own
+  copy had been 0.50x on LUT, 0.46x on DSP, 0.29x on registers and 0 on BRAM.
+- **W2** refit on the two designs that routed; it now reproduces both exactly, and registers are
+  gated for the first time (1,672/PE measured against FF's 486).
+- **W3** the drain's accumulator is declared, and the experiment that justified doing it also showed
+  it is **free**: same mesh, same spatial mapping, `C:16, P:56, Q:56` move one level down and fill
+  the level to exactly its declared capacity.
+- **W4** hard constraint, demonstrated on `arch_alveo_u55c_conv`: gate off the mapper fills 4,096
+  PEs and reports success; gate on it fills 96 and names the binding resource.
+- **W5/W6/W7** `codegen.plan` ranks meshes in closed form on the board model, refuses to let a
+  predicted gain inside the model's own 13.4% error displace the measured shape, and `mk_deploy.sh`
+  gates before writing and records the prediction in `provenance.json`.
+- **W8** 19 tests.
+
+**One item on the "what this will still not do" list moved.** The fixed term is no longer suspected
+XRT overhead: measured directly, the per-invocation floor is ~10,000 cycles (~90 us), so the
+55,964-cycle intercept is curvature from the missing `n_mb` term, not launch cost. `plan.py` carries
+the validity domain explicitly.
+
+**Still open:** int8/fp16 inferred (one OOC PE synthesis each); the clock unpredictable; energy
+untrustworthy; and every coefficient from one mesh — building the planner's runner-up, 3x64, is the
+experiment that would calibrate the cols direction.
