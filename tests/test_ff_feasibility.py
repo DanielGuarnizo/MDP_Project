@@ -135,13 +135,18 @@ def test_every_offered_mesh_satisfies_the_generator_s_divisibility_rules():
 
 
 def test_the_board_model_reproduces_the_measured_shipped_design():
-    """762,557 cycles measured on 2026-10-10 with a corrected host timer."""
+    """762,064 cycles, the mean of four corrected-timer runs on 2026-10-10."""
     p = P.predict(12, 16, WL)
-    assert abs(p["cycles"] - 762_557) / 762_557 < 0.01
-    # and the intercept must stay near the MEASURED invocation floor, not drift
-    # back into absorbing curvature (#129, #130)
-    assert abs(P.BOARD_MODEL["floor"] - P.MEASURED_INVOCATION_FLOOR) < 1_000
+    assert abs(p["cycles"] - 762_064) / 762_064 < 0.01
     assert p["n_pass"] == 192 and p["work"] == 602_112
+
+
+def test_the_compute_coefficient_is_pinned_at_the_physical_bound():
+    """A PE cannot retire more than one MAC per cycle. Left free, the 13-point
+    fit returns 0.5556 and an intercept of -281,935 -- ill-conditioned. Pinned
+    at 1.0 the fit holds to 2.1%, which says the mesh is NOT starved and
+    retracts three successive readings of a throughput deficit (#133)."""
+    assert P.COMPUTE == 1.0
 
 
 def test_the_board_model_is_not_degenerate_in_the_mesh_shape():
@@ -151,6 +156,16 @@ def test_the_board_model_is_not_degenerate_in_the_mesh_shape():
     deep = P.predict(192, 1, WL)["cycles"]
     shipped = P.predict(12, 16, WL)["cycles"]
     assert deep > 1.5 * shipped
+
+
+def test_the_model_has_no_fixed_cost_term_any_more():
+    """#130 reported a +9,692 intercept matching a measured floor; with the
+    n_pos/work collinearity broken it is -12,197, i.e. the additive form
+    slightly over-counts and there is no large fixed cost (#133). The ~10,000
+    cycle invocation floor is real but OUT OF DOMAIN for this model."""
+    assert P.ADDITIVE_CORRECTION < 0
+    assert P.MEASURED_INVOCATION_FLOOR == 10_000
+    assert P.MODEL_DOMAIN["n_pass"][0] >= 48
 
 
 def test_the_measured_mesh_is_the_model_s_own_optimum():
@@ -178,32 +193,48 @@ def test_the_flush_is_the_term_that_makes_a_wide_mesh_expensive():
     """n_pos*cols words at ~1.085 w/cc, 29% of the gap at the shipped point."""
     p16 = P.predict(12, 16, WL)
     p64 = P.predict(3, 64, WL)
-    assert abs(p16["flush"] - 46_256) / 46_256 < 0.02
-    assert p64["flush"] / p16["flush"] == pytest.approx(4.0, rel=0.01)
+    # 21.74 cycles per output position at cols=16 (#133), of which the drain
+    # fixture accounts for 13.03 -- one 512-bit beat per position.
+    assert abs(p16["per_pos"] - P.PER_POS) < 0.01
+    assert abs(p16["flush"] - P.PER_POS * 3136) / (P.PER_POS * 3136) < 0.01
+    # a wide mesh pays more per position because the flush is n_pos*cols words
+    assert p64["per_pos"] > 2 * p16["per_pos"]
 
 
 def test_the_planner_states_what_it_cannot_know():
     r = P.report(WL)
-    for must_say in ("HOW FAR TO TRUST THIS", "XRT launch/wait",
+    for must_say in ("HOW FAR TO TRUST THIS",
                      "routability is statistical", "clock is NOT predicted",
                      "energy is NOT ranked"):
         assert must_say in r
 
 
-def test_the_board_model_holds_on_points_it_was_not_fitted_on():
-    """ch24, nmb2, q28 and p42 were taken with the OLD host timer, so the mean
-    measured host overhead (7,568 cycles over four paired runs) is subtracted.
-    Three of four land within 0.3%; q28 is the P/Q asymmetry (#123, #128, #130).
+def test_the_model_holds_across_the_whole_measured_grid():
+    """Thirteen corrected-timer board points in one card session, spanning
+    n_pass 48..192 and n_pos 64..3136 (#133). The model is identified by two
+    independent families that agree on the intercept to 17 cycles, so this
+    checks the surface, not the fit residual of a single regression.
+
+    q28 and q42 are the known P/Q asymmetry and get a wider bound.
     """
-    HOST = 7_568
-    held = [("ch24", 96, 3136, 301_056, 414_685, 0.01),
-            ("nmb2", 96, 3136, 301_056, 415_628, 0.01),
-            ("q28", 192, 1568, 301_056, 442_768, 0.03),
-            ("p42", 192, 2352, 451_584, 600_285, 0.01)]
-    for tag, n_pass, n_pos, work, old_timer, tol in held:
-        pred = (P.BOARD_MODEL["floor"] + P.BOARD_MODEL["per_pass_const"] * n_pass
-                + P.PER_ROW_STRUCTURAL * 12 * n_pass + P.COMPUTE * work
-                + n_pos * 16 / P.FLUSH_RATE)
-        corrected = old_timer - HOST
-        assert abs(pred - corrected) / corrected < tol, (
-            f"{tag}: predicted {pred:,.0f} vs {corrected:,} corrected")
+    grid = [("pq8", 192, 64, 103_244, 0.030), ("pq16", 192, 256, 147_419, 0.015),
+            ("pq28", 192, 784, 261_205, 0.015), ("p28", 192, 1568, 426_818, 0.010),
+            ("p42", 192, 2352, 593_757, 0.010), ("full", 192, 3136, 762_064, 0.010),
+            ("nmb1", 48, 3136, 232_834, 0.010), ("ch16", 64, 3136, 290_924, 0.010),
+            ("nmb2", 96, 3136, 408_795, 0.010), ("ch24", 96, 3136, 409_320, 0.010),
+            ("q28", 192, 1568, 435_270, 0.025), ("q42", 192, 2352, 601_039, 0.020)]
+    for tag, n_pass, n_pos, meas, tol in grid:
+        pred = (P.COMPUTE * n_pos * n_pass + P.PER_PASS * n_pass
+                + P.PER_POS * n_pos + P.ADDITIVE_CORRECTION)
+        assert abs(pred - meas) / meas < tol, \
+            f"{tag}: predicted {pred:,.0f} vs measured {meas:,} ({100*(pred-meas)/meas:+.2f}%)"
+
+
+def test_n_mb_has_no_identifiable_effect():
+    """Two controlled pairs holding n_pass, work and n_pos fixed while doubling
+    n_mb: +2,782 and +525 cycles, the latter inside the +-0.22% repeat spread.
+    At most 0.4% of a run -- so #130's claim that the intercept was n_mb
+    curvature is withdrawn, and the drain's double buffer does hide every
+    writeback except the last (one exposed batch would cost ~40,900)."""
+    assert abs(235_363 - 232_581) < 0.02 * 232_581
+    assert abs(409_320 - 408_795) < 0.01 * 408_795

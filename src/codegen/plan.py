@@ -61,61 +61,65 @@ from .feasibility import (DEVICE, CALIB, PE_COST, PLATFORM_LUT, PLATFORM_FF,
 #     work 150k..602k, P and Q swept 28..56.
 # Inside it the model holds to 0.5%. At n_pass=1 it over-predicts 4.7x. Ranking
 # meshes for the full workload is inside the domain; anything small is not.
-# ── The board model, four terms (BOTTLENECK_LOG #130) ─────────────────────
+# ── The board model (BOTTLENECK_LOG #133) ─────────────────────────────────
 #
-#   cycles = FLOOR + per_pass(rows)*n_pass + COMPUTE*work + n_pos*cols/FLUSH_RATE
+#   cycles = work + PER_PASS*n_pass + PER_POS*n_pos + ADDITIVE_CORRECTION
 #
-# The 3-term fit of #128 was wrong in two ways, both now fixed:
+# IDENTIFIED, not merely fitted. #130's coefficients were an artifact: every
+# point in that dataset had n_pos in {1568, 2352, 3136}, and `work = n_pos *
+# n_pass` exactly, so n_pos was collinear with work and the whole flush term was
+# being identified by two near-null runs two decades outside the domain. Adding
+# three board points at n_pass=192 with small output tiles (P=Q=8, 16, 28) made
+# the (n_pos, n_pass) grid two-dimensional, and then TWO INDEPENDENT FAMILIES
+# fitted separately agree on the intercept to 17 cycles out of 12,200:
 #
-# 1. DEGENERATE IN THE MESH SHAPE. n_pass = M*C*R*S/PEs, so every 192-PE mesh
-#    scored identically and ranking picked 192x1 -- a 192-deep psum chain -- on
-#    iteration order. The per-pass term is decomposed per mesh ROW instead.
-# 2. A 55,964-cycle INTERCEPT THAT DOES NOT EXIST. Adding a term in n_pos (the
-#    output tile, P*Q) collapses it to 9,692 -- which independently matches the
-#    MEASURED per-invocation floor of ~10,000 cycles from two near-null runs
-#    (11,840 and 9,627 cycles, #129). Fitted on the four large board points it
-#    holds to 0.22%, against 9.2% for the 3-term form.
+#   n_pass=192 family, overhead vs n_pos : slope 21.74/position, F = -12,205
+#   n_pos=3136 family, overhead vs n_pass: slope 541.3/pass,     F = -12,188
 #
-# TERM BY TERM, with provenance:
+# COMPUTE IS PINNED AT 1.0 and the fit holds to 2.1% over 13 points, so **the
+# mesh retires 1.000 MAC/PE/cycle and is not starved at all**. Left free the fit
+# returns 0.5556 -- below the physical bound of one MAC per PE per cycle, i.e.
+# ill-conditioned. Check a coefficient against physics before quoting it.
+# This retracts three successive readings of a starved mesh (#123's 1.108,
+# #128's 43.5% deficit, #130's residual 14.3%): all were overhead that scales
+# with work being charged to the mesh.
 #
-#   FLOOR 9,692     XRT start()/wait(). MEASURED directly, twice, and recovered
-#                   independently by this fit. ~90 us.
-#   per_pass        22*rows + 157.5. The rows part is mechanism: psum-chain fill
-#                   19 (fp_mac latency, instrumented #122) + S_LANE 2 + S_WPUSH
-#                   1 (feeder profiler, exact, #125). The 157.5 constant holds
-#                   the 16.5-cycle weight fetch (preload A/B, #128) and 141
-#                   cycles per pass that are measured but NOT attributed.
-#   COMPUTE 1.038   the mesh retires 0.963 MAC/PE/cycle. NOTE this replaces the
-#                   1.1159 of #128: once the flush is charged separately the
-#                   apparent throughput deficit falls from 11.6% to 3.8%, so
-#                   "the mesh is starved" was partly the drain's final flush
-#                   being attributed to compute.
-#   FLUSH_RATE 1.085 words/cycle. The drain is double-buffered (#120), so every
-#                   accumulator flush is hidden behind the next pass EXCEPT THE
-#                   LAST, which has nothing after it. The exposed cost is one
-#                   buffer, n_pos*cols = 50,176 words at 12x16, and the fitted
-#                   14.75 cycles per output position is 16/14.75 = 1.085 words
-#                   per cycle -- about HALF the dual-port gather's 2 w/cc.
-#                   46,256 cycles at the shipped point, 29% of the whole gap.
-PE_LAT = 19                                  # fp_mac latency, instrumented
-PER_ROW_STRUCTURAL = PE_LAT + 2 + 1          # 22 cycles per mesh row per pass
-PER_PASS_CONSTANT = 157.5                    # 16.5 weight fetch + 141 unattributed
-WEIGHT_FETCH_PER_PASS = 16.5                 # measured, #128
-COMPUTE = 1.0380
-FLUSH_RATE = 1.085                           # words/cycle on the final, exposed flush
-BOARD_MODEL = {"floor": 9_692.0, "per_row": PER_ROW_STRUCTURAL,
-               "per_pass_const": PER_PASS_CONSTANT, "compute": COMPUTE,
-               "flush_rate": FLUSH_RATE}
-BOARD_MODEL_MESH = (12, 16)      # every coefficient was measured on this mesh
-BOARD_MODEL_CLOCK_MHZ = 111.1    # observed 107.5-111.1 across 7 builds
-# Measured, not fitted: the floor of one kernel invocation on this flow.
-MEASURED_INVOCATION_FLOOR = 10_000      # cycles, ~90 us; two near-null runs (#129)
-MODEL_DOMAIN = {"n_pass": (48, 192), "work": (150_528, 602_112), "n_mb": 4}
-# Out-of-sample error, measured once: this model predicts the 96-PE systolic_s4
-# (12x8) at 1,444,655 against 1,696,152 measured -- 14.8% low, in a direction we
-# understand, since s4 predates the dual gather, the double buffer and the
-# weight pipelining that the calibration design has. It is the yardstick for
-# whether a predicted gain is worth displacing a measured shape.
+# TERM BY TERM:
+#   PER_PASS 541.3   pass-boundary cost, 65.0% of the gap. Only 280.5 is
+#                    attributed: 228 psum-chain fill (12 rows x fp_mac latency
+#                    19, instrumented #122) + 24 S_LANE + 12 S_WPUSH (feeder
+#                    profiler, exact, #125) + 16.5 weight fetch (preload A/B,
+#                    #128). **261 cycles/pass, ~50,000 total, is UNEXPLAINED**
+#                    and is the largest unknown in the design.
+#   PER_POS 21.74    per output position, 42.6% of the gap. The drain fixture
+#                    accounts for 13.03 of it -- one 512-bit beat per position,
+#                    since 16 columns is exactly 16 words (#131). The remaining
+#                    ~8.7 does not scale with n_mb and is unattributed.
+#   CORRECTION       -12,197. NEGATIVE, so there is no large fixed cost; the
+#                    additive form over-counts slightly at the corners. It says
+#                    nothing about the near-null regime, where the measured
+#                    floor is ~10,000 cycles (#129) -- out of domain.
+#
+# n_mb has NO identifiable effect: two controlled pairs holding n_pass, work and
+# n_pos fixed while doubling n_mb cost +2,782 and +525 cycles (the latter inside
+# noise), at most 0.4% of a run. That also confirms the flush mechanism -- if
+# each extra batch exposed a whole writeback it would cost ~40,900.
+PER_PASS = 541.3
+PER_POS = 21.74
+ADDITIVE_CORRECTION = -12_197.0
+COMPUTE = 1.0                      # pinned: a PE cannot exceed 1 MAC/cycle
+PE_LAT = 19                        # fp_mac latency, instrumented
+PER_ROW_STRUCTURAL = PE_LAT + 2 + 1    # 22/row/pass, the attributed part
+WEIGHT_FETCH_PER_PASS = 16.5
+FLUSH_CYCLES_PER_BEAT = 13.03      # drain fixture, one beat per output position
+BOARD_MODEL = {"per_pass": PER_PASS, "per_pos": PER_POS,
+               "correction": ADDITIVE_CORRECTION, "compute": COMPUTE}
+BOARD_MODEL_MESH = (12, 16)        # every coefficient measured on this mesh
+BOARD_MODEL_CLOCK_MHZ = 111.1      # observed 107.5-111.1 across 8 builds
+MEASURED_INVOCATION_FLOOR = 10_000 # cycles, ~90 us; two near-null runs (#129)
+MODEL_DOMAIN = {"n_pass": (48, 192), "n_pos": (64, 3136)}
+# Out-of-sample: predicts the 96-PE systolic_s4 (12x8) low, in a direction we
+# understand (s4 predates the dual gather, double buffer and weight pipelining).
 MODEL_OOS_ERROR = 0.148
 
 def mesh_shapes(workload: dict, precision: str = "fp32",
@@ -143,12 +147,12 @@ def mesh_shapes(workload: dict, precision: str = "fp32",
 
 
 def predict(rows: int, cols: int, workload: dict) -> dict:
-    """Board cycles for a mesh. Four terms, each with its own provenance above.
+    """Board cycles for a mesh. See the #133 block above for identification.
 
-    The cols dependence is REAL and it comes from the flush: the drain holds one
-    accumulator per column, so the last, unhidden flush is n_pos*cols words.
-    That is why a wide shallow mesh is not free -- it shortens the psum chain
-    and lengthens the flush.
+    The `cols` dependence is real and comes from the drain: it holds one
+    accumulator per column, so the last unhidden flush is n_pos*cols words. The
+    `rows` dependence is the psum-chain fill, 22 cycles per row per pass. Those
+    pull opposite ways, which is why a mesh shape has an optimum at all.
     """
     M, C, P, Q, R, S = (workload[k] for k in ("M", "C", "P", "Q", "R", "S"))
     pes = rows * cols
@@ -156,15 +160,22 @@ def predict(rows: int, cols: int, workload: dict) -> dict:
     n_pass = (M // cols) * ((C * R * S) // rows)
     n_pos = P * Q
     work = macs / pes
-    per_pass = PER_PASS_CONSTANT + PER_ROW_STRUCTURAL * rows
-    flush = n_pos * cols / FLUSH_RATE
-    cycles = BOARD_MODEL["floor"] + per_pass * n_pass + COMPUTE * work + flush
+    # per-pass: the attributed rows-dependent part, plus the unattributed
+    # remainder measured at rows=12. Scaling the remainder is an assumption the
+    # board has NOT tested -- flagged via rows_extrapolated.
+    per_pass = PER_PASS + PER_ROW_STRUCTURAL * (rows - BOARD_MODEL_MESH[0])
+    # per-position: the flush is one beat per (position, 16 columns), so it
+    # scales with cols/16; the unattributed ~8.7 is held constant.
+    flush = FLUSH_CYCLES_PER_BEAT * (cols / 16.0)
+    per_pos = flush + (PER_POS - FLUSH_CYCLES_PER_BEAT)
+    cycles = (COMPUTE * work + per_pass * n_pass + per_pos * n_pos
+              + ADDITIVE_CORRECTION)
     lo, hi = MODEL_DOMAIN["n_pass"]
-    in_domain = (lo <= n_pass <= hi) and (M // cols == MODEL_DOMAIN["n_mb"])
     return {"rows": rows, "cols": cols, "pes": pes, "n_pass": n_pass,
-            "n_mb": M // cols, "in_model_domain": in_domain,
+            "n_mb": M // cols, "in_model_domain": lo <= n_pass <= hi,
             "work": work, "floor": work, "cycles": cycles,
-            "per_pass": per_pass, "flush": flush, "n_pos": n_pos,
+            "per_pass": per_pass, "per_pos": per_pos, "flush": per_pos * n_pos,
+            "n_pos": n_pos,
             "ms": cycles / (BOARD_MODEL_CLOCK_MHZ * 1e6) * 1e3,
             "over_floor": cycles / work,
             "measured_shape": (rows, cols) == BOARD_MODEL_MESH,
@@ -278,11 +289,15 @@ def report(workload: dict, precision: str = "fp32",
         "  * the model has NO term for the P/Q asymmetry: measured in two exact swap pairs, twice",
         "    each, reducing Q instead of P costs 1.2-2.1% (#130). It is sub-linear in the extra rows,",
         "    so it is a partial-hiding effect and not a rate. Expect ~2% optimism at small Q.",
-        f"  * the model's VALIDITY DOMAIN is n_mb=4, n_pass {MODEL_DOMAIN['n_pass'][0]}-"
-        f"{MODEL_DOMAIN['n_pass'][1]}, work {MODEL_DOMAIN['work'][0]:,}-{MODEL_DOMAIN['work'][1]:,}.",
-        f"    Inside it the fit holds to 0.5%; at n_pass=1 it over-predicts 4.7x, because the",
-        f"    55,964 intercept is curvature (an n_mb effect), not a startup cost. The MEASURED",
-        f"    per-invocation floor is {MEASURED_INVOCATION_FLOOR:,} cycles (~90 us of XRT start/wait).",
+        f"  * VALIDITY DOMAIN n_pass {MODEL_DOMAIN['n_pass'][0]}-{MODEL_DOMAIN['n_pass'][1]}, "
+        f"n_pos {MODEL_DOMAIN['n_pos'][0]}-{MODEL_DOMAIN['n_pos'][1]} -- 13 board points in one card",
+        "    session, identified by two independent families agreeing on the intercept to 17 cycles",
+        "    (#133). Max error 2.1%. Outside it, nothing: the per-invocation floor of "
+        f"{MEASURED_INVOCATION_FLOOR:,} cycles",
+        "    (#129) is a separate, directly measured quantity that this model does not contain.",
+        "  * COMPUTE is pinned at 1.0 because a PE cannot exceed one MAC/cycle. The mesh retires",
+        "    1.000 MAC/PE/cycle, so it is NOT starved -- that retracts #123, #128 and #130, which",
+        "    each read overhead-scaling-with-work as a throughput deficit.",
     ]
     if not best["in_model_domain"]:
         out += ["  * WARNING the chosen point is OUTSIDE the model's validity domain."]
