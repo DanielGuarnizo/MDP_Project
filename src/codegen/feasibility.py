@@ -22,10 +22,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 # ── Device (Vivado platform report for xcu55c-fsvh2892-2L-e) ────────────────
-DEVICE = {"lut": 1_303_680, "dsp": 9_024, "bram": 2_016, "uram": 960}
+DEVICE = {"lut": 1_303_680, "ff": 2_607_360, "dsp": 9_024, "bram": 2_016, "uram": 960}
 
 # The Vitis shell occupies this before our kernel gets anything.
 PLATFORM_LUT = 107_889        # "fixed" column of the in-shell routed reports
+PLATFORM_FF  = 136_116        # same column, CLB Registers
 
 # CAPACITY IS NOT ROUTABILITY. Measured on this device with this design style:
 #    4x4   total 161,241 LUT = 12.4%  -> routed in ~2 h
@@ -111,9 +112,17 @@ def pe_cost(precision: str = "fp32", allow_unmeasured: bool = False):
 # mesh now DERIVED rather than hand-picked, an optimistic calibration silently
 # authorises a build that cannot route -- which is how seven builds were lost.
 MEASURED_ROUTED = {
-    96: {"lut": 182_813, "dsp": 433, "bram": 0, "uram": 0,
+    96: {"lut": 182_813, "dsp": 433, "bram": 0, "uram": 0, "ff": None,
          "design": "12x8 systolic_nb_fix", "generation": "structural-drain+mapped-feeder",
          "note": "bit-exact on hardware 2026-10-02, 690.6 ms @ 104.6 MHz"},
+    # Added 2026-10-10 (BOTTLENECK_LOG #128). Kernel-only figures: the in-shell
+    # routed report's "fixed" column (107,889 LUT / 136,116 FF) is subtracted.
+    # BRAM is 323 RAMB36E2 + 6 RAMB18E2 and there are no FIFO primitives, so
+    # every tile is the drain's 32 accumulator arrays -- see ACC_BRAM below.
+    192: {"lut": 262_870, "dsp": 840, "bram": 326, "uram": 0, "ff": 321_160,
+          "design": "12x16 systolic_m16db", "generation": "dual-gather+double-buffered drain",
+          "note": "bit-exact 2026-10-10, 762,557 cc @ 111.1 MHz = 6.864 ms = 100.6x; "
+                  "94.8% of the routable LUT ceiling and it closed timing"},
 }
 LARGEST_ROUTED_PES = max(MEASURED_ROUTED)
 
@@ -138,12 +147,30 @@ def extrapolation_note(pes: int) -> str:
             f"from this generator generation before trusting it.")
 
 
+# REFITTED 2026-10-10 on the two designs of the CURRENT generation that routed
+# (#128). The previous fit came from 16->64-PE designs of the OLD generation
+# (Bambu drain, unmapped feeder) and under-predicted the 96-PE design by 17%,
+# which is why `extrapolation_note` existed to apologise for it.
+#
+#     96 PEs -> 182,813 kernel LUT,  433 DSP        (systolic_nb_fix)
+#    192 PEs -> 262,870 kernel LUT,  840 DSP        (systolic_m16db)
+#
+# Two points, so this is a line through the evidence and not a trend: the 96-PE
+# design also has less fixed logic (no dual gather, no double buffer), so the
+# intercept absorbs a generation difference as well as the feeder/drain/glue.
+# Say so rather than let the slope look like a law.
+_L96, _L192 = 182_813, 262_870
+_D96, _D192 = 433, 840
 CALIB = {
-    "lut_per_pe": (112_133 - 53_352) / (64 - 16),      # 1,224 LUT per FP32 PE
-    "lut_fixed":  53_352 - 16 * ((112_133 - 53_352) / (64 - 16)),  # feeder+drain+glue
-    "dsp_per_pe": 326 / 64,                             # 5.09, the conservative of the two
-    "bram_fixed": 219.5,                                # 4x4 routed; dominated by the drain accumulator
-    "bram_per_col": (231 - 219.5) / (8 - 4),            # accumulator grows with COLS
+    "lut_per_pe": (_L192 - _L96) / (192 - 96),         # 833.9 LUT per FP32 PE in-mesh
+    "lut_fixed":  _L96 - 96 * (_L192 - _L96) / (192 - 96),   # 102,758 feeder+drain+glue
+    "dsp_per_pe": (_D192 - _D96) / (192 - 96),         # 4.24 DSP per PE
+    "dsp_fixed":  _D96 - 96 * (_D192 - _D96) / (192 - 96),
+    # Registers, gated for the first time. 321,160 kernel FF at 192 PEs is
+    # 1,672/PE -- FactorFlow's resource_model said 486, 3.4x low. One point
+    # only, so no slope: charged as a flat per-PE rate.
+    "ff_per_pe":  321_160 / 192,
+    "ff_fixed":   0.0,
 }
 
 
@@ -160,7 +187,7 @@ class Verdict:
     def __str__(self) -> str:
         head = "FEASIBLE" if self.feasible else "INFEASIBLE"
         lines = [f"{head}: {self.pes} PEs"]
-        for r in ("dsp", "lut", "bram"):
+        for r in ("dsp", "lut", "ff", "bram"):
             if r in self.need:
                 n, h = self.need[r], self.have[r]
                 mark = "ok " if n <= h else "OVER"
@@ -171,57 +198,114 @@ class Verdict:
         return "\n".join(lines)
 
 
-def estimate(pes: int, cols: int) -> dict:
-    """Resource estimate for a `pes`-lane FP32 mesh with `cols` drain columns."""
+# ── On-chip memory, modelled from the ARRAYS THE GENERATOR EMITS ───────────
+# The old model was `219.5 + 2.88*(cols-4)`: no dependence on the output tile
+# or on whether the drain is double-buffered, so it happened to land near the
+# 12x16 design (254 vs 326) and would have been badly wrong for any other
+# workload. The arrays are known exactly -- `sdrain.v` declares
+# `cols * (2 if double-buffered else 1)` accumulators of `n_pos` words, with
+# `(* ram_style = "block" *)` -- so model those instead of fitting a line.
+#
+# A RAMB36 holds 36 Kb as 1024x36, so a 32-bit array of depth d needs
+# ceil(d/1024) tiles PER COPY. Vivado then replicates for ports: the
+# accumulator is written by the mesh, read to accumulate, and read again
+# through BOTH gather ports (#111), i.e. more than the two ports a RAMB36 has.
+# Measured on systolic_m16db: 323 RAMB36 + 6 RAMB18 for 16x2 arrays of 3,136
+# words = 323 / (16*2*ceil(3136/1024)) = 2.52 copies.
+ACC_PORT_REPLICATION = 323 / (16 * 2 * 4)   # 2.52, measured on systolic_m16db
+WORDS_PER_RAMB36_ROW = 1024                 # 1024x36 mode; 32 of 36 bits used
+
+def drain_bram_tiles(cols: int, n_pos: int, double_buffered: bool = True,
+                     block_ram: bool = True) -> float:
+    """BRAM tiles for the drain's partial-sum accumulators.
+
+    `block_ram=False` is the pre-#101 drain, whose accumulators were LUTRAM --
+    that is why the 96-PE routed design measures 0 BRAM and a per-PE BRAM fit
+    cannot describe both generations.
+    """
+    if not block_ram:
+        return 0.0
+    import math
+    copies = cols * (2 if double_buffered else 1)
+    return copies * math.ceil(n_pos / WORDS_PER_RAMB36_ROW) * ACC_PORT_REPLICATION
+
+
+def estimate(pes: int, cols: int, n_pos: int = 3136,
+             double_buffered: bool = True, block_ram_acc: bool = True) -> dict:
+    """Resource estimate for a `pes`-lane FP32 mesh with `cols` drain columns.
+
+    `n_pos` (= P*Q of the output tile) is a WORKLOAD property and the drain's
+    BRAM scales with it, so resource feasibility is mapping-dependent -- which
+    is precisely why the gate has to be reachable from inside the search.
+    """
     return {
         "lut":  CALIB["lut_fixed"] + CALIB["lut_per_pe"] * pes,
-        "dsp":  CALIB["dsp_per_pe"] * pes,
-        "bram": CALIB["bram_fixed"] + CALIB["bram_per_col"] * max(0, cols - 4),
+        "ff":   CALIB["ff_fixed"] + CALIB["ff_per_pe"] * pes,
+        "dsp":  CALIB["dsp_fixed"] + CALIB["dsp_per_pe"] * pes,
+        "bram": drain_bram_tiles(cols, n_pos, double_buffered, block_ram_acc),
     }
 
 
 def check(rows: int, cols: int, device: dict = None, routability: bool = True,
-          precision: str = "fp32", allow_unmeasured: bool = False) -> Verdict:
+          precision: str = "fp32", allow_unmeasured: bool = False,
+          n_pos: int = 3136, double_buffered: bool = True,
+          block_ram_acc: bool = True, _suggest: bool = True) -> Verdict:
     """Can a rows x cols FP32 systolic mesh be built AND routed on this device?
 
     `routability=True` applies the measured LUT ceiling rather than raw
     capacity. Without it the gate calls 32x32 feasible at 98.8% LUT, which no
     router would close -- the same mistake that cost 32 hours on v6 at 34.9%.
+
+    The ceiling is applied to LUT ONLY, because that is where it was measured
+    (designs at or above ~35% device LUT failed on WIRES). Registers, DSP and
+    BRAM are checked against raw capacity less the platform's share: no design
+    has ever failed on those here, so inventing a ceiling for them would be a
+    guess dressed as a measurement.
     """
     device = device or DEVICE
     pes = rows * cols
-    need = estimate(pes, cols)
+    need = estimate(pes, cols, n_pos, double_buffered, block_ram_acc)
     if precision != "fp32":
         lut_pe, dsp_pe = in_mesh_pe_cost(precision, allow_unmeasured)
         need = dict(need)
         need["lut"] = CALIB["lut_fixed"] + lut_pe * pes
-        need["dsp"] = dsp_pe * pes
+        need["dsp"] = CALIB["dsp_fixed"] + dsp_pe * pes
+        # Registers are not measured per precision. Scale the fp32 rate by the
+        # datapath width rather than pretend otherwise.
+        need["ff"] = CALIB["ff_per_pe"] * pes * (
+            {"fp32": 1.0, "fp16": 0.5, "int8": 0.25}.get(precision, 1.0))
     if routability:
         need = dict(need)
         need["lut"] += PLATFORM_LUT          # the kernel does not get the whole device
+        need["ff"] = need.get("ff", 0.0) + PLATFORM_FF
         device = dict(device)
         device["lut"] = DEVICE["lut"] * ROUTABLE_LUT_FRACTION
     over = {r: need[r] / device[r] for r in need if r in device}
     worst = max(over, key=over.get)
     v = Verdict(feasible=over[worst] <= 1.0, pes=pes, need=need,
                 have={r: device[r] for r in need}, worst=worst, factor=over[worst])
-    if not v.feasible:
-        budget = device[worst] - (CALIB["lut_fixed"] if worst == "lut" else 0)
-        per = CALIB[f"{worst}_per_pe"] if f"{worst}_per_pe" in CALIB else None
-        if per:
-            fits = int(budget / per)
-            side = int(fits ** 0.5)
-            v.notes.append(f"largest square mesh that fits: ~{side}x{side} = {side*side} PEs")
+    if not v.feasible and _suggest:
+        # Report the answer the gate itself would give, not a back-of-envelope
+        # division: the old version forgot the platform's LUT share and the
+        # fixed logic, and printed 18x18 where the gate says 14x14.
+        # `_suggest=False` inside the search breaks the check->search->check
+        # recursion this introduced the first time.
+        side = max_square_mesh(precision=precision, allow_unmeasured=allow_unmeasured,
+                               n_pos=n_pos, double_buffered=double_buffered,
+                               block_ram_acc=block_ram_acc)
+        v.notes.append(f"largest square mesh this gate accepts: {side}x{side} = {side*side} PEs")
     return v
 
 
-def max_square_mesh(device: dict = None) -> int:
-    """Largest NxN FP32 mesh the device can hold, by binary search on the gate."""
+def max_square_mesh(device: dict = None, precision: str = "fp32",
+                    allow_unmeasured: bool = False, **kw) -> int:
+    """Largest NxN mesh the device can hold, by binary search on the gate."""
     device = device or DEVICE
     lo, hi = 1, 256
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if check(mid, mid, device).feasible:
+        if check(mid, mid, device, precision=precision,
+                 allow_unmeasured=allow_unmeasured, _suggest=False, **kw).feasible:
             lo = mid
         else:
             hi = mid - 1
