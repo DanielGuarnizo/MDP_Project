@@ -1,0 +1,8 @@
+WARNING: running on a Python version without free-threading (GIL enabled), this program relies heavily on true multithreading, thus expect a severe performance hit with your current setup. Consider updating to Python 3.13t or newer.
+DRAM ----------> S: 3, C: 16, M: 4, Q: 56, P: 56
+SACols --------> M: 16
+SARows --------> C: 4, R: 3
+InRegister ----
+WRegister -----
+OutRegister ---
+Compute -------
