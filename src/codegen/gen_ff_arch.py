@@ -24,6 +24,7 @@ WHAT THE ARCHITECTURE MUST SAY ABOUT THIS MESH
 from __future__ import annotations
 import re
 from .feasibility import (DEVICE, CALIB, PLATFORM_LUT, ROUTABLE_LUT_FRACTION,
+                          drain_bram_tiles,
                           extrapolation_note,
                           pe_cost, in_mesh_pe_cost, check,
                           bram_bandwidth_limit, check_level_consistency,
@@ -104,7 +105,7 @@ def generate(template_path: str, out_path: str, *, device: dict = None,
              rows: int = None, cols: int = None, aspect: float = 1.0,
              allow_unmeasured: bool = False, bram_tiles: int = 0,
              axi_bundles: int = 3, drop_bram: bool = False,
-             workload: dict = None) -> dict:
+             workload: dict = None, accumulator: bool = True) -> dict:
     """Write an FF architecture whose search space is exactly what can be built."""
     device = device or DEVICE
     budget = max_pes(device, precision, routability, allow_unmeasured)
@@ -159,6 +160,60 @@ def generate(template_path: str, out_path: str, *, device: dict = None,
             raise ValueError("could not locate the BRAM MemLevel to remove")
         src = src[:m.start()] + src[m.end():]
 
+    # ---- The drain's partial-sum accumulator ------------------------------
+    # DECLARED BY DEFAULT since 2026-10-10 (BOTTLENECK_LOG #129). Every arch in
+    # this family is named `*_nobram*` because on 2026-10-02 the accelerator
+    # measured 0 BRAM and 0 URAM -- true then, false since the double-buffered
+    # drain (#120). `sdrain.v` declares `cols * 2` arrays of `n_pos` words with
+    # `(* ram_style = "block" *)`: 100,352 fp32 words at 12x16, measured as 326
+    # BRAM tiles. An architecture that omits it is not describing this hardware.
+    #
+    # Declaring it does NOT change what FactorFlow chooses for the mesh: run on
+    # ex12 with and without the level, FF returns the same 12x16, the same
+    # SACols M:16 and the same SARows, and simply moves C:16, P:56, Q:56 out of
+    # DRAM and into this level -- filling it to exactly its declared capacity
+    # (3,136 positions x 16 columns = 50,176). That is what the hardware does,
+    # so the level makes the description more faithful at no cost in the mapping.
+    #
+    # size: FF units are operands. ONE logical buffer -- the second is double
+    #   buffering, which FF expresses through multiple_buffering, not size.
+    # bandwidth: the dual-port gather reads TWO words per cycle (#111/#118,
+    #   measured 1.146x on the board).
+    # bypasses: outputs only. Weights land in registers through wbuf and
+    #   activations stream through the feeder's run-ahead ring, which is a FIFO,
+    #   not a tiling buffer -- FF models that as bandwidth, not capacity.
+    # The level's size is cols * P * Q, so without a workload it cannot be
+    # sized. Rather than raise (some callers legitimately generate an arch to
+    # inspect the mesh or the DRAM bandwidth) or omit it silently, the omission
+    # is recorded in the returned metadata so it cannot pass unnoticed.
+    acc_emitted, acc_reason = False, "not requested"
+    if accumulator and not workload:
+        acc_reason = "no workload given, so n_pos = P*Q is unknown"
+    if accumulator and workload:
+        n_pos = workload["P"] * workload["Q"]
+        acc_words = cols * n_pos
+        acc_tiles = drain_bram_tiles(cols, n_pos)
+        if acc_tiles > device["bram"]:
+            raise ValueError(
+                f"the drain accumulator needs {acc_tiles:.0f} BRAM tiles for "
+                f"cols={cols}, n_pos={n_pos}, and the device has {device['bram']}")
+        acc_level = (
+            '    MemLevel(\n'
+            '        name = "Accumulator",\n'
+            '        dataflow_constraints = [],\n'
+            f'        size = {acc_words},'
+            f'      # cols {cols} x n_pos {n_pos}; ~{acc_tiles:.0f} BRAM tiles measured\n'
+            '        value_access_energy = 1.34,   # PLACEHOLDER, as for every level here\n'
+            '        bandwidth = 2,                # dual-port gather, #111\n'
+            '        factors_constraints = {},\n'
+            "        bypasses = ['in', 'w']\n"
+            '    ),\n')
+        m = re.search(r'\n    FanoutLevel\(\s*\n\s*name = "SACols",', src)
+        if not m:
+            raise ValueError("could not find SACols to insert the Accumulator above")
+        src = src[:m.start() + 1] + acc_level + src[m.start() + 1:]
+        acc_emitted, acc_reason = True, f"cols {cols} x n_pos {n_pos} = {acc_words} operands"
+
     # DRAM bandwidth is a property of the AXI interface we actually instantiate.
     # The shipped value was derived for 8 bundles; this kernel has 3.
     rd = 15.06 * axi_bundles / 8.0
@@ -196,7 +251,8 @@ def generate(template_path: str, out_path: str, *, device: dict = None,
     open(out_path, "w").write(src)
     return {"rows": rows, "cols": cols, "pes": rows * cols, "budget": budget,
             "lut": v.need["lut"], "dsp": v.need["dsp"], "precision": precision,
-            "bram_tiles": bram_tiles, "bram_words": bram_words,
+            "accumulator": acc_emitted, "accumulator_note": acc_reason,
+        "bram_tiles": bram_tiles, "bram_words": bram_words,
             "bram_bandwidth": bram_bw, "dram_read_bw": rd, "dram_write_bw": wr}
 
 
@@ -244,6 +300,9 @@ def main() -> None:
     ap.add_argument("--rows", type=int, default=None)
     ap.add_argument("--cols", type=int, default=None)
     ap.add_argument("--bram-tiles", type=int, default=0)
+    ap.add_argument("--no-accumulator", action="store_true",
+                    help="omit the drain's partial-sum accumulator MemLevel "
+                         "(it IS in the hardware -- only for reproducing pre-#129 archs)")
     ap.add_argument("--keep-bram", action="store_true",
                     help="keep the BRAM MemLevel (default drops it: the accelerator has none)")
     ap.add_argument("--axi-bundles", type=int, default=3)
@@ -264,6 +323,7 @@ def main() -> None:
                     aspect=aspect, allow_unmeasured=unmeas,
                     bram_tiles=a.bram_tiles, axi_bundles=a.axi_bundles,
                     drop_bram=not a.keep_bram, workload=wl,
+                    accumulator=not a.no_accumulator,
                     routability=not a.no_routability)
     note = extrapolation_note(meta["pes"])
     lut_pe, dsp_pe = in_mesh_pe_cost(prec, unmeas)

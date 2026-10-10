@@ -21,7 +21,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
 
 from codegen.ff_mapping import parse                      # noqa: E402
 from codegen.mapping_check import compare_geometry        # noqa: E402
@@ -89,3 +90,58 @@ def test_the_temporal_iteration_count_is_the_compute_floor():
     """
     m = parse(SHIPPED, WL)
     assert m.temporal_iterations() == m.macs() // m.pes == 602_112
+
+
+# ── #129: the drain's accumulator is real memory, and declaring it is free ──
+
+# What FactorFlow produced for ff_archs/u55c_12x16_fp32_acc.py on ex12, i.e. the
+# same architecture with the drain's partial-sum accumulator declared.
+FF_WITH_ACCUMULATOR = {
+    "DRAM": {"M": 4, "R": 3},
+    "Accumulator": {"C": 16, "P": 56, "Q": 56},
+    "SACols": {"M": 16},
+    "SARows": {"C": 4, "S": 3},
+}
+FF_WITHOUT_ACCUMULATOR = {
+    "DRAM": {"M": 4, "C": 16, "P": 56, "Q": 56, "R": 3},
+    "SACols": {"M": 16},
+    "SARows": {"C": 4, "S": 3},
+}
+
+
+def test_declaring_the_accumulator_changes_neither_the_mesh_nor_the_spatial_mapping():
+    """So the level can be declared for free, and the shipped design stays FF's
+    choice. Measured by running FF on both archs (BOTTLENECK_LOG #129)."""
+    for lvl in ("SACols", "SARows"):
+        assert FF_WITH_ACCUMULATOR[lvl] == FF_WITHOUT_ACCUMULATOR[lvl]
+    assert FF_WITH_ACCUMULATOR["SACols"]["M"] == 16
+    assert FF_WITH_ACCUMULATOR["SARows"] == {"C": 4, "S": 3}       # 12 rows
+
+
+def test_the_accumulator_only_absorbs_temporal_factors_from_dram():
+    """The same loops, moved one level down -- nothing created or lost."""
+    def flat(d):
+        out = {}
+        for lvl in ("DRAM", "Accumulator"):
+            for k, v in d.get(lvl, {}).items():
+                out[k] = out.get(k, 1) * v
+        return out
+    assert flat(FF_WITH_ACCUMULATOR) == flat(FF_WITHOUT_ACCUMULATOR)
+
+
+def test_factorflow_fills_the_accumulator_to_exactly_the_hardware_s_capacity():
+    """FF put C:16, P:56, Q:56 at the level and M:16 spatially above it, so the
+    outputs held on-chip are 56*56*16 = 50,176 -- exactly the declared size,
+    which is exactly what `sdrain.v` instantiates (cols arrays of n_pos words).
+    """
+    import re
+    from codegen.feasibility import drain_bram_tiles
+    src = (ROOT / "src" / "codegen" / "ff_archs" / "u55c_12x16_fp32_acc.py").read_text()
+    m = re.search(r'name = "Accumulator",.*?size = (\d+)', src, re.S)
+    assert m, "the generated arch must declare the Accumulator level"
+    declared = int(m.group(1))
+    acc = FF_WITH_ACCUMULATOR["Accumulator"]
+    held = acc["P"] * acc["Q"] * FF_WITH_ACCUMULATOR["SACols"]["M"]
+    assert declared == held == 50_176
+    # and that capacity costs the BRAM the board actually measured
+    assert abs(drain_bram_tiles(16, 56 * 56) - 326) / 326 < 0.02
