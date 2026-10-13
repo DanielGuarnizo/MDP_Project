@@ -617,7 +617,8 @@ endmodule
 
 def gen_drain_tb(cols: int, *, P: int, Q: int, n_mb: int, n_chunk: int,
                  n_pos: int, dram_out: int = 0, latency: int = 20,
-                 bp_aw: int = 0, cycle_budget: int = 0, width: int = 32) -> str:
+                 bp_aw: int = 0, cycle_budget: int = 0, width: int = 32,
+                 psum_all: bool = False) -> str:
     """Testbench for `sdrain` ALONE -- no mesh, no feeder, no FP IP.
 
     WHAT IT PINS, AND WHY IT HAD TO EXIST BEFORE THE FIX
@@ -681,6 +682,15 @@ module tb_sdrain;
 """,
          "    // ---- psum drivers: one per column ----------------------------"]
 
+    # psum_all (#143): the default budget `(dut.mb + 1) * N_CHUNK * N_POS`
+    # WITHHOLDS the next mb's psums until the drain has advanced mb. That models
+    # a mesh which cannot run ahead -- true only while the feeder is throttled
+    # by the undersized weight FIFO. psum_all=True offers every mb's psums at
+    # once, which is what a freed mesh does, and it reproduces the board
+    # deadlock of #142 offline: fast columns eat the next batch, the slow ones
+    # run dry, `all_done` never asserts. gen_drain_struct(batch_guard=True) is
+    # the fix.
+    _budget = "N_MB * N_CHUNK * N_POS" if psum_all else "(dut.mb + 1) * N_CHUNK * N_POS"
     for c in range(cols):
         L.append(f"""    integer j{c} = 0;
     wire ps{c}_read;
@@ -693,7 +703,7 @@ module tb_sdrain;
     // eat the NEXT batch's values, the slow ones then run dry, `all_done`
     // never asserts and the drain hangs -- which is what happened, and it
     // looked exactly like an RTL deadlock (BOTTLENECK_LOG #90).
-    wire ps{c}_empty_n = (j{c} < (dut.mb + 1) * N_CHUNK * N_POS);
+    wire ps{c}_empty_n = (j{c} < {_budget});
     // chunk 0 of each (mb) carries the identifying value; later chunks add 0.
     wire [{width-1}:0] ps{c}_dout =
         (((j{c} % (N_CHUNK*N_POS)) / N_POS) == 0)

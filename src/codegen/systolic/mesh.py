@@ -2091,7 +2091,7 @@ def gen_drain_struct(cols: int, width: int = 32, dw: int = 512,
                      dbl_buffer: bool = False,
                      wb_fuse: bool = False,
                      wb_pipe: bool = False,
-                     counters: bool = False) -> str:
+                     counters: bool = False, *, batch_guard: bool = False) -> str:
     """Structural drain: per-column FLOATING-POINT accumulation.
 
     WHY AN FP ADDER AND NOT `+` (docs/BOTTLENECK_LOG.md #67)
@@ -2114,6 +2114,16 @@ def gen_drain_struct(cols: int, width: int = 32, dw: int = 512,
       has no way to check n_pos at elaboration, so the module asserts it at run
       time rather than corrupting silently.
     """
+    # batch_guard (#143): `take` must ALSO require `ch < n_chunk`, or a column
+    # that has finished this mb's chunks keeps consuming and eats the NEXT mb's
+    # psums; the slower columns then run dry, `all_done` never asserts and the
+    # drain deadlocks. The shipped design survives without it only because the
+    # feeder's 240-cycle/pass stall in S_WPUSH means the mesh has not yet
+    # produced the next mb's psums -- i.e. the UNDERSIZED weight FIFO was
+    # enforcing the batch boundary. Deepen that FIFO and this bug fires: both
+    # depth-32 bitstreams hang at the first mb transition (#142). Default False
+    # keeps the historical output byte for byte, as the identity test requires.
+    _bg = " && (ch{c} < n_chunk)" if batch_guard else ""
     wpb = dw // 32
     ab = (npos_max - 1).bit_length()
     ONE = "32'h3F800000"      # 1.0f
@@ -2271,7 +2281,7 @@ def gen_drain_struct(cols: int, width: int = 32, dw: int = 512,
                     ]),
                   f"    reg [{ab-1}:0] k{c};",
                   f"    reg [31:0] ch{c};",
-                  f"    wire take{c} = (state == S_ACC) && ps{c}_empty_n;",
+                  f"    wire take{c} = (state == S_ACC) && ps{c}_empty_n{_bg.format(c=c)};",
                   f"    assign ps{c}_read = take{c};",
                   f"    // READ-AHEAD. URAM's read is registered, but k{c} advances by",
                   f"    // one (or wraps), so the NEXT address is known and is presented a",
@@ -2316,7 +2326,7 @@ def gen_drain_struct(cols: int, width: int = 32, dw: int = 512,
               f"    reg [WIDTH-1:0] q{c}_0a, q{c}_0b, q{c}_1a, q{c}_1b;",
               f"    reg [{ab-1}:0] k{c};",
               f"    reg [31:0] ch{c};",
-              f"    wire take{c} = (state == S_ACC) && ps{c}_empty_n;",
+              f"    wire take{c} = (state == S_ACC) && ps{c}_empty_n{_bg.format(c=c)};",
               f"    assign ps{c}_read = take{c};",
               f"    wire [{ab-1}:0] knext{c} = (k{c} + 1 >= n_pos) ? {ab}'d0 : k{c} + 1'd1;",
               f"    reg [LAT-1:0] vsr{c};",

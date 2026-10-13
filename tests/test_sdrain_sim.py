@@ -40,14 +40,16 @@ COLS, P, Q, N_POS = 8, 8, 8, 32
 
 
 def _run(tmp: Path, *, n_mb: int = 1, n_chunk: int = 2, n_pos: int = N_POS,
-         bp_aw: int = 0, budget: int = 0, dram_out: int = 0) -> dict:
+         bp_aw: int = 0, budget: int = 0, dram_out: int = 0,
+         psum_all: bool = False, batch_guard: bool = False) -> dict:
     tmp.mkdir(parents=True, exist_ok=True)
-    (tmp / "sdrain.v").write_text(gen_drain_struct(COLS))
+    (tmp / "sdrain.v").write_text(gen_drain_struct(COLS, batch_guard=batch_guard))
     (tmp / "fp_mac.v").write_text(gen_fp_mac_int_stub())
     (tmp / "axi_mem.v").write_text(gen_axi_slave("axi_mem", 512, 20))
     (tmp / "tb_sdrain.sv").write_text(gen_drain_tb(
         COLS, P=P, Q=Q, n_mb=n_mb, n_chunk=n_chunk, n_pos=n_pos,
-        dram_out=dram_out, bp_aw=bp_aw, cycle_budget=budget))
+        dram_out=dram_out, bp_aw=bp_aw, cycle_budget=budget,
+        psum_all=psum_all))
 
     script = (f"source {VIVADO_SETUP} >/dev/null 2>&1 && "
               "xvlog sdrain.v fp_mac.v axi_mem.v >/dev/null 2>&1 && "
@@ -142,3 +144,44 @@ def test_a_column_length_that_is_not_a_multiple_of_the_line(tmp_path):
     assert r["verdict"] == "PASS", r["raw"][-3000:]
     assert r["mismatches"] == 0
     assert r["live"] == 29 * COLS
+
+
+# ---------------------------------------------------------------------------
+# #143: the mb-transition deadlock that cost both depth-32 bitstreams (#142),
+# reproduced offline and then fixed.
+#
+# `take[c]` is gated only on `empty_n`, never on `ch[c] < n_chunk`, so a column
+# that has finished this mb's chunks keeps consuming and eats the NEXT mb's
+# psums. The slower columns then run dry, `all_done` never asserts and the
+# drain sits in S_ACC forever -- exactly what the board counters showed:
+# d_acc 100%, d_next 1, d_done 0, writeback frozen at one mb's worth.
+#
+# The shipped design survives only because the feeder is throttled 240
+# cycles/pass by the undersized north weight FIFO, so the mesh has not yet
+# produced the next mb's psums. Deepen that FIFO (w_edge_depth=32) and the bug
+# fires on hardware. These two tests make that offline and permanent.
+# ---------------------------------------------------------------------------
+@needs_xsim
+def test_a_mesh_that_runs_ahead_deadlocks_the_unguarded_drain(tmp_path):
+    """The bug. Offer every mb's psums at once and the drain never finishes."""
+    r = _run(tmp_path, n_mb=2, n_chunk=3, psum_all=True, batch_guard=False)
+    assert r["verdict"] == "FAIL"
+    assert "never finished" in r["raw"], r["raw"][-2000:]
+
+
+@needs_xsim
+def test_the_batch_guard_fixes_it(tmp_path):
+    """The fix. Same stimulus, `take` additionally gated on ch < n_chunk."""
+    r = _run(tmp_path, n_mb=2, n_chunk=3, psum_all=True, batch_guard=True)
+    assert r["verdict"] == "PASS", r["raw"][-3000:]
+    assert r["mismatches"] == 0
+
+
+@needs_xsim
+def test_the_guard_changes_nothing_when_the_mesh_cannot_run_ahead(tmp_path):
+    """No regression: with the per-batch stimulus both variants agree."""
+    off = _run(tmp_path / "off", n_mb=2, n_chunk=3, batch_guard=False)
+    on = _run(tmp_path / "on", n_mb=2, n_chunk=3, batch_guard=True)
+    assert off["verdict"] == "PASS" and on["verdict"] == "PASS"
+    assert off["words"] == on["words"]
+    assert off["mismatches"] == 0 and on["mismatches"] == 0
