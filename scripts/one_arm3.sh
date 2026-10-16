@@ -25,18 +25,15 @@ grep -aE "Kernel cycles|Kernel execution|DATA_CLK|Kernel done|\[5\]|\[6\]" /tmp/
 [ "$cnt" = cnt ] && grep -a '^\[cnt\]' /tmp/log_$a.txt | sed 's/^/   /'
 
 # --- what the CARD says the kernel clock is, now that the xclbin is loaded.
-#     The report name has moved between XRT versions, so try both and print
-#     whatever answers; sysfs is the fallback that needs no xbutil at all.
-CLK=$(xbutil examine --device 0000:$BDF --report clocks 2>/dev/null \
-      | grep -iE 'clock|mhz' | head -8)
-[ -z "$CLK" ] && CLK=$(xbutil examine --device 0000:$BDF --report platform 2>/dev/null \
-      | grep -iE 'clock|mhz' | head -8)
-if [ -n "$CLK" ]; then echo "$CLK" | sed 's/^/   [dev] /'; else
-  for f in /sys/bus/pci/devices/0000:$BDF/xmc.*/clock_freqs \
-           /sys/bus/pci/devices/0000:$BDF/icap.*/clock_freqs; do
-    [ -r "$f" ] && echo "   [dev] $f = $(tr '\n' ' ' < $f)"
-  done
-fi
+#     #148: `xbutil examine --report clocks` prints clock_freqs_MAX -- the
+#     frequency REQUESTED in the xclbin, NOT the one the MMCM landed on. It said
+#     116 MHz for oc116 while the card ran at 115, and 108 for m16wd while the
+#     card ran at 105. Read clock_freqs (actual) and keep _max beside it: the gap
+#     between the two IS the quantisation, and it is what reconciled the timing.
+ACT=$(cat /sys/bus/pci/devices/0000:$BDF/icap.*/clock_freqs 2>/dev/null | head -1 | tr '\n' ' ')
+MAX=$(cat /sys/bus/pci/devices/0000:$BDF/icap.*/clock_freqs_max 2>/dev/null | head -1 | tr '\n' ' ')
+echo "   [dev] clock_freqs     ACTUAL    (DATA KERNEL hbm): $ACT"
+echo "   [dev] clock_freqs_max REQUESTED (DATA KERNEL hbm): $MAX"
 
 G=~/$a/input_data/golden_out.bin
 if [ ! -f $O/dram_out.bin ]; then echo "   NO OUTPUT WRITTEN (hang or crash)"

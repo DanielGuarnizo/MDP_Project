@@ -1,0 +1,194 @@
+########## cycle 1  m16wd
+## using BDF=c4:00.1
+## m16wd exit=0 cfg=cfg_full.json host=./host/bambu_application
+   [5] Running kernel 'panda'
+       scalar[5] W = 58
+       scalar[6] P = 56
+   [6] Kernel done
+   [perf] Kernel execution   :    6.986 ms
+   [perf] DATA_CLK achieved  :  108.800 MHz
+   [perf] Kernel cycles      : 760112  (@ 108.8 MHz)
+   [dev] Clocks
+   [dev]   DATA_CLK (Data)        : 108 MHz
+   [dev]   KERNEL_CLK (Kernel)    : 500 MHz
+   [dev]   hbm_aclk (System)      : 450 MHz
+   BITEXACT: 0 differing bytes over 802816 B
+   PF_OK
+########## cycle 1  oc116
+## using BDF=c4:00.1
+## oc116 exit=0 cfg=cfg_full.json host=./host/bambu_application
+   [5] Running kernel 'panda'
+       scalar[5] W = 58
+       scalar[6] P = 56
+   [6] Kernel done
+   [perf] Kernel execution   :    6.389 ms
+   [perf] DATA_CLK achieved  :  116.000 MHz
+   [perf] Kernel cycles      : 741108  (@ 116.0 MHz)
+   [dev] Clocks
+   [dev]   DATA_CLK (Data)        : 116 MHz
+   [dev]   KERNEL_CLK (Kernel)    : 500 MHz
+   [dev]   hbm_aclk (System)      : 450 MHz
+   BITEXACT: 0 differing bytes over 802816 B
+   PF_OK
+########## cycle 1  oc108
+## using BDF=c4:00.1
+## oc108 exit=0 cfg=cfg_full.json host=./host/bambu_application
+   [5] Running kernel 'panda'
+       scalar[5] W = 58
+       scalar[6] P = 56
+   [6] Kernel done
+   [perf] Kernel execution   :    6.961 ms
+   [perf] DATA_CLK achieved  :  108.800 MHz
+   [perf] Kernel cycles      : 757389  (@ 108.8 MHz)
+   [dev] Clocks
+   [dev]   DATA_CLK (Data)        : 108 MHz
+   [dev]   KERNEL_CLK (Kernel)    : 500 MHz
+   [dev]   hbm_aclk (System)      : 450 MHz
+   BITEXACT: 0 differing bytes over 802816 B
+   PF_OK
+########## cycle 2  m16wd
+## using BDF=c4:00.1
+## m16wd exit=0 cfg=cfg_full.json host=./host/bambu_application
+   [5] Running kernel 'panda'
+       scalar[5] W = 58
+       scalar[6] P = 56
+   [6] Kernel done
+   [perf] Kernel execution   :    6.964 ms
+   [perf] DATA_CLK achieved  :  108.800 MHz
+   [perf] Kernel cycles      : 757668  (@ 108.8 MHz)
+   [dev] Clocks
+   [dev]   DATA_CLK (Data)        : 108 MHz
+   [dev]   KERNEL_CLK (Kernel)    : 500 MHz
+   [dev]   hbm_aclk (System)      : 450 MHz
+   BITEXACT: 0 differing bytes over 802816 B
+   PF_OK
+########## cycle 2  oc116
+## using BDF=c4:00.1
+## oc116 exit=0 cfg=cfg_full.json host=./host/bambu_application
+   [5] Running kernel 'panda'
+       scalar[5] W = 58
+       scalar[6] P = 56
+   [6] Kernel done
+   [perf] Kernel execution   :    6.389 ms
+   [perf] DATA_CLK achieved  :  116.000 MHz
+   [perf] Kernel cycles      : 741070  (@ 116.0 MHz)
+   [dev] Clocks
+   [dev]   DATA_CLK (Data)        : 116 MHz
+   [dev]   KERNEL_CLK (Kernel)    : 500 MHz
+   [dev]   hbm_aclk (System)      : 450 MHz
+   BITEXACT: 0 differing bytes over 802816 B
+   PF_OK
+########## cycle 2  oc108
+## using BDF=c4:00.1
+## oc108 exit=0 cfg=cfg_full.json host=./host/bambu_application
+   [5] Running kernel 'panda'
+       scalar[5] W = 58
+       scalar[6] P = 56
+   [6] Kernel done
+   [perf] Kernel execution   :    6.988 ms
+   [perf] DATA_CLK achieved  :  108.800 MHz
+   [perf] Kernel cycles      : 760242  (@ 108.8 MHz)
+   [dev] Clocks
+   [dev]   DATA_CLK (Data)        : 108 MHz
+   [dev]   KERNEL_CLK (Kernel)    : 500 MHz
+   [dev]   hbm_aclk (System)      : 450 MHz
+   BITEXACT: 0 differing bytes over 802816 B
+   PF_OK
+########## cycle 3  m16wd
+## using BDF=c4:00.1
+## m16wd exit=0 cfg=cfg_full.json host=./host/bambu_application
+   [5] Running kernel 'panda'
+       scalar[5] W = 58
+       scalar[6] P = 56
+   [6] Kernel done
+   [perf] Kernel execution   :    6.962 ms
+   [perf] DATA_CLK achieved  :  108.800 MHz
+   [perf] Kernel cycles      : 757484  (@ 108.8 MHz)
+   [dev] Clocks
+   [dev]   DATA_CLK (Data)        : 108 MHz
+   [dev]   KERNEL_CLK (Kernel)    : 500 MHz
+   [dev]   hbm_aclk (System)      : 450 MHz
+   BITEXACT: 0 differing bytes over 802816 B
+   PF_OK
+########## cycle 3  oc116
+## using BDF=c4:00.1
+## oc116 exit=0 cfg=cfg_full.json host=./host/bambu_application
+   [5] Running kernel 'panda'
+       scalar[5] W = 58
+       scalar[6] P = 56
+   [6] Kernel done
+   [perf] Kernel execution   :    6.402 ms
+   [perf] DATA_CLK achieved  :  116.000 MHz
+   [perf] Kernel cycles      : 742623  (@ 116.0 MHz)
+   [dev] Clocks
+   [dev]   DATA_CLK (Data)        : 116 MHz
+   [dev]   KERNEL_CLK (Kernel)    : 500 MHz
+   [dev]   hbm_aclk (System)      : 450 MHz
+   BITEXACT: 0 differing bytes over 802816 B
+   PF_OK
+########## cycle 3  oc108
+## using BDF=c4:00.1
+## oc108 exit=0 cfg=cfg_full.json host=./host/bambu_application
+   [5] Running kernel 'panda'
+       scalar[5] W = 58
+       scalar[6] P = 56
+   [6] Kernel done
+   [perf] Kernel execution   :    6.975 ms
+   [perf] DATA_CLK achieved  :  108.800 MHz
+   [perf] Kernel cycles      : 758845  (@ 108.8 MHz)
+   [dev] Clocks
+   [dev]   DATA_CLK (Data)        : 108 MHz
+   [dev]   KERNEL_CLK (Kernel)    : 500 MHz
+   [dev]   hbm_aclk (System)      : 450 MHz
+   BITEXACT: 0 differing bytes over 802816 B
+   PF_OK
+########## cycle 4  m16wd
+## using BDF=c4:00.1
+## m16wd exit=0 cfg=cfg_full.json host=./host/bambu_application
+   [5] Running kernel 'panda'
+       scalar[5] W = 58
+       scalar[6] P = 56
+   [6] Kernel done
+   [perf] Kernel execution   :    6.987 ms
+   [perf] DATA_CLK achieved  :  108.800 MHz
+   [perf] Kernel cycles      : 760233  (@ 108.8 MHz)
+   [dev] Clocks
+   [dev]   DATA_CLK (Data)        : 108 MHz
+   [dev]   KERNEL_CLK (Kernel)    : 500 MHz
+   [dev]   hbm_aclk (System)      : 450 MHz
+   BITEXACT: 0 differing bytes over 802816 B
+   PF_OK
+########## cycle 4  oc116
+## using BDF=c4:00.1
+## oc116 exit=0 cfg=cfg_full.json host=./host/bambu_application
+   [5] Running kernel 'panda'
+       scalar[5] W = 58
+       scalar[6] P = 56
+   [6] Kernel done
+   [perf] Kernel execution   :    6.384 ms
+   [perf] DATA_CLK achieved  :  116.000 MHz
+   [perf] Kernel cycles      : 740566  (@ 116.0 MHz)
+   [dev] Clocks
+   [dev]   DATA_CLK (Data)        : 116 MHz
+   [dev]   KERNEL_CLK (Kernel)    : 500 MHz
+   [dev]   hbm_aclk (System)      : 450 MHz
+   BITEXACT: 0 differing bytes over 802816 B
+   PF_OK
+########## cycle 4  oc108
+## using BDF=c4:00.1
+## oc108 exit=0 cfg=cfg_full.json host=./host/bambu_application
+   [5] Running kernel 'panda'
+       scalar[5] W = 58
+       scalar[6] P = 56
+   [6] Kernel done
+   [perf] Kernel execution   :    6.985 ms
+   [perf] DATA_CLK achieved  :  108.800 MHz
+   [perf] Kernel cycles      : 759929  (@ 108.8 MHz)
+   [dev] Clocks
+   [dev]   DATA_CLK (Data)        : 108 MHz
+   [dev]   KERNEL_CLK (Kernel)    : 500 MHz
+   [dev]   hbm_aclk (System)      : 450 MHz
+   BITEXACT: 0 differing bytes over 802816 B
+   PF_OK
+
+[exited with code 0]
