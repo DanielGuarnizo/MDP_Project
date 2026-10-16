@@ -1,0 +1,10 @@
+## m16db xclbin only, alternating host binary, BDF=c4:00.1
+##   OLD b793c7dbd230   NEW 2fae26064069
+cycle 1  OLD wall 6.983    argsetup -        BITEXACT  [exit 0]
+cycle 1  NEW wall 6.863    argsetup as       BITEXACT  [exit 0]
+cycle 2  OLD wall 6.984    argsetup -        BITEXACT  [exit 0]
+cycle 2  NEW wall 6.851    argsetup as       BITEXACT  [exit 0]
+cycle 3  OLD wall 6.972    argsetup -        BITEXACT  [exit 0]
+cycle 3  NEW wall 6.876    argsetup as       BITEXACT  [exit 0]
+
+[exited with code 0]
