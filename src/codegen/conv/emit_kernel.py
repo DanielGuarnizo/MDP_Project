@@ -819,14 +819,46 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
     run_start, run_end = ctx.ff_inner_run
     use_buf = bool(ctx.gb_out_specs)
 
-    # The weight-preload hoist assumes the old role-based nest (M loops outside
-    # P/Q loops). Under FF's order that placement is not guaranteed legal, so it
-    # is disabled here rather than emitted somewhere it might read stale
-    # weights. Re-deriving it against ff_nest is separate work.
-    hoist = False
+    # THE HOIST IS NOW DERIVED AGAINST ff_nest, so it is enabled again.
+    #
+    # It was disabled unconditionally here, with the note "assumes the old
+    # role-based nest (M loops outside P/Q loops) ... re-deriving it against
+    # ff_nest is separate work". That one line was the binding constraint on the
+    # Bambu path: with the preload inside the P/Q loops, `WRegister.W_W`
+    # measured 3,136x the mapping's figure, every MAC read its weight from a
+    # monolithic BRAM array, and Bambu instantiated 4 multipliers for a 192-PE
+    # mapping (against 192 adders, which are fed from SROA'd registers).
+    #
+    # `ctx.hoist_at` is the ff_nest index of the FIRST P/Q loop, and the tile is
+    # widened by the weight-indexing loops at or below it -- so the placement is
+    # legal by construction rather than by assumption. When the widened tile
+    # does not fit the budget, `ctx.hoist_weights` is False and the in-place
+    # preload is used exactly as before.
+    hoist = ctx.hoist_weights if unroll else False
+
+    # Which nest loops are currently OPEN. `_open`/`_close` are used by more
+    # than one emission phase -- the compute nest and the writeback nest both
+    # walk the output loops -- so "i == hoist_at" alone fires in both. In the
+    # writeback nest the loops above hoist_at are closed, and the preload then
+    # references an out-of-scope variable: `bram_0 undeclared` on ex1/ex3/ex8,
+    # which is exactly the mapping class with R at the BUFFER level.
+    #
+    # Gating on the enclosing loops being open is order-independent, where a
+    # one-shot flag would silently depend on the compute nest being emitted
+    # first.
+    _open_idx: set = set()
+    _need_open = [j for j in range(ctx.hoist_at)
+                  if nest[j][3] in ("M", "C", "R", "S")]
 
     def _open(i):
         nonlocal indent
+        # The hoisted weight preload goes immediately above the first P/Q loop:
+        # after every loop that indexes a weight is fixed, before the loops the
+        # preload is invariant in.
+        if (hoist and i == ctx.hoist_at
+                and all(j in _open_idx for j in _need_open)):
+            code.extend(_emit_hoisted_weight_preload(ctx, indent))
+        _open_idx.add(i)
         # The input tile preload goes immediately before the FIRST buffer-level
         # loop, whichever emission phase that falls in. It must come after every
         # above-buffer loop (they select which tile is resident and appear in its
@@ -864,6 +896,7 @@ def _emit_top_level_sa(mapping: MappingInfo, bank: ConvBankSpec, unroll: bool = 
 
     def _close(i):
         nonlocal indent
+        _open_idx.discard(i)
         indent = indent[:-2]
         code.append(f"{indent}}}  // {nest[i][0]}")
 

@@ -87,13 +87,10 @@ def _dispatch_and_generate(mapping, config, out_dir):
             elif "gemm" in aw:
                 wtype = "GEMM"
 
-    if wtype == "CONV" and arch in ("eyeriss", "alveo-u55c", "alveo-u55c-routable"):
+    # U55C CONV ONLY. The eyeriss architectures and the GEMM generator were
+    # removed on 2026-10-18: this project targets one device and one workload.
+    if wtype == "CONV" and arch in ("alveo-u55c", "alveo-u55c-routable"):
         from codegen.conv.generator import generate_experiment
-        generate_experiment(mapping=mapping, config=config, out_dir=out_dir)
-        return
-
-    if wtype == "GEMM" and arch == "eyeriss":
-        from codegen.gemm.generator import generate_experiment
         generate_experiment(mapping=mapping, config=config, out_dir=out_dir)
         return
 

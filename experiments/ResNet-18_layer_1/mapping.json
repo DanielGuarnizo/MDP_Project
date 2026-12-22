@@ -1,0 +1,192 @@
+{
+  "inputs": {
+    "workload": {
+      "M": 64,
+      "C": 64,
+      "P": 56,
+      "Q": 56,
+      "R": 3,
+      "S": 3
+    },
+    "precision": "fp32",
+    "board": "alveo-u55c"
+  },
+  "template": "dataflow-bambu",
+  "generator": "gen_full.py + gen_stage.py (generated C, one position per activation beat)",
+  "workload": {
+    "M": 64,
+    "C": 64,
+    "P": 56,
+    "Q": 56,
+    "R": 3,
+    "S": 3,
+    "N": 1
+  },
+  "scales": {
+    "Pstride": 1,
+    "Qstride": 1,
+    "Rdilation": 1,
+    "Sdilation": 1
+  },
+  "input_extent": {
+    "H": 58,
+    "W": 58
+  },
+  "rows": 16,
+  "cols": 32,
+  "pes": 512,
+  "macs": 115605504,
+  "n_pos": 3136,
+  "n_mb": 2,
+  "n_chunk": 36,
+  "n_pass": 72,
+  "levels": {
+    "DRAM": {
+      "M": 2,
+      "C": 4,
+      "R": 3,
+      "S": 3
+    },
+    "BRAM": {
+      "P": 56,
+      "Q": 56
+    },
+    "SACols": {
+      "M": 32
+    },
+    "SARows": {
+      "C": 16
+    },
+    "InRegister": {},
+    "WRegister": {},
+    "OutRegister": {},
+    "Compute": {}
+  },
+  "level_order": [
+    "DRAM",
+    "BRAM",
+    "SACols",
+    "SARows",
+    "InRegister",
+    "WRegister",
+    "OutRegister",
+    "Compute"
+  ],
+  "loop_order": {
+    "DRAM": [
+      "M",
+      "C",
+      "R",
+      "S"
+    ],
+    "BRAM": [
+      "P",
+      "Q"
+    ],
+    "SACols": [
+      "M"
+    ],
+    "SARows": [
+      "C"
+    ]
+  },
+  "interface": {
+    "masters": 8,
+    "cache_line_beats": 16,
+    "weight_cache_line_beats": 4,
+    "weight_fifo_depth": 8,
+    "stages": 4,
+    "wpack": 16,
+    "owpack": 16,
+    "positions_per_beat": 1,
+    "beat_bits": 512
+  },
+  "precision": "fp32",
+  "predicted": {
+    "latency_cycles": 402194,
+    "what": "kernel cycles on the card: FactorFlow's latency on this architecture, memory latency included",
+    "traffic_words": {
+      "in_reads": 3612672,
+      "w_reads": 36864,
+      "out_writes": 200704
+    },
+    "cycles_by_path": {
+      "activations": 402194,
+      "weights": 26174,
+      "writes": 25878,
+      "compute": 325226
+    },
+    "binding": "activations",
+    "model_error": "within 3.1% on the calibration designs"
+  },
+  "resources": {
+    "need": {
+      "lut": 671350,
+      "dsp": 2052,
+      "bram": 1382
+    },
+    "limit": {
+      "lut": 671350,
+      "dsp": 9024,
+      "bram": 1382
+    }
+  },
+  "extrapolations": [],
+  "provisional": false,
+  "ties": [
+    "8x64/line16"
+  ],
+  "near_optimal": [],
+  "factorflow": {
+    "command": {
+      "argv": [
+        "/home/dguarnizo/workspace/MDP_Project/.venv/bin/python",
+        "main_cli.py",
+        "/home/dguarnizo/workspace/MDP_Project/experiments/ResNet-18_layer_1/arch_space.py",
+        "/home/dguarnizo/workspace/MDP_Project/experiments/ResNet-18_layer_1/comp.py",
+        "--threads",
+        "1",
+        "--objective",
+        "latency",
+        "--json",
+        "/home/dguarnizo/workspace/MDP_Project/experiments/ResNet-18_layer_1/ff_result.json"
+      ],
+      "cwd": "/home/dguarnizo/workspace/MDP_Project/FactorFlow"
+    },
+    "revision": {
+      "commit": "575b5c32bbaf6479ab8fcadef1e7475d60a77291",
+      "dirty": true,
+      "diff_sha256": "d5d8b83f5e995b76c0d0f06ddabd6aa9d00fe5ddc832d5b5f89313397dbbcf45"
+    },
+    "settings": {
+      "OBJECTIVE": "latency",
+      "MAPPER": "breadthfirst_local",
+      "MULTITHREADED": false,
+      "THREADS_COUNT": 1
+    }
+  },
+  "provenance": {
+    "template": {
+      "lut_per_mac": "design D (uncached, 16x32 = 512 MACs): 641,566 placed CLB LUTs minus the 107,889 of the shell, over 512 MACs; lumps the feeders, drains and writer into the per-MAC figure",
+      "dsp_per_mac": "designs D, B, A: 2,052 DSPs, 4 of them the shell's, for 512 MACs",
+      "cycles_per_position": "compute stage cosim (8 columns x 16 rows, 72 passes, --clock-period 8.0): 7,274 cycles at 64 positions and 13,898 at 128, both PASS; slope 6,624 / (64 x 72)",
+      "cycles_per_pass": "the same two runs: intercept 650 cycles over 72 passes",
+      "feeder_cycles_per_beat": "afeed cosim, 8 masters, 225,792 beats: uncached 1 + 4/masters (F90, exact at 4 masters), line 8 349,274 cycles, line 16 343,982 cycles",
+      "cache_lut": "placed/routed LUT above design D: B (line 8) 652,110, A (line 16) 671,350",
+      "cache_bram": "B: 870 BRAM = 198 shell + 128 drains + 8 x 8 x 8.0 + 32; A: 1,382 = 198 + 128 + 8 x 16 x 8.0 + 32 (the line-16 feeder alone synthesised to 1,024 tiles out of context)",
+      "wfeed_cycles_per_beat": "weight feeder cosim, 2,304 beats: 7,058 cycles uncached, 7,166 with a 64-beat cache (designs B and A use a 4-beat one, not cosimulated alone)",
+      "writer_cycles_per_beat": "tree writer cosim, 12,544 beats of 512 bits: 38,418 cycles uncached, 25,878 with a write-through 4-beat cache; 128-bit beats cost the same per beat (F159)"
+    },
+    "board": {
+      "device": "AMD XCU55C data sheet; same figures as Vivado's utilization reports",
+      "shell.lut/ff": "'Fixed' column of every routed utilization report on the xilinx_u55c_gen3x16_xdma_3_202210_1 shell",
+      "shell.dsp": "design D: 2,052 DSP routed, 2,048 in the kernel",
+      "shell.bram": "design D: 326 BRAM tiles routed, 128 in the kernel synthesis",
+      "routed_lut_limit": "design A (fp32, 512 MACs, 16-beat feeder cache): 671,350 CLB LUTs routed, 51.5% of the device, 0 overlaps (/scratch/dguarnizo/dE6/a16, full_util_routed.rpt); the largest design this flow has routed",
+      "routed_bram_limit": "design A: 1,382 BRAM tiles routed, 68.6% of the device",
+      "max_beat_bits": "every built design used 512-bit activation, weight and output beats; nothing wider has been built",
+      "hbm_banks": "the HACC generator gives Bambu kernels 32-bit address registers, so only 8 HBM banks are reachable (engineering log, Rule 58)",
+      "txn_latency": "design D on hacc-u55c-01: 28,224 single-beat reads per master took 672 ns each at 65 MHz = 43.7 kernel cycles"
+    }
+  }
+}

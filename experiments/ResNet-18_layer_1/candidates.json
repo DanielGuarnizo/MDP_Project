@@ -1,0 +1,5625 @@
+{
+  "excluded": {
+    "the activation beat (rows x 32 bits) must be a power-of-two AXI width of at most 512 bits": [
+      "3x1",
+      "3x2",
+      "3x4",
+      "3x8",
+      "3x16",
+      "3x32",
+      "3x64",
+      "6x1",
+      "6x2",
+      "6x4",
+      "6x8",
+      "6x16",
+      "6x32",
+      "6x64",
+      "9x1",
+      "9x2",
+      "9x4",
+      "9x8",
+      "9x16",
+      "9x32",
+      "9x64",
+      "12x1",
+      "12x2",
+      "12x4",
+      "12x8",
+      "12x16",
+      "12x32",
+      "12x64",
+      "18x1",
+      "18x2",
+      "18x4",
+      "18x8",
+      "18x16",
+      "18x32",
+      "18x64",
+      "24x1",
+      "24x2",
+      "24x4",
+      "24x8",
+      "24x16",
+      "24x32",
+      "24x64",
+      "32x1",
+      "32x2",
+      "32x4",
+      "32x8",
+      "32x16",
+      "32x32",
+      "32x64",
+      "36x1",
+      "36x2",
+      "36x4",
+      "36x8",
+      "36x16",
+      "36x32",
+      "36x64",
+      "48x1",
+      "48x2",
+      "48x4",
+      "48x8",
+      "48x16",
+      "48x32",
+      "48x64",
+      "64x1",
+      "64x2",
+      "64x4",
+      "64x8",
+      "64x16",
+      "64x32",
+      "64x64",
+      "72x1",
+      "72x2",
+      "72x4",
+      "72x8",
+      "72x16",
+      "72x32",
+      "72x64",
+      "96x1",
+      "96x2",
+      "96x4",
+      "96x8",
+      "96x16",
+      "96x32",
+      "96x64",
+      "144x1",
+      "144x2",
+      "144x4",
+      "144x8",
+      "144x16",
+      "144x32",
+      "144x64",
+      "192x1",
+      "192x2",
+      "192x4",
+      "192x8",
+      "192x16",
+      "192x32",
+      "192x64",
+      "288x1",
+      "288x2",
+      "288x4",
+      "288x8",
+      "288x16",
+      "288x32",
+      "288x64",
+      "576x1",
+      "576x2",
+      "576x4",
+      "576x8",
+      "576x16",
+      "576x32",
+      "576x64"
+    ]
+  },
+  "candidates": [
+    {
+      "key": "16x32/line1",
+      "rows": 16,
+      "cols": 32,
+      "macs": 512,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [],
+      "status": "mapped",
+      "resources": {
+        "lut": 641566,
+        "dsp": 2052,
+        "bram": 326
+      },
+      "latency_cycles": 1270080,
+      "factors": {
+        "DRAM": {
+          "M": 2,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 32
+        },
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 3612672,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x32/line8",
+      "rows": 16,
+      "cols": 32,
+      "macs": 512,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [],
+      "status": "mapped",
+      "resources": {
+        "lut": 652110,
+        "dsp": 2052,
+        "bram": 870
+      },
+      "latency_cycles": 465698,
+      "factors": {
+        "DRAM": {
+          "M": 2,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 32
+        },
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 3612672,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x32/line16",
+      "rows": 16,
+      "cols": 32,
+      "macs": 512,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [],
+      "status": "mapped",
+      "resources": {
+        "lut": 671350,
+        "dsp": 2052,
+        "bram": 1382
+      },
+      "latency_cycles": 402194,
+      "factors": {
+        "DRAM": {
+          "M": 2,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 32
+        },
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 3612672,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x32/line1",
+      "rows": 1,
+      "cols": 32,
+      "macs": 32,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x32: costs measured at 16x32 only"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 141244,
+        "dsp": 132,
+        "bram": 326
+      },
+      "latency_cycles": 20321280,
+      "factors": {
+        "DRAM": {
+          "M": 2,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 32
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 3612672,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x32/line8",
+      "rows": 1,
+      "cols": 32,
+      "macs": 32,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x32: costs measured at 16x32 only"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 141903,
+        "dsp": 132,
+        "bram": 390
+      },
+      "latency_cycles": 7451168,
+      "factors": {
+        "DRAM": {
+          "M": 2,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 32
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 3612672,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x32/line16",
+      "rows": 1,
+      "cols": 32,
+      "macs": 32,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x32: costs measured at 16x32 only"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 143105,
+        "dsp": 132,
+        "bram": 422
+      },
+      "latency_cycles": 6435104,
+      "factors": {
+        "DRAM": {
+          "M": 2,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 32
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 3612672,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x32/line1",
+      "rows": 2,
+      "cols": 32,
+      "macs": 64,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x32: costs measured at 16x32 only"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 174599,
+        "dsp": 260,
+        "bram": 326
+      },
+      "latency_cycles": 10160640,
+      "factors": {
+        "DRAM": {
+          "M": 2,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 32
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 3612672,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x32/line8",
+      "rows": 2,
+      "cols": 32,
+      "macs": 64,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x32: costs measured at 16x32 only"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 175917,
+        "dsp": 260,
+        "bram": 422
+      },
+      "latency_cycles": 3725584,
+      "factors": {
+        "DRAM": {
+          "M": 2,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 32
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 3612672,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x32/line16",
+      "rows": 2,
+      "cols": 32,
+      "macs": 64,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x32: costs measured at 16x32 only"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 178322,
+        "dsp": 260,
+        "bram": 486
+      },
+      "latency_cycles": 3217552,
+      "factors": {
+        "DRAM": {
+          "M": 2,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 32
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 3612672,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x32/line1",
+      "rows": 4,
+      "cols": 32,
+      "macs": 128,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x32: costs measured at 16x32 only"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 241308,
+        "dsp": 516,
+        "bram": 326
+      },
+      "latency_cycles": 5080320,
+      "factors": {
+        "DRAM": {
+          "M": 2,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 32
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 3612672,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x32/line8",
+      "rows": 4,
+      "cols": 32,
+      "macs": 128,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x32: costs measured at 16x32 only"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 243944,
+        "dsp": 516,
+        "bram": 486
+      },
+      "latency_cycles": 1862792,
+      "factors": {
+        "DRAM": {
+          "M": 2,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 32
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 3612672,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x32/line16",
+      "rows": 4,
+      "cols": 32,
+      "macs": 128,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x32: costs measured at 16x32 only"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 248754,
+        "dsp": 516,
+        "bram": 614
+      },
+      "latency_cycles": 1608776,
+      "factors": {
+        "DRAM": {
+          "M": 2,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 32
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 3612672,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x32/line1",
+      "rows": 8,
+      "cols": 32,
+      "macs": 256,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x32: costs measured at 16x32 only"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 374728,
+        "dsp": 1028,
+        "bram": 326
+      },
+      "latency_cycles": 2540160,
+      "factors": {
+        "DRAM": {
+          "M": 2,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 32
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 3612672,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x32/line8",
+      "rows": 8,
+      "cols": 32,
+      "macs": 256,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x32: costs measured at 16x32 only"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 380000,
+        "dsp": 1028,
+        "bram": 614
+      },
+      "latency_cycles": 931396,
+      "factors": {
+        "DRAM": {
+          "M": 2,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 32
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 3612672,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x32/line16",
+      "rows": 8,
+      "cols": 32,
+      "macs": 256,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x32: costs measured at 16x32 only"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 389620,
+        "dsp": 1028,
+        "bram": 870
+      },
+      "latency_cycles": 804388,
+      "factors": {
+        "DRAM": {
+          "M": 2,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 32
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 3612672,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x1/line1",
+      "rows": 1,
+      "cols": 1,
+      "macs": 1,
+      "line": 1,
+      "masters": 8,
+      "stages": 1,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x1: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 108931,
+        "dsp": 8,
+        "bram": 202
+      },
+      "latency_cycles": 650280960,
+      "factors": {
+        "DRAM": {
+          "M": 64,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {},
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 115605504,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x1/line8",
+      "rows": 1,
+      "cols": 1,
+      "macs": 1,
+      "line": 8,
+      "masters": 8,
+      "stages": 1,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x1: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 109590,
+        "dsp": 8,
+        "bram": 266
+      },
+      "latency_cycles": 238437376,
+      "factors": {
+        "DRAM": {
+          "M": 64,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {},
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 115605504,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x1/line1",
+      "rows": 2,
+      "cols": 1,
+      "macs": 2,
+      "line": 1,
+      "masters": 8,
+      "stages": 1,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x1: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 109974,
+        "dsp": 12,
+        "bram": 202
+      },
+      "latency_cycles": 325140480,
+      "factors": {
+        "DRAM": {
+          "M": 64,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {},
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 115605504,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x2/line1",
+      "rows": 1,
+      "cols": 2,
+      "macs": 2,
+      "line": 1,
+      "masters": 8,
+      "stages": 2,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x2: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 109974,
+        "dsp": 12,
+        "bram": 206
+      },
+      "latency_cycles": 325140480,
+      "factors": {
+        "DRAM": {
+          "M": 32,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 2
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 57802752,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x2/line8",
+      "rows": 1,
+      "cols": 2,
+      "macs": 2,
+      "line": 8,
+      "masters": 8,
+      "stages": 2,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x2: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 110633,
+        "dsp": 12,
+        "bram": 270
+      },
+      "latency_cycles": 119218688,
+      "factors": {
+        "DRAM": {
+          "M": 32,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 2
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 57802752,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x1/line16",
+      "rows": 1,
+      "cols": 1,
+      "macs": 1,
+      "line": 16,
+      "masters": 8,
+      "stages": 1,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x1: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 110793,
+        "dsp": 8,
+        "bram": 298
+      },
+      "latency_cycles": 205923328,
+      "factors": {
+        "DRAM": {
+          "M": 64,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {},
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 115605504,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x1/line8",
+      "rows": 2,
+      "cols": 1,
+      "macs": 2,
+      "line": 8,
+      "masters": 8,
+      "stages": 1,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x1: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 111292,
+        "dsp": 12,
+        "bram": 298
+      },
+      "latency_cycles": 119218688,
+      "factors": {
+        "DRAM": {
+          "M": 64,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {},
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 115605504,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x2/line16",
+      "rows": 1,
+      "cols": 2,
+      "macs": 2,
+      "line": 16,
+      "masters": 8,
+      "stages": 2,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x2: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 111835,
+        "dsp": 12,
+        "bram": 302
+      },
+      "latency_cycles": 102961664,
+      "factors": {
+        "DRAM": {
+          "M": 32,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 2
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 57802752,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x1/line1",
+      "rows": 4,
+      "cols": 1,
+      "macs": 4,
+      "line": 1,
+      "masters": 8,
+      "stages": 1,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x1: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 112058,
+        "dsp": 20,
+        "bram": 202
+      },
+      "latency_cycles": 162570240,
+      "factors": {
+        "DRAM": {
+          "M": 64,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {},
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 115605504,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x2/line1",
+      "rows": 2,
+      "cols": 2,
+      "macs": 4,
+      "line": 1,
+      "masters": 8,
+      "stages": 2,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x2: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 112058,
+        "dsp": 20,
+        "bram": 206
+      },
+      "latency_cycles": 162570240,
+      "factors": {
+        "DRAM": {
+          "M": 32,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 2
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 57802752,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x4/line1",
+      "rows": 1,
+      "cols": 4,
+      "macs": 4,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x4: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 112058,
+        "dsp": 20,
+        "bram": 214
+      },
+      "latency_cycles": 162570240,
+      "factors": {
+        "DRAM": {
+          "M": 16,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 4
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 28901376,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x4/line8",
+      "rows": 1,
+      "cols": 4,
+      "macs": 4,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x4: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 112717,
+        "dsp": 20,
+        "bram": 278
+      },
+      "latency_cycles": 59609344,
+      "factors": {
+        "DRAM": {
+          "M": 16,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 4
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 28901376,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x2/line8",
+      "rows": 2,
+      "cols": 2,
+      "macs": 4,
+      "line": 8,
+      "masters": 8,
+      "stages": 2,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x2: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 113376,
+        "dsp": 20,
+        "bram": 302
+      },
+      "latency_cycles": 59609344,
+      "factors": {
+        "DRAM": {
+          "M": 32,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 2
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 57802752,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x1/line16",
+      "rows": 2,
+      "cols": 1,
+      "macs": 2,
+      "line": 16,
+      "masters": 8,
+      "stages": 1,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x1: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 113697,
+        "dsp": 12,
+        "bram": 362
+      },
+      "latency_cycles": 102961664,
+      "factors": {
+        "DRAM": {
+          "M": 64,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {},
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 115605504,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x4/line16",
+      "rows": 1,
+      "cols": 4,
+      "macs": 4,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x4: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 113920,
+        "dsp": 20,
+        "bram": 310
+      },
+      "latency_cycles": 51480832,
+      "factors": {
+        "DRAM": {
+          "M": 16,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 4
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 28901376,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x1/line8",
+      "rows": 4,
+      "cols": 1,
+      "macs": 4,
+      "line": 8,
+      "masters": 8,
+      "stages": 1,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x1: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 114694,
+        "dsp": 20,
+        "bram": 362
+      },
+      "latency_cycles": 59609344,
+      "factors": {
+        "DRAM": {
+          "M": 64,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {},
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 115605504,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x2/line16",
+      "rows": 2,
+      "cols": 2,
+      "macs": 4,
+      "line": 16,
+      "masters": 8,
+      "stages": 2,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x2: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 115781,
+        "dsp": 20,
+        "bram": 366
+      },
+      "latency_cycles": 51480832,
+      "factors": {
+        "DRAM": {
+          "M": 32,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 2
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 57802752,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x1/line1",
+      "rows": 8,
+      "cols": 1,
+      "macs": 8,
+      "line": 1,
+      "masters": 8,
+      "stages": 1,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x1: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 116228,
+        "dsp": 36,
+        "bram": 202
+      },
+      "latency_cycles": 81285120,
+      "factors": {
+        "DRAM": {
+          "M": 64,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {},
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 115605504,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x2/line1",
+      "rows": 4,
+      "cols": 2,
+      "macs": 8,
+      "line": 1,
+      "masters": 8,
+      "stages": 2,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x2: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 116228,
+        "dsp": 36,
+        "bram": 206
+      },
+      "latency_cycles": 81285120,
+      "factors": {
+        "DRAM": {
+          "M": 32,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 2
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 57802752,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x4/line1",
+      "rows": 2,
+      "cols": 4,
+      "macs": 8,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x4: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 116228,
+        "dsp": 36,
+        "bram": 214
+      },
+      "latency_cycles": 81285120,
+      "factors": {
+        "DRAM": {
+          "M": 16,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 4
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 28901376,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x8/line1",
+      "rows": 1,
+      "cols": 8,
+      "macs": 8,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x8: costs measured at 16x32 only",
+        "2 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 116228,
+        "dsp": 36,
+        "bram": 230
+      },
+      "latency_cycles": 81285120,
+      "factors": {
+        "DRAM": {
+          "M": 8,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 8
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 14450688,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x8/line8",
+      "rows": 1,
+      "cols": 8,
+      "macs": 8,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x8: costs measured at 16x32 only",
+        "2 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 116887,
+        "dsp": 36,
+        "bram": 294
+      },
+      "latency_cycles": 29804672,
+      "factors": {
+        "DRAM": {
+          "M": 8,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 8
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 14450688,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x4/line8",
+      "rows": 2,
+      "cols": 4,
+      "macs": 8,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x4: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 117546,
+        "dsp": 36,
+        "bram": 310
+      },
+      "latency_cycles": 29804672,
+      "factors": {
+        "DRAM": {
+          "M": 16,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 4
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 28901376,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x8/line16",
+      "rows": 1,
+      "cols": 8,
+      "macs": 8,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x8: costs measured at 16x32 only",
+        "2 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 118089,
+        "dsp": 36,
+        "bram": 326
+      },
+      "latency_cycles": 25740416,
+      "factors": {
+        "DRAM": {
+          "M": 8,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 8
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 14450688,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x2/line8",
+      "rows": 4,
+      "cols": 2,
+      "macs": 8,
+      "line": 8,
+      "masters": 8,
+      "stages": 2,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x2: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 118864,
+        "dsp": 36,
+        "bram": 366
+      },
+      "latency_cycles": 29804672,
+      "factors": {
+        "DRAM": {
+          "M": 32,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 2
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 57802752,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x1/line16",
+      "rows": 4,
+      "cols": 1,
+      "macs": 4,
+      "line": 16,
+      "masters": 8,
+      "stages": 1,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x1: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 119504,
+        "dsp": 20,
+        "bram": 490
+      },
+      "latency_cycles": 51480832,
+      "factors": {
+        "DRAM": {
+          "M": 64,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {},
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 115605504,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x4/line16",
+      "rows": 2,
+      "cols": 4,
+      "macs": 8,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x4: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 119951,
+        "dsp": 36,
+        "bram": 374
+      },
+      "latency_cycles": 25740416,
+      "factors": {
+        "DRAM": {
+          "M": 16,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 4
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 28901376,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x1/line8",
+      "rows": 8,
+      "cols": 1,
+      "macs": 8,
+      "line": 8,
+      "masters": 8,
+      "stages": 1,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x1: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 121500,
+        "dsp": 36,
+        "bram": 490
+      },
+      "latency_cycles": 29804672,
+      "factors": {
+        "DRAM": {
+          "M": 64,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {},
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 115605504,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x2/line16",
+      "rows": 4,
+      "cols": 2,
+      "macs": 8,
+      "line": 16,
+      "masters": 8,
+      "stages": 2,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x2: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 123674,
+        "dsp": 36,
+        "bram": 494
+      },
+      "latency_cycles": 25740416,
+      "factors": {
+        "DRAM": {
+          "M": 32,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 2
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 57802752,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x1/line1",
+      "rows": 16,
+      "cols": 1,
+      "macs": 16,
+      "line": 1,
+      "masters": 8,
+      "stages": 1,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x1: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 124566,
+        "dsp": 68,
+        "bram": 202
+      },
+      "latency_cycles": 40642560,
+      "factors": {
+        "DRAM": {
+          "M": 64,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {},
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 115605504,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x2/line1",
+      "rows": 8,
+      "cols": 2,
+      "macs": 16,
+      "line": 1,
+      "masters": 8,
+      "stages": 2,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x2: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 124566,
+        "dsp": 68,
+        "bram": 206
+      },
+      "latency_cycles": 40642560,
+      "factors": {
+        "DRAM": {
+          "M": 32,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 2
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 57802752,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x4/line1",
+      "rows": 4,
+      "cols": 4,
+      "macs": 16,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x4: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 124566,
+        "dsp": 68,
+        "bram": 214
+      },
+      "latency_cycles": 40642560,
+      "factors": {
+        "DRAM": {
+          "M": 16,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 4
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 28901376,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x8/line1",
+      "rows": 2,
+      "cols": 8,
+      "macs": 16,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x8: costs measured at 16x32 only",
+        "2 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 124566,
+        "dsp": 68,
+        "bram": 230
+      },
+      "latency_cycles": 40642560,
+      "factors": {
+        "DRAM": {
+          "M": 8,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 8
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 14450688,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x16/line1",
+      "rows": 1,
+      "cols": 16,
+      "macs": 16,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x16: costs measured at 16x32 only",
+        "4 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 124566,
+        "dsp": 68,
+        "bram": 262
+      },
+      "latency_cycles": 40642560,
+      "factors": {
+        "DRAM": {
+          "M": 4,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 16
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 7225344,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x16/line8",
+      "rows": 1,
+      "cols": 16,
+      "macs": 16,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x16: costs measured at 16x32 only",
+        "4 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 125225,
+        "dsp": 68,
+        "bram": 326
+      },
+      "latency_cycles": 14902336,
+      "factors": {
+        "DRAM": {
+          "M": 4,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 16
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 7225344,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x8/line8",
+      "rows": 2,
+      "cols": 8,
+      "macs": 16,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x8: costs measured at 16x32 only",
+        "2 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 125884,
+        "dsp": 68,
+        "bram": 326
+      },
+      "latency_cycles": 14902336,
+      "factors": {
+        "DRAM": {
+          "M": 8,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 8
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 14450688,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x16/line16",
+      "rows": 1,
+      "cols": 16,
+      "macs": 16,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x16: costs measured at 16x32 only",
+        "4 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 126428,
+        "dsp": 68,
+        "bram": 358
+      },
+      "latency_cycles": 12870208,
+      "factors": {
+        "DRAM": {
+          "M": 4,
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 16
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 7225344,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x4/line8",
+      "rows": 4,
+      "cols": 4,
+      "macs": 16,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x4: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 127202,
+        "dsp": 68,
+        "bram": 374
+      },
+      "latency_cycles": 14902336,
+      "factors": {
+        "DRAM": {
+          "M": 16,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 4
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 28901376,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x8/line16",
+      "rows": 2,
+      "cols": 8,
+      "macs": 16,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x8: costs measured at 16x32 only",
+        "2 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 128289,
+        "dsp": 68,
+        "bram": 390
+      },
+      "latency_cycles": 12870208,
+      "factors": {
+        "DRAM": {
+          "M": 8,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 8
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 14450688,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x2/line8",
+      "rows": 8,
+      "cols": 2,
+      "macs": 16,
+      "line": 8,
+      "masters": 8,
+      "stages": 2,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x2: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 129838,
+        "dsp": 68,
+        "bram": 494
+      },
+      "latency_cycles": 14902336,
+      "factors": {
+        "DRAM": {
+          "M": 32,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 2
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 57802752,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x1/line16",
+      "rows": 8,
+      "cols": 1,
+      "macs": 8,
+      "line": 16,
+      "masters": 8,
+      "stages": 1,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x1: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 131120,
+        "dsp": 36,
+        "bram": 746
+      },
+      "latency_cycles": 25740416,
+      "factors": {
+        "DRAM": {
+          "M": 64,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {},
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 115605504,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x4/line16",
+      "rows": 4,
+      "cols": 4,
+      "macs": 16,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x4: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 132012,
+        "dsp": 68,
+        "bram": 502
+      },
+      "latency_cycles": 12870208,
+      "factors": {
+        "DRAM": {
+          "M": 16,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 4
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 28901376,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x1/line8",
+      "rows": 16,
+      "cols": 1,
+      "macs": 16,
+      "line": 8,
+      "masters": 8,
+      "stages": 1,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x1: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 135110,
+        "dsp": 68,
+        "bram": 746
+      },
+      "latency_cycles": 14902336,
+      "factors": {
+        "DRAM": {
+          "M": 64,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {},
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 115605504,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x2/line16",
+      "rows": 8,
+      "cols": 2,
+      "macs": 16,
+      "line": 16,
+      "masters": 8,
+      "stages": 2,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x2: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 139458,
+        "dsp": 68,
+        "bram": 750
+      },
+      "latency_cycles": 12870208,
+      "factors": {
+        "DRAM": {
+          "M": 32,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 2
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 57802752,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x2/line1",
+      "rows": 16,
+      "cols": 2,
+      "macs": 32,
+      "line": 1,
+      "masters": 8,
+      "stages": 2,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x2: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 141244,
+        "dsp": 132,
+        "bram": 206
+      },
+      "latency_cycles": 20321280,
+      "factors": {
+        "DRAM": {
+          "M": 32,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 2
+        },
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 57802752,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x4/line1",
+      "rows": 8,
+      "cols": 4,
+      "macs": 32,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x4: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 141244,
+        "dsp": 132,
+        "bram": 214
+      },
+      "latency_cycles": 20321280,
+      "factors": {
+        "DRAM": {
+          "M": 16,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 4
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 28901376,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x8/line1",
+      "rows": 4,
+      "cols": 8,
+      "macs": 32,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x8: costs measured at 16x32 only",
+        "2 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 141244,
+        "dsp": 132,
+        "bram": 230
+      },
+      "latency_cycles": 20321280,
+      "factors": {
+        "DRAM": {
+          "M": 8,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 8
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 14450688,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x16/line1",
+      "rows": 2,
+      "cols": 16,
+      "macs": 32,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x16: costs measured at 16x32 only",
+        "4 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 141244,
+        "dsp": 132,
+        "bram": 262
+      },
+      "latency_cycles": 20321280,
+      "factors": {
+        "DRAM": {
+          "M": 4,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 16
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 7225344,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x16/line8",
+      "rows": 2,
+      "cols": 16,
+      "macs": 32,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x16: costs measured at 16x32 only",
+        "4 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 142562,
+        "dsp": 132,
+        "bram": 358
+      },
+      "latency_cycles": 7451168,
+      "factors": {
+        "DRAM": {
+          "M": 4,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 16
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 7225344,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x8/line8",
+      "rows": 4,
+      "cols": 8,
+      "macs": 32,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x8: costs measured at 16x32 only",
+        "2 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 143880,
+        "dsp": 132,
+        "bram": 390
+      },
+      "latency_cycles": 7451168,
+      "factors": {
+        "DRAM": {
+          "M": 8,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 8
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 14450688,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x16/line16",
+      "rows": 2,
+      "cols": 16,
+      "macs": 32,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x16: costs measured at 16x32 only",
+        "4 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 144967,
+        "dsp": 132,
+        "bram": 422
+      },
+      "latency_cycles": 6435104,
+      "factors": {
+        "DRAM": {
+          "M": 4,
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 16
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 7225344,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x4/line8",
+      "rows": 8,
+      "cols": 4,
+      "macs": 32,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x4: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 146516,
+        "dsp": 132,
+        "bram": 502
+      },
+      "latency_cycles": 7451168,
+      "factors": {
+        "DRAM": {
+          "M": 16,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 4
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 28901376,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x8/line16",
+      "rows": 4,
+      "cols": 8,
+      "macs": 32,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x8: costs measured at 16x32 only",
+        "2 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 148690,
+        "dsp": 132,
+        "bram": 518
+      },
+      "latency_cycles": 6435104,
+      "factors": {
+        "DRAM": {
+          "M": 8,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 8
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 14450688,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x2/line8",
+      "rows": 16,
+      "cols": 2,
+      "macs": 32,
+      "line": 8,
+      "masters": 8,
+      "stages": 2,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x2: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 151788,
+        "dsp": 132,
+        "bram": 750
+      },
+      "latency_cycles": 7451168,
+      "factors": {
+        "DRAM": {
+          "M": 32,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 2
+        },
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 57802752,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x1/line16",
+      "rows": 16,
+      "cols": 1,
+      "macs": 16,
+      "line": 16,
+      "masters": 8,
+      "stages": 1,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x1: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 154350,
+        "dsp": 68,
+        "bram": 1258
+      },
+      "latency_cycles": 12870208,
+      "factors": {
+        "DRAM": {
+          "M": 64,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {},
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 115605504,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x4/line16",
+      "rows": 8,
+      "cols": 4,
+      "macs": 32,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x4: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 156136,
+        "dsp": 132,
+        "bram": 758
+      },
+      "latency_cycles": 6435104,
+      "factors": {
+        "DRAM": {
+          "M": 16,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 4
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 28901376,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x2/line16",
+      "rows": 16,
+      "cols": 2,
+      "macs": 32,
+      "line": 16,
+      "masters": 8,
+      "stages": 2,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x2: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 171028,
+        "dsp": 132,
+        "bram": 1262
+      },
+      "latency_cycles": 6435104,
+      "factors": {
+        "DRAM": {
+          "M": 32,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 2
+        },
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 57802752,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x4/line1",
+      "rows": 16,
+      "cols": 4,
+      "macs": 64,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x4: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 174599,
+        "dsp": 260,
+        "bram": 214
+      },
+      "latency_cycles": 10160640,
+      "factors": {
+        "DRAM": {
+          "M": 16,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 4
+        },
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 28901376,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x8/line1",
+      "rows": 8,
+      "cols": 8,
+      "macs": 64,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x8: costs measured at 16x32 only",
+        "2 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 174599,
+        "dsp": 260,
+        "bram": 230
+      },
+      "latency_cycles": 10160640,
+      "factors": {
+        "DRAM": {
+          "M": 8,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 8
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 14450688,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x16/line1",
+      "rows": 4,
+      "cols": 16,
+      "macs": 64,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x16: costs measured at 16x32 only",
+        "4 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 174599,
+        "dsp": 260,
+        "bram": 262
+      },
+      "latency_cycles": 10160640,
+      "factors": {
+        "DRAM": {
+          "M": 4,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 16
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 7225344,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x64/line1",
+      "rows": 1,
+      "cols": 64,
+      "macs": 64,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 16,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x64: costs measured at 16x32 only",
+        "16 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 174599,
+        "dsp": 260,
+        "bram": 454
+      },
+      "latency_cycles": 10160640,
+      "factors": {
+        "DRAM": {
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 64
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 1806336,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x64/line8",
+      "rows": 1,
+      "cols": 64,
+      "macs": 64,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 16,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x64: costs measured at 16x32 only",
+        "16 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 175258,
+        "dsp": 260,
+        "bram": 518
+      },
+      "latency_cycles": 3725584,
+      "factors": {
+        "DRAM": {
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 64
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 1806336,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "1x64/line16",
+      "rows": 1,
+      "cols": 64,
+      "macs": 64,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 32,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 16,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 1x64: costs measured at 16x32 only",
+        "16 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 176460,
+        "dsp": 260,
+        "bram": 550
+      },
+      "latency_cycles": 3217552,
+      "factors": {
+        "DRAM": {
+          "C": 64,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 64
+        },
+        "SARows": {},
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 1806336,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x16/line8",
+      "rows": 4,
+      "cols": 16,
+      "macs": 64,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x16: costs measured at 16x32 only",
+        "4 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 177235,
+        "dsp": 260,
+        "bram": 422
+      },
+      "latency_cycles": 3725584,
+      "factors": {
+        "DRAM": {
+          "M": 4,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 16
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 7225344,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x8/line8",
+      "rows": 8,
+      "cols": 8,
+      "macs": 64,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x8: costs measured at 16x32 only",
+        "2 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 179871,
+        "dsp": 260,
+        "bram": 518
+      },
+      "latency_cycles": 3725584,
+      "factors": {
+        "DRAM": {
+          "M": 8,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 8
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 14450688,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x16/line16",
+      "rows": 4,
+      "cols": 16,
+      "macs": 64,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x16: costs measured at 16x32 only",
+        "4 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 182045,
+        "dsp": 260,
+        "bram": 550
+      },
+      "latency_cycles": 3217552,
+      "factors": {
+        "DRAM": {
+          "M": 4,
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 16
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 7225344,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x4/line8",
+      "rows": 16,
+      "cols": 4,
+      "macs": 64,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x4: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 185143,
+        "dsp": 260,
+        "bram": 758
+      },
+      "latency_cycles": 3725584,
+      "factors": {
+        "DRAM": {
+          "M": 16,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 4
+        },
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 28901376,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x8/line16",
+      "rows": 8,
+      "cols": 8,
+      "macs": 64,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x8: costs measured at 16x32 only",
+        "2 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 189491,
+        "dsp": 260,
+        "bram": 774
+      },
+      "latency_cycles": 3217552,
+      "factors": {
+        "DRAM": {
+          "M": 8,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 8
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 14450688,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x4/line16",
+      "rows": 16,
+      "cols": 4,
+      "macs": 64,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x4: costs measured at 16x32 only",
+        "1 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 204383,
+        "dsp": 260,
+        "bram": 1270
+      },
+      "latency_cycles": 3217552,
+      "factors": {
+        "DRAM": {
+          "M": 16,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 4
+        },
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 28901376,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x8/line1",
+      "rows": 16,
+      "cols": 8,
+      "macs": 128,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x8: costs measured at 16x32 only",
+        "2 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 241308,
+        "dsp": 516,
+        "bram": 230
+      },
+      "latency_cycles": 5080320,
+      "factors": {
+        "DRAM": {
+          "M": 8,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 8
+        },
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 14450688,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x16/line1",
+      "rows": 8,
+      "cols": 16,
+      "macs": 128,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x16: costs measured at 16x32 only",
+        "4 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 241308,
+        "dsp": 516,
+        "bram": 262
+      },
+      "latency_cycles": 5080320,
+      "factors": {
+        "DRAM": {
+          "M": 4,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 16
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 7225344,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x64/line1",
+      "rows": 2,
+      "cols": 64,
+      "macs": 128,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 16,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x64: costs measured at 16x32 only",
+        "16 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 241308,
+        "dsp": 516,
+        "bram": 454
+      },
+      "latency_cycles": 5080320,
+      "factors": {
+        "DRAM": {
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 64
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 1806336,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x64/line8",
+      "rows": 2,
+      "cols": 64,
+      "macs": 128,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 16,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x64: costs measured at 16x32 only",
+        "16 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 242626,
+        "dsp": 516,
+        "bram": 550
+      },
+      "latency_cycles": 1862792,
+      "factors": {
+        "DRAM": {
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 64
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 1806336,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "2x64/line16",
+      "rows": 2,
+      "cols": 64,
+      "macs": 128,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 64,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 16,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 2x64: costs measured at 16x32 only",
+        "16 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 245031,
+        "dsp": 516,
+        "bram": 614
+      },
+      "latency_cycles": 1608776,
+      "factors": {
+        "DRAM": {
+          "C": 32,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 64
+        },
+        "SARows": {
+          "C": 2
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 1806336,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x16/line8",
+      "rows": 8,
+      "cols": 16,
+      "macs": 128,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x16: costs measured at 16x32 only",
+        "4 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 246580,
+        "dsp": 516,
+        "bram": 550
+      },
+      "latency_cycles": 1862792,
+      "factors": {
+        "DRAM": {
+          "M": 4,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 16
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 7225344,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x8/line8",
+      "rows": 16,
+      "cols": 8,
+      "macs": 128,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x8: costs measured at 16x32 only",
+        "2 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 251852,
+        "dsp": 516,
+        "bram": 774
+      },
+      "latency_cycles": 1862792,
+      "factors": {
+        "DRAM": {
+          "M": 8,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 8
+        },
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 14450688,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x16/line16",
+      "rows": 8,
+      "cols": 16,
+      "macs": 128,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x16: costs measured at 16x32 only",
+        "4 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 256200,
+        "dsp": 516,
+        "bram": 806
+      },
+      "latency_cycles": 1608776,
+      "factors": {
+        "DRAM": {
+          "M": 4,
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 16
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 7225344,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x8/line16",
+      "rows": 16,
+      "cols": 8,
+      "macs": 128,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x8: costs measured at 16x32 only",
+        "2 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 271092,
+        "dsp": 516,
+        "bram": 1286
+      },
+      "latency_cycles": 1608776,
+      "factors": {
+        "DRAM": {
+          "M": 8,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 8
+        },
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 14450688,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x16/line1",
+      "rows": 16,
+      "cols": 16,
+      "macs": 256,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x16: costs measured at 16x32 only",
+        "4 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 374728,
+        "dsp": 1028,
+        "bram": 262
+      },
+      "latency_cycles": 2540160,
+      "factors": {
+        "DRAM": {
+          "M": 4,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 16
+        },
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 7225344,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x64/line1",
+      "rows": 4,
+      "cols": 64,
+      "macs": 256,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 16,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x64: costs measured at 16x32 only",
+        "16 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 374728,
+        "dsp": 1028,
+        "bram": 454
+      },
+      "latency_cycles": 2540160,
+      "factors": {
+        "DRAM": {
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 64
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 1806336,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x64/line8",
+      "rows": 4,
+      "cols": 64,
+      "macs": 256,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 16,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x64: costs measured at 16x32 only",
+        "16 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 377364,
+        "dsp": 1028,
+        "bram": 614
+      },
+      "latency_cycles": 931396,
+      "factors": {
+        "DRAM": {
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 64
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 1806336,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "4x64/line16",
+      "rows": 4,
+      "cols": 64,
+      "macs": 256,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 128,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 16,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 4x64: costs measured at 16x32 only",
+        "16 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 382174,
+        "dsp": 1028,
+        "bram": 742
+      },
+      "latency_cycles": 804388,
+      "factors": {
+        "DRAM": {
+          "C": 16,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 64
+        },
+        "SARows": {
+          "C": 4
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 1806336,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x16/line8",
+      "rows": 16,
+      "cols": 16,
+      "macs": 256,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x16: costs measured at 16x32 only",
+        "4 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 385272,
+        "dsp": 1028,
+        "bram": 806
+      },
+      "latency_cycles": 931396,
+      "factors": {
+        "DRAM": {
+          "M": 4,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 16
+        },
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 7225344,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x16/line16",
+      "rows": 16,
+      "cols": 16,
+      "macs": 256,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 8,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x16: costs measured at 16x32 only",
+        "4 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 404512,
+        "dsp": 1028,
+        "bram": 1318
+      },
+      "latency_cycles": 804388,
+      "factors": {
+        "DRAM": {
+          "M": 4,
+          "C": 4,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 16
+        },
+        "SARows": {
+          "C": 16
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 7225344,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x64/line1",
+      "rows": 8,
+      "cols": 64,
+      "macs": 512,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 16,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x64: costs measured at 16x32 only",
+        "16 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 641566,
+        "dsp": 2052,
+        "bram": 454
+      },
+      "latency_cycles": 1270080,
+      "factors": {
+        "DRAM": {
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 64
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 1806336,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x64/line8",
+      "rows": 8,
+      "cols": 64,
+      "macs": 512,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 16,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x64: costs measured at 16x32 only",
+        "16 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 646838,
+        "dsp": 2052,
+        "bram": 742
+      },
+      "latency_cycles": 465698,
+      "factors": {
+        "DRAM": {
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 64
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 1806336,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "8x64/line16",
+      "rows": 8,
+      "cols": 64,
+      "macs": 512,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 256,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 16,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 8x64: costs measured at 16x32 only",
+        "16 columns per compute stage: built with 8"
+      ],
+      "status": "mapped",
+      "resources": {
+        "lut": 656458,
+        "dsp": 2052,
+        "bram": 998
+      },
+      "latency_cycles": 402194,
+      "factors": {
+        "DRAM": {
+          "C": 8,
+          "R": 3,
+          "S": 3
+        },
+        "BRAM": {
+          "P": 56,
+          "Q": 56
+        },
+        "SACols": {
+          "M": 64
+        },
+        "SARows": {
+          "C": 8
+        },
+        "InRegister": {},
+        "WRegister": {},
+        "OutRegister": {},
+        "Compute": {}
+      },
+      "traffic_words": {
+        "in_reads": 1806336,
+        "w_reads": 36864,
+        "out_writes": 200704
+      }
+    },
+    {
+      "key": "16x64/line1",
+      "rows": 16,
+      "cols": 64,
+      "macs": 1024,
+      "line": 1,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 1,
+      "weight_fifo_depth": 16,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x64: costs measured at 16x32 only",
+        "16 columns per compute stage: built with 8"
+      ],
+      "status": "over budget",
+      "resources": {
+        "lut": 1175243,
+        "dsp": 4100,
+        "bram": 454
+      },
+      "over": {
+        "lut": [
+          1175243,
+          671350
+        ]
+      }
+    },
+    {
+      "key": "16x64/line8",
+      "rows": 16,
+      "cols": 64,
+      "macs": 1024,
+      "line": 8,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 16,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x64: costs measured at 16x32 only",
+        "16 columns per compute stage: built with 8"
+      ],
+      "status": "over budget",
+      "resources": {
+        "lut": 1185787,
+        "dsp": 4100,
+        "bram": 998
+      },
+      "over": {
+        "lut": [
+          1185787,
+          671350
+        ]
+      }
+    },
+    {
+      "key": "16x64/line16",
+      "rows": 16,
+      "cols": 64,
+      "macs": 1024,
+      "line": 16,
+      "masters": 8,
+      "stages": 4,
+      "wpack": 16,
+      "owpack": 16,
+      "positions_per_beat": 1,
+      "beat_bits": 512,
+      "weight_cache_line": 4,
+      "weight_fifo_depth": 16,
+      "precision": "fp32",
+      "extrapolations": [
+        "shape 16x64: costs measured at 16x32 only",
+        "16 columns per compute stage: built with 8"
+      ],
+      "status": "over budget",
+      "resources": {
+        "lut": 1205027,
+        "dsp": 4100,
+        "bram": 1510
+      },
+      "over": {
+        "lut": [
+          1205027,
+          671350
+        ],
+        "bram": [
+          1510,
+          1382
+        ]
+      }
+    }
+  ],
+  "defects": [],
+  "chosen": "16x32/line16"
+}

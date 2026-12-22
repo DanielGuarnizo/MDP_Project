@@ -1,0 +1,1338 @@
+{
+ "schema": "ff-choice/1",
+ "workload": {
+  "M": 128,
+  "C": 128,
+  "P": 8,
+  "Q": 8,
+  "R": 3,
+  "S": 3,
+  "N": 1,
+  "Pstride": 1,
+  "Qstride": 1,
+  "Rdilation": 1,
+  "Sdilation": 1
+ },
+ "precision": "fp32",
+ "board": "alveo-u55c",
+ "family": "row-split-pipe",
+ "objective": "efficiency",
+ "params": {
+  "cols": 4,
+  "groups": 4,
+  "group_pairs": [
+   [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     0,
+     0,
+     1
+    ],
+    [
+     0,
+     0,
+     2
+    ],
+    [
+     0,
+     1,
+     0
+    ],
+    [
+     0,
+     1,
+     1
+    ],
+    [
+     0,
+     1,
+     2
+    ],
+    [
+     0,
+     2,
+     0
+    ],
+    [
+     0,
+     2,
+     1
+    ],
+    [
+     0,
+     2,
+     2
+    ],
+    [
+     4,
+     0,
+     0
+    ],
+    [
+     4,
+     0,
+     1
+    ],
+    [
+     4,
+     0,
+     2
+    ],
+    [
+     4,
+     1,
+     0
+    ],
+    [
+     4,
+     1,
+     1
+    ],
+    [
+     4,
+     1,
+     2
+    ],
+    [
+     4,
+     2,
+     0
+    ],
+    [
+     4,
+     2,
+     1
+    ],
+    [
+     4,
+     2,
+     2
+    ]
+   ],
+   [
+    [
+     1,
+     0,
+     0
+    ],
+    [
+     1,
+     0,
+     1
+    ],
+    [
+     1,
+     0,
+     2
+    ],
+    [
+     1,
+     1,
+     0
+    ],
+    [
+     1,
+     1,
+     1
+    ],
+    [
+     1,
+     1,
+     2
+    ],
+    [
+     1,
+     2,
+     0
+    ],
+    [
+     1,
+     2,
+     1
+    ],
+    [
+     1,
+     2,
+     2
+    ],
+    [
+     5,
+     0,
+     0
+    ],
+    [
+     5,
+     0,
+     1
+    ],
+    [
+     5,
+     0,
+     2
+    ],
+    [
+     5,
+     1,
+     0
+    ],
+    [
+     5,
+     1,
+     1
+    ],
+    [
+     5,
+     1,
+     2
+    ],
+    [
+     5,
+     2,
+     0
+    ],
+    [
+     5,
+     2,
+     1
+    ],
+    [
+     5,
+     2,
+     2
+    ]
+   ],
+   [
+    [
+     2,
+     0,
+     0
+    ],
+    [
+     2,
+     0,
+     1
+    ],
+    [
+     2,
+     0,
+     2
+    ],
+    [
+     2,
+     1,
+     0
+    ],
+    [
+     2,
+     1,
+     1
+    ],
+    [
+     2,
+     1,
+     2
+    ],
+    [
+     2,
+     2,
+     0
+    ],
+    [
+     2,
+     2,
+     1
+    ],
+    [
+     2,
+     2,
+     2
+    ],
+    [
+     6,
+     0,
+     0
+    ],
+    [
+     6,
+     0,
+     1
+    ],
+    [
+     6,
+     0,
+     2
+    ],
+    [
+     6,
+     1,
+     0
+    ],
+    [
+     6,
+     1,
+     1
+    ],
+    [
+     6,
+     1,
+     2
+    ],
+    [
+     6,
+     2,
+     0
+    ],
+    [
+     6,
+     2,
+     1
+    ],
+    [
+     6,
+     2,
+     2
+    ]
+   ],
+   [
+    [
+     3,
+     0,
+     0
+    ],
+    [
+     3,
+     0,
+     1
+    ],
+    [
+     3,
+     0,
+     2
+    ],
+    [
+     3,
+     1,
+     0
+    ],
+    [
+     3,
+     1,
+     1
+    ],
+    [
+     3,
+     1,
+     2
+    ],
+    [
+     3,
+     2,
+     0
+    ],
+    [
+     3,
+     2,
+     1
+    ],
+    [
+     3,
+     2,
+     2
+    ],
+    [
+     7,
+     0,
+     0
+    ],
+    [
+     7,
+     0,
+     1
+    ],
+    [
+     7,
+     0,
+     2
+    ],
+    [
+     7,
+     1,
+     0
+    ],
+    [
+     7,
+     1,
+     1
+    ],
+    [
+     7,
+     1,
+     2
+    ],
+    [
+     7,
+     2,
+     0
+    ],
+    [
+     7,
+     2,
+     1
+    ],
+    [
+     7,
+     2,
+     2
+    ]
+   ]
+  ],
+  "block_W": 8,
+  "line": 1,
+  "wline": 16,
+  "masters_per_afeed": 2,
+  "p_w": 1,
+  "stream_last": false,
+  "pe": "vendor",
+  "link_bits": 0,
+  "grp_ctrl": "nd"
+ },
+ "derived": {
+  "n_pos": 64,
+  "n_mb": 32,
+  "pairs_per_group": 18,
+  "n_pass": 576,
+  "bundles": 10,
+  "drain_adders": 8,
+  "chunks_per_group": 2,
+  "rows_split": {
+   "C": 4,
+   "R": 1,
+   "S": 1
+  }
+ },
+ "mapping": {
+  "levels": [
+   {
+    "name": "DRAM",
+    "factors": {
+     "M": 32
+    },
+    "order": [
+     "M"
+    ]
+   },
+   {
+    "name": "ABuf",
+    "factors": {
+     "C": 2,
+     "R": 3,
+     "S": 3
+    },
+    "order": [
+     "C",
+     "R",
+     "S"
+    ]
+   },
+   {
+    "name": "Acc",
+    "factors": {
+     "P": 8,
+     "Q": 8
+    },
+    "order": [
+     "P",
+     "Q"
+    ]
+   },
+   {
+    "name": "SACols",
+    "factors": {
+     "M": 4
+    },
+    "order": [
+     "M"
+    ]
+   },
+   {
+    "name": "SARows",
+    "factors": {
+     "C": 64
+    },
+    "order": [
+     "C"
+    ]
+   },
+   {
+    "name": "InRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "WRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "OutRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "Compute",
+    "factors": {},
+    "order": []
+   }
+  ]
+ },
+ "predicted": {
+  "cycles": 59926.061,
+  "fixed_cycles": 11587.061,
+  "clock_mhz": 100.0,
+  "time_ms": 0.599261,
+  "by_path": {
+   "compute": 45504.0,
+   "activations_load": 2835.0,
+   "weights": 47337.8,
+   "factorflow_latency": 48339.0,
+   "output_tail": 1487.061,
+   "runtime": 10100.0,
+   "binding": "compute + activations_load",
+   "pass_cycles": 79.0,
+   "tail_how": "full tail: every output beat 2.864 cycles (Eq. 5)"
+  }
+ },
+ "resources": {
+  "lut": 320844,
+  "dsp": 1060,
+  "bram": 422,
+  "bundles": 10
+ },
+ "efficiency": {
+  "gmacs_per_s": 15.748,
+  "efficiency_gmacs_per_device": 96.4073,
+  "area_fraction": 0.163349,
+  "binding_resource": "lut",
+  "fractions": {
+   "lut": 0.163349,
+   "dsp": 0.117021,
+   "bram": 0.111111
+  }
+ },
+ "evidence": {
+  "precision": "measured",
+  "release": "measured",
+  "groups": "measured",
+  "cols": "unproven",
+  "block_W": "cosim",
+  "line": "measured",
+  "wline": "cosim",
+  "masters_per_afeed": "measured",
+  "p_w": "measured",
+  "stream_last": "model",
+  "pe": "measured",
+  "clock": "unproven",
+  "drain_adders": "measured",
+  "bundles": "measured",
+  "routing": "unproven",
+  "grp_ctrl": "cosim",
+  "afeed_rate": "model"
+ },
+ "fastest": {
+  "key": "4g16c/W8/l1/lw16/m2/pw4/dump/vendor/100MHz/link128/nd",
+  "time_ms": 0.286781,
+  "cycles": 28678.1,
+  "efficiency_gmacs_per_device": 70.302,
+  "binding_resource": "dsp",
+  "resources": {
+   "lut": 692784,
+   "dsp": 4228,
+   "bram": 998,
+   "bundles": 13
+  },
+  "evidence": {
+   "precision": "measured",
+   "release": "measured",
+   "groups": "measured",
+   "cols": "cosim",
+   "block_W": "cosim",
+   "line": "measured",
+   "wline": "cosim",
+   "masters_per_afeed": "measured",
+   "p_w": "cosim",
+   "stream_last": "model",
+   "pe": "measured",
+   "clock": "unproven",
+   "drain_adders": "measured",
+   "bundles": "unproven",
+   "routing": "unproven",
+   "link_bits": "cosim",
+   "grp_ctrl": "cosim",
+   "afeed_rate": "model"
+  }
+ },
+ "most_efficient": {
+  "key": "4g4c/W8/l1/lw16/m2/pw1/dump/vendor/100MHz/nd",
+  "time_ms": 0.599261,
+  "cycles": 59926.1,
+  "efficiency_gmacs_per_device": 96.4073,
+  "binding_resource": "lut",
+  "resources": {
+   "lut": 320844,
+   "dsp": 1060,
+   "bram": 422,
+   "bundles": 10
+  },
+  "evidence": {
+   "precision": "measured",
+   "release": "measured",
+   "groups": "measured",
+   "cols": "unproven",
+   "block_W": "cosim",
+   "line": "measured",
+   "wline": "cosim",
+   "masters_per_afeed": "measured",
+   "p_w": "measured",
+   "stream_last": "model",
+   "pe": "measured",
+   "clock": "unproven",
+   "drain_adders": "measured",
+   "bundles": "measured",
+   "routing": "unproven",
+   "grp_ctrl": "cosim",
+   "afeed_rate": "model"
+  }
+ },
+ "ranking": [
+  {
+   "key": "4g4c/W8/l1/lw16/m2/pw1/dump/vendor/100MHz/nd",
+   "time_ms": 0.599261,
+   "cycles": 59926.1,
+   "efficiency_gmacs_per_device": 96.4073,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 320844,
+    "dsp": 1060,
+    "bram": 422,
+    "bundles": 10
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "measured",
+    "cols": "unproven",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "measured",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "measured",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "4g4c/W8/l1/lw16/m2/pw1/dump/vendor/100MHz/nd/lc1",
+   "time_ms": 0.599261,
+   "cycles": 59926.1,
+   "efficiency_gmacs_per_device": 96.2979,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 321086,
+    "dsp": 1060,
+    "bram": 294,
+    "bundles": 10
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "measured",
+    "cols": "unproven",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "measured",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "measured",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "wline_count": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "4g4c/W8/l1/lw8/m2/pw2/dump/vendor/100MHz/nd/lc1",
+   "time_ms": 0.599261,
+   "cycles": 59926.1,
+   "efficiency_gmacs_per_device": 96.177,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 321354,
+    "dsp": 1060,
+    "bram": 294,
+    "bundles": 11
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "measured",
+    "cols": "unproven",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "cosim",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "unproven",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "wline_count": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "4g4c/W8/l1/lw8/m2/pw2/dump/vendor/100MHz/nd",
+   "time_ms": 0.599261,
+   "cycles": 59926.1,
+   "efficiency_gmacs_per_device": 95.9692,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 321816,
+    "dsp": 1060,
+    "bram": 422,
+    "bundles": 11
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "measured",
+    "cols": "unproven",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "cosim",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "unproven",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "2g8c/W8/l1/lw4/m2/pw2/dump/vendor/100MHz/nd/lc1",
+   "time_ms": 0.650651,
+   "cycles": 65065.1,
+   "efficiency_gmacs_per_device": 96.5595,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 303715,
+    "dsp": 1124,
+    "bram": 342,
+    "bundles": 7
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "unproven",
+    "cols": "measured",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "cosim",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "measured",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "wline_count": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "4g4c/W8/l1/lw4/m2/pw4/dump/vendor/100MHz/nd/lc1",
+   "time_ms": 0.599261,
+   "cycles": 59926.1,
+   "efficiency_gmacs_per_device": 95.529,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 322802,
+    "dsp": 1060,
+    "bram": 294,
+    "bundles": 13
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "measured",
+    "cols": "unproven",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "cosim",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "unproven",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "wline_count": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "2g8c/W8/l1/lw4/m2/pw2/dump/vendor/100MHz/nd",
+   "time_ms": 0.650651,
+   "cycles": 65065.1,
+   "efficiency_gmacs_per_device": 96.3701,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 304100,
+    "dsp": 1124,
+    "bram": 406,
+    "bundles": 7
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "unproven",
+    "cols": "measured",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "cosim",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "measured",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "2g8c/W8/l1/lw16/m2/pw1/dump/vendor/100MHz/nd",
+   "time_ms": 0.650651,
+   "cycles": 65065.1,
+   "efficiency_gmacs_per_device": 96.2891,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 304265,
+    "dsp": 1124,
+    "bram": 470,
+    "bundles": 6
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "unproven",
+    "cols": "measured",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "measured",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "measured",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "2g8c/W8/l1/lw16/m2/pw1/dump/vendor/100MHz/nd/lc1",
+   "time_ms": 0.650651,
+   "cycles": 65065.1,
+   "efficiency_gmacs_per_device": 96.1706,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 304507,
+    "dsp": 1124,
+    "bram": 342,
+    "bundles": 6
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "unproven",
+    "cols": "measured",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "measured",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "measured",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "wline_count": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "4g4c/W8/l1/lw4/m2/pw4/dump/vendor/100MHz/nd",
+   "time_ms": 0.599261,
+   "cycles": 59926.1,
+   "efficiency_gmacs_per_device": 95.1888,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 323570,
+    "dsp": 1060,
+    "bram": 422,
+    "bundles": 13
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "measured",
+    "cols": "unproven",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "cosim",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "unproven",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "4g4c/W8/l1/lw32/m2/pw1/dump/vendor/100MHz/nd/lc1",
+   "time_ms": 0.599261,
+   "cycles": 59926.1,
+   "efficiency_gmacs_per_device": 95.1134,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 323741,
+    "dsp": 1060,
+    "bram": 294,
+    "bundles": 10
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "measured",
+    "cols": "unproven",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "measured",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "measured",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "wline_count": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "2g8c/W8/l1/lw8/m2/pw2/dump/vendor/100MHz/nd/lc1",
+   "time_ms": 0.650651,
+   "cycles": 65065.1,
+   "efficiency_gmacs_per_device": 96.0397,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 304775,
+    "dsp": 1124,
+    "bram": 342,
+    "bundles": 7
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "unproven",
+    "cols": "measured",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "cosim",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "measured",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "wline_count": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "2g8c/W8/l1/lw8/m2/pw2/dump/vendor/100MHz/nd",
+   "time_ms": 0.650651,
+   "cycles": 65065.1,
+   "efficiency_gmacs_per_device": 95.8149,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 305237,
+    "dsp": 1124,
+    "bram": 470,
+    "bundles": 7
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "unproven",
+    "cols": "measured",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "cosim",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "measured",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "4g4c/W8/l1/lw16/m2/pw2/dump/vendor/100MHz/nd/lc1",
+   "time_ms": 0.599261,
+   "cycles": 59926.1,
+   "efficiency_gmacs_per_device": 94.83,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 324386,
+    "dsp": 1060,
+    "bram": 294,
+    "bundles": 11
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "measured",
+    "cols": "unproven",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "cosim",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "unproven",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "wline_count": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "4g4c/W8/l1/lw8/m2/pw4/dump/vendor/100MHz/nd/lc1",
+   "time_ms": 0.599261,
+   "cycles": 59926.1,
+   "efficiency_gmacs_per_device": 94.5958,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 324922,
+    "dsp": 1060,
+    "bram": 294,
+    "bundles": 13
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "measured",
+    "cols": "unproven",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "cosim",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "unproven",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "wline_count": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "4g4c/W8/l1/lw4/m2/pw2/dump/vendor/100MHz/nd/lc1",
+   "time_ms": 0.613957,
+   "cycles": 61395.7,
+   "efficiency_gmacs_per_device": 94.3433,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 320294,
+    "dsp": 1060,
+    "bram": 294,
+    "bundles": 11
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "measured",
+    "cols": "unproven",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "cosim",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "unproven",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "wline_count": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "4g4c/W8/l1/lw4/m2/pw2/dump/vendor/100MHz/nd",
+   "time_ms": 0.613957,
+   "cycles": 61395.7,
+   "efficiency_gmacs_per_device": 94.173,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 320678,
+    "dsp": 1060,
+    "bram": 358,
+    "bundles": 11
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "measured",
+    "cols": "unproven",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "cosim",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "unproven",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "2g8c/W8/l1/lw32/m2/pw1/dump/vendor/100MHz/nd/lc1",
+   "time_ms": 0.650651,
+   "cycles": 65065.1,
+   "efficiency_gmacs_per_device": 94.8893,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 307162,
+    "dsp": 1124,
+    "bram": 342,
+    "bundles": 6
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "unproven",
+    "cols": "measured",
+    "block_W": "cosim",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "measured",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "measured",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "wline_count": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "2g8c/W16/l1/lw16/m2/pw1/stream/vendor/100MHz/nd",
+   "time_ms": 0.612879,
+   "cycles": 61287.9,
+   "efficiency_gmacs_per_device": 93.774,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 321959,
+    "dsp": 1124,
+    "bram": 470,
+    "bundles": 6
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "unproven",
+    "cols": "measured",
+    "block_W": "measured",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "measured",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "measured",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "afeed_rate": "model"
+   }
+  },
+  {
+   "key": "2g8c/W16/l1/lw16/m2/pw1/stream/vendor/100MHz/nd/lc1",
+   "time_ms": 0.612879,
+   "cycles": 61287.9,
+   "efficiency_gmacs_per_device": 93.6681,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 322201,
+    "dsp": 1124,
+    "bram": 342,
+    "bundles": 6
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "unproven",
+    "cols": "measured",
+    "block_W": "measured",
+    "line": "measured",
+    "wline": "cosim",
+    "masters_per_afeed": "measured",
+    "p_w": "measured",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "measured",
+    "routing": "unproven",
+    "grp_ctrl": "cosim",
+    "wline_count": "cosim",
+    "afeed_rate": "model"
+   }
+  }
+ ],
+ "evidence_basis": {
+  "precision": "fp32: card, Bambu 2024.10",
+  "release": "Bambu 2024.10, the flow's release: every card run (rsp80, rsn, rsl, rso, s2n1); s2n1 (128-ch) 3.1672 ms at 100 MHz on 2026-11-18, ties AutoSA 3.1780 (F256)",
+  "groups": "4 groups: card, Bambu 2024.10 (rsp80, rsn, rsl, rso, s2n1)",
+  "cols": "4 columns: never built",
+  "block_W": "W=8: full-layer simulation, Bambu 2024.10 (F245-F247)",
+  "line": "line 1: card, Bambu 2024.10",
+  "wline": "wline 16: composed fixture 2g4c, bit-exact, the feeder at the measured cycles a beat (/scratch/dguarnizo/polar_512/wpath/fx/s_lw{8,16,32}, 2026-12-15)",
+  "masters_per_afeed": "2 masters: card, Bambu 2024.10",
+  "p_w": "one weight port: card, Bambu 2024.10",
+  "stream_last": "full output tail: 2.864 cycles per output beat (Eq. 5)",
+  "pe": "vendor: LATENCY-0 Xilinx cores (fp_add_l0, fp_mul_l0), card, Bambu 2024.10 (rso, s2n1)",
+  "clock": "100 MHz: this shape was never routed",
+  "drain_adders": "8 adders per drain: card, Bambu 2024.10",
+  "bundles": "10 AXI bundles: card, Bambu 2024.10",
+  "routing": "this shape never routed; within the largest routed design (design A, rso); best SLR floorplan: fill 0.333, SLL 5,200 / 2,572 (boundary 0|1 / 1|2), pressure 0.4895 against the routed envelope (fill <= 0.73, SLL <= 10,624: the largest routed design's, a necessary condition, not a measured threshold)",
+  "grp_ctrl": "nd block control (W+1 a block): composed Verilator fixture, Bambu 2024.10 16,32,16,16,3,3 2g4c/W16 and 2g8c/W16, 2g4c/W8, 2g8c/W8 (lw4 pw2 dump): 15,382 / 10,028 / 15,382 / 10,028 cycles, 4,096/4,096 each (polar_512/blk/pts); R1 64,64,8,8,3,3 4g8c/W16/l1/lw1/m2/dump nd 4,096/4,096, 57,914 cycles (nested 57,934, weight-bound; C differs from R1's only in v_grp) (polar_integ/fx/r1nd); 64,64,8,8,3,3 4g8c/W16/l2/lw1/m2/stream nd (g64ff's shape, line 2 + stream_last) 4,096/4,096, 57,860 cycles (polar_integ/fx/g64s); with the narrow link: 128,128,8,8,3,3 8g8c/W16/l2/lw16/m1/pw8/dump/link128/nd/lc1 (FactorFlow pinned -> stage 2) 8,192/8,192, 18,192 cycles, COMPUTE-bound and drain-limited (DRAIN_WORD_*) (polar_integ/fx/g8); 64,128,7,7,3,3 8g8c/W10/l1/lw8/m1/pw8/dump/link160/nd/linear/lc1 (the 512-ch fastest shape at 7x7) 4,096/4,096, 9,299 cycles, drain-limited (DRAIN_WORD_*) (polar_integ/fx/l7n); 64,64,7,7,3,3 4g8c/W10/l1/lw8/m2/pw4/dump/nd/linear/lc1 (the 512-ch efficiency #1 shape at 7x7) 4,096/4,096, 6,033 cycles, pass 65.8 against FactorFlow's 66.0 (polar_integ/fx/l7w)",
+  "afeed_rate": "K = 8: afeed rate fitted a + b/K on K = 14, 28"
+ },
+ "notes": [
+  "params.group_pairs IS the mapping: SARows C:64, R:1, S:1 (16 lanes x 4 groups) are the inner digits, ABuf's C, R, S loops (outermost first) the outer digits and the pass order; group g = (c*1 + r)*1 + s runs chunk = ct*4 + c, r = rt*1 + r, s = st*1 + s (ff_arch.json index_map)",
+  "derived.drain_adders = 8: adders per drain for it to keep up with a 79.0-cycle pass of 4 inputs (priced; the generator built 8)",
+  "not measured: afeed_rate (model: afeed streaming rate measured at K = 14 and 28 (cosim F233, F222); other K fitted a + b/K); clock (unproven: 100 MHz closed by rso and s2n1 (card, Bambu 2024.10 + the one-hot controller rewrite, F243), and by s2n1_b2611 (Bambu 2026.11, WNS +0.094 at MC 3, F255); 80 MHz by rsp80/rsn; Bambu's own fp units route at 87.2 MHz (2024.10, F250) / 95.6 MHz (2026.11, OOC column) at best); cols (unproven: 8 columns on the card (card, Bambu 2024.10); 16 in the composed fixture R3 (both releases)); routing (unproven: largest routed design: 671,350 LUT, 1,382 BRAM (design A, 60 MHz), 2,116 DSP (rso); every point's best SLR floorplan (floorplan.py) priced against the routed envelope (fill <= 0.73, <= 10,624 SLLs a boundary: the largest ROUTED design's, not a measured failure threshold), outside it = failed (the one shape built outside it, g8c8m2l2, did not route: F260, F265); inside it = unproven unless the shape routed (rsp80, rsn, rsl, rso, s2n1, g64ff)); stream_last (model: remaining tail fitted on rso (64-ch) and s2n1 (128-ch) at 100 MHz (card, Bambu 2024.10); other shapes: max(0, writes of a group - its last pass) per group, which under-predicts the two fitted tails by 3,326 and 6,857 cycles)"
+ ],
+ "factorflow": {
+  "command": [
+   "main_cli.py",
+   "--target",
+   "src/design_flow/targets/rowsplit.py",
+   "--layer",
+   "128,128,8,8,3,3",
+   "--precision",
+   "fp32",
+   "--board",
+   "alveo-u55c",
+   "--objective",
+   "efficiency",
+   "--param",
+   "release=2024.10",
+   "--out",
+   "/scratch/dguarnizo/polar_integ/data/s128"
+  ],
+  "objective": "efficiency",
+  "evidence_min": "unproven",
+  "budget": {
+   "lut": 1238496,
+   "ff": 2476992,
+   "dsp": 8572,
+   "bram": 1915,
+   "uram": 912,
+   "bundles": 32
+  },
+  "overrides": {
+   "release": [
+    "2024.10"
+   ],
+   "precision": [
+    "fp32"
+   ]
+  },
+  "counts": {
+   "points": 12528000,
+   "illegal": 12250980,
+   "failed": 262372,
+   "below evidence": 0,
+   "over budget": 298,
+   "mapped": 14350,
+   "architectures mapped": 2849
+  },
+  "settings": {
+   "MAPPER": "breadthfirst_local",
+   "MULTITHREADED": false
+  }
+ }
+}

@@ -47,6 +47,7 @@ class _SACtx:
     hoist_tile_elems: int       # weight_tile element count if hoisted
     hoist_budget_elems: int     # per-device cap that decided it
     hoist_reason: str           # human-readable decision, printed by checks
+    hoist_at: int               # ff_nest index the preload is emitted above
     # --- FF-ordered temporal nest (see _build_sa_ctx) ---
     buf_level: Any             # FF level the on-chip scratchpads implement
     buf_M: int; buf_C: int; buf_R: int; buf_S: int   # weight tile extents
@@ -75,6 +76,11 @@ class _SACtx:
 # below the one that is hopeless (ex7: 128,000). It is the same order as the
 # accumulator that already scalarises cleanly on ex12_u55c (3,072 registers).
 _DEFAULT_WEIGHT_BUDGET_ELEMS = 8192
+
+# The dimensions a weight address depends on: gb_weight[M][C][R][S]. A loop over
+# P or Q does not index it, which is exactly why the preload can be hoisted out
+# of those loops.
+_WEIGHT_DIMS = ("M", "C", "R", "S")
 
 # Cap on the per-PE accumulator, in DTYPE elements = N_PE * prod(acc_extra factors).
 #
@@ -370,17 +376,45 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
     # separate lever that makes each one cheap).
     _non_q_facs = [f for (dm, f, _l) in spec.all_dims if dm != "Q"]
     _tile_now = math.prod(_non_q_facs) if _non_q_facs else 1
-    hoist_prefix_specs = list(outer_red_specs) + list(inner_loop_specs)
+
+    # THE INSERTION POINT IS DERIVED FROM ff_nest, NOT ASSUMED.
+    #
+    # The old derivation was `outer_red_specs + inner_loop_specs`, which assumes
+    # the preload is hoisted above EVERY reduction loop -- true only when the
+    # P/Q loops are outermost, the role-based order this was written for. Under
+    # FactorFlow's order a reduction loop can already sit above the P/Q loops,
+    # and then hoisting above P/Q does not cross it: the tile must span only the
+    # weight-indexing loops BELOW the insertion point.
+    #
+    # Measured consequence of the old form on the stage-1 Bambu mapping
+    # (`DRAM R:3, C:8, Q:56, P:56 / WRegister C:2 / OutRegister M:4`): it
+    # widened by R:3 x C:8 x C:2 x M:4 = 192, giving a tile of 36,864 -- the
+    # ENTIRE weight tensor -- so the hoist declined, every MAC re-read its
+    # weight from BRAM, and Bambu instantiated 4 multipliers for a 192-PE
+    # mapping. Widening by only the loops below the first P/Q loop gives
+    # 2 x 4 = 8, a tile of 1,536, which fits.
+    #
+    # Legality: the preload reads gb_weight[M][C][R][S]. Every loop ABOVE the
+    # insertion point is fixed there, and the tile carries one dimension per
+    # weight-indexing loop BELOW it, so each entry is written once with the
+    # value that loop iteration will read. Correct by construction, and the CPU
+    # golden check is the gate.
+    _pq_nest_pos = [i for i, sp in enumerate(ff_nest)
+                    if _roles[i] == 'out' and sp[3] in ("P", "Q")]
+    hoist_at = _pq_nest_pos[0] if _pq_nest_pos else len(ff_nest)
+    hoist_prefix_specs = [sp for i, sp in enumerate(ff_nest)
+                          if i >= hoist_at and sp[3] in _WEIGHT_DIMS]
     _widen = math.prod(s[1] for s in hoist_prefix_specs) if hoist_prefix_specs else 1
     hoist_tile_elems = _tile_now * _widen
     budget = int(weight_budget_elems or _DEFAULT_WEIGHT_BUDGET_ELEMS)
 
-    if not _pq_out_specs:
+    if not _pq_nest_pos:
         hoist_weights = False
-        hoist_reason = "no P/Q outer loop -- preload is already not redundant"
+        hoist_reason = "no P/Q loop in the nest -- preload is already not redundant"
     elif hoist_tile_elems <= budget:
         hoist_weights = True
-        hoist_reason = (f"hoisted: tile {_tile_now} x {_widen} = {hoist_tile_elems} "
+        hoist_reason = (f"hoisted above nest[{hoist_at}] ({ff_nest[hoist_at][0]}): "
+                        f"tile {_tile_now} x {_widen} = {hoist_tile_elems} "
                         f"elems ({hoist_tile_elems*4} B) <= budget {budget}")
     else:
         hoist_weights = False
@@ -412,6 +446,7 @@ def _build_sa_ctx(mapping: MappingInfo, bank: ConvBankSpec,
         m_out_specs=_m_out_specs, pq_out_specs=_pq_out_specs,
         hoist_weights=hoist_weights,
         hoist_prefix_specs=hoist_prefix_specs,
+        hoist_at=hoist_at,
         hoist_tile_elems=hoist_tile_elems,
         hoist_budget_elems=budget,
         hoist_reason=hoist_reason,

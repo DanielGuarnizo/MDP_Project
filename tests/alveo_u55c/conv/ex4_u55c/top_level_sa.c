@@ -74,6 +74,20 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
       }
     }
 
+    // ---- Phase 1 (hoisted): preload ALL weights this M-tile needs ----
+    // hoisted above nest[0] (bram_0): tile 16 x 1 = 16 elems (64 B) <= budget 8192
+    // Invariant in the P/Q loops below, so filled once here instead
+    // of once per P/Q iteration.
+    DTYPE weight_tile[4][4];
+    #pragma GCC unroll 4
+    for (int sarows_0 = 0; sarows_0 < 4; ++sarows_0) {
+      #pragma GCC unroll 4
+      for (int sarows_1 = 0; sarows_1 < 4; ++sarows_1) {
+        int global_channel_index = (sarows_0);
+        weight_tile[sarows_0][sarows_1] = bram_weight[(sarows_1)][global_channel_index][0][0];
+      }  // sarows_1 (hoisted preload)
+    }  // sarows_0 (hoisted preload)
+
     // ---- input tile preload: [4][4][4] = 64 elems (full tensor would be 64) ----
     for (int _gc = 0; _gc < 4; ++_gc) {
       for (int _gr = 0; _gr < 4; ++_gr) {
@@ -115,17 +129,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
       }
 
       int filter_row_offset = 0;  // R=1: no R loop at any level
-      // ---- Phase 1: preload weights — 16 elems, no Q loop ----
-      // weight_tile[4][4]: level-indexed, Q absent (weight is Q-independent)
-      DTYPE weight_tile[4][4];
-      #pragma GCC unroll 4
-      for (int sarows_0 = 0; sarows_0 < 4; ++sarows_0) {
-        #pragma GCC unroll 4
-        for (int sarows_1 = 0; sarows_1 < 4; ++sarows_1) {
-          int global_channel_index = (sarows_0);
-          weight_tile[sarows_0][sarows_1] = bram_weight[(sarows_1)][global_channel_index][0][0];
-        }  // sarows_1 (preload)
-      }  // sarows_0 (preload)
+      // ---- Phase 1 hoisted above the P/Q loops (weights are P/Q-invariant); weight_tile[4][4] declared there ----
 
       int output_col_base = 0;
       // ---- Phase 1b: preload inputs — 16 elems, no M loop ----

@@ -1,7 +1,7 @@
 """
 Correctness tests for alveo-u55c x CONV.
 
-Mirrors tests/eyeriss/conv/test_eyeriss_conv.py. These experiments live directly
+These experiments live directly
 under tests/alveo_u55c/conv/<exN>/ (no `generated/` subdir), each holding:
   - FF_output/FF_output.txt  -- the FactorFlow mapping (persistent)
   - config.json              -- with force=false so main.py reuses FF_output.txt
@@ -20,7 +20,7 @@ CPU golden reference, and matches its analytic MOP expectations.
 
 NOTE ON RUNTIME: ex12_u55c is a 4096-PE kernel (M=64 P=56 Q=56 C=64 R=3 S=3); its
 mop_check compiles at -O0 and executes ~116M MACs on the CPU, so this case is
-substantially slower than the small eyeriss ones. It is worth the wall-clock.
+substantially slower than a toy workload. It is worth the wall-clock.
 """
 
 import subprocess

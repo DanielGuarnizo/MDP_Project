@@ -7,6 +7,56 @@ from mapping_types import MappingInfo
 _ARCH_RE = re.compile(r"^\s*Architecture:\s*([A-Za-z0-9_\-]+)\s*$")
 _COMP_RE = re.compile(r"^\s*Computation:\s*\{(.+)\}\s*$")
 
+# STAGE-1 BUNDLE FORM. FactorFlow prints the architecture and computation
+# differently depending on how it was invoked. A registered architecture gives
+#     Architecture: alveo-u55c-conv
+#     Computation: {M: 4, P: 4, ...}
+# while a GENERATED one -- which is what `codegen.stage1` produces, since it
+# builds the architecture for the workload instead of naming a registry entry --
+# gives the file-and-symbol form
+#     Architecture: /path/arch.py -> arch
+#     Computation: /path/comp.py -> comp: {M: 64, C: 64, ..., Pstride: 1, ...}
+# The bare-name regexes do not match that, so a stage-1 bundle could not be
+# read by this parser at all: `FF_output missing 'Architecture: ...' line`.
+# That is the one thing standing between stage 1 and the C generator.
+_ARCH_PATH_RE = re.compile(r"^\s*Architecture:\s*(\S+\.py)\s*->\s*(\w+)\s*$")
+_COMP_PATH_RE = re.compile(
+    r"^\s*Computation:\s*(\S+\.py)\s*->\s*\w+:\s*\{(.+)\}\s*$")
+
+# Dimensions the generated computation carries that a REGISTERED one does not.
+# They are identity for the family the C generator can build, and each must be CHECKED
+# rather than dropped: silently discarding a batch of 4 would generate a
+# quarter of the work and report nothing (the defect recorded for
+# `codegen/ff_mapping.py`, whose dim regex was `[MCPQRS]`).
+_EXTRA_DIMS = ("N", "Pstride", "Qstride", "Rdilation", "Sdilation")
+
+
+def _arch_from_generated_file(path: str) -> str:
+    """Identify a generated architecture by reading the file FF was given.
+
+    Returns the family name the dispatcher expects. The provenance is VERIFIED,
+    not assumed: the file must declare that `codegen.ff_arch_build` wrote it.
+    Anything else is refused by name, because the one thing this parser must
+    never do is accept an architecture it cannot vouch for and hand the
+    generator a mapping built for different hardware.
+    """
+    import pathlib as _pl
+
+    f = _pl.Path(path)
+    if not f.exists():
+        raise RuntimeError(
+            f"FF_output names a generated architecture that is not on disk: "
+            f"{path}. The bundle is incomplete -- re-run stage 1.")
+    head = f.read_text()[:2000]
+    if "ff_arch_build" not in head:
+        raise RuntimeError(
+            f"{path} is not an architecture built by codegen.ff_arch_build, so "
+            f"this parser cannot tell what hardware its mapping targets. "
+            f"Refusing rather than guessing a family.")
+    # ff_arch_build builds exactly one family: the U55C weight-stationary
+    # systolic mesh (rows carry the flattened C/R/S reduction, cols carry M).
+    return "alveo-u55c-conv"
+
 
 # Fields of FactorFlow's "Final MOPs per memory level:" table.
 # NOTE: "Our_R" is a typo in FactorFlow itself (FactorFlow/prints.py:146) for
@@ -108,6 +158,7 @@ def parse_ff_output(path: str) -> MappingInfo:
         lines = f.readlines()
 
     # ---- parse header ----
+    # Both invocation forms are accepted; see _ARCH_PATH_RE above.
     for ln in lines[:80]:
         m = _ARCH_RE.match(ln)
         if m:
@@ -115,24 +166,34 @@ def parse_ff_output(path: str) -> MappingInfo:
             info.arch, info.workload = _infer_arch_and_workload(info.arch_workload)
             continue
 
+        m = _ARCH_PATH_RE.match(ln)
+        if m:
+            info.arch_workload = _arch_from_generated_file(m.group(1))
+            info.arch, info.workload = _infer_arch_and_workload(info.arch_workload)
+            info.arch_source = m.group(1)
+            continue
+
         m = _COMP_RE.match(ln)
         if m:
             info.dims = _parse_dim_dict(m.group(1))
+            continue
+
+        m = _COMP_PATH_RE.match(ln)
+        if m:
+            info.dims = _parse_dim_dict(m.group(2))
 
     if not info.arch_workload:
         raise RuntimeError("FF_output missing 'Architecture: ...' line.")
     if not info.dims:
         raise RuntimeError("FF_output missing 'Computation: {...}' line.")
 
-    # Infer workload from dims when arch had no workload suffix (e.g. "eyeriss")
+    # CONV is the only workload. The GEMM branch that used to live here was
+    # removed with the GEMM generator; a mapping whose dims do not describe a
+    # convolution is a refusal, not a second code path.
     if info.workload is None:
-        dims = info.dims
-        if "K" in dims and "N" in dims and "R" not in dims:
-            info.workload = "GEMM"
-        else:
-            raise RuntimeError(
-                f"Cannot infer workload for arch '{info.arch_workload}' from dims {set(dims)}"
-            )
+        raise RuntimeError(
+            f"Cannot infer workload for arch '{info.arch_workload}' from dims "
+            f"{set(info.dims)}; this pipeline is CONV only.")
 
     # ---- parse mapping block (levels) ----
     # Only parse after the LAST "Final condition:" or "Mapping:" marker so we
@@ -176,8 +237,29 @@ def parse_ff_output(path: str) -> MappingInfo:
     # FactorFlow's own predicted traffic, for codegen-fidelity checking.
     info.ff_mops = _parse_ff_mops("".join(lines))
 
-    # Block unsupported arch combinations
-    if info.arch not in ("eyeriss", "alveo-u55c", "alveo-u55c-routable"):
-        raise RuntimeError(f"Unsupported arch: {info.arch_workload!r}")
+    # Block unsupported arch combinations. U55C ONLY -- the eyeriss
+    # architectures were removed on 2026-10-18 along with their fixtures and
+    # the GEMM generator, because this project targets one device and one
+    # workload and nine ways to describe a device is how they drift apart.
+    if info.arch not in ("alveo-u55c", "alveo-u55c-routable"):
+        raise RuntimeError(
+            f"Unsupported arch: {info.arch_workload!r}. This pipeline is U55C "
+            f"CONV only; a generated architecture must come from "
+            f"codegen.ff_arch_build.")
+
+    # A generated computation carries batch, stride and dilation. The C
+    # generator implements none of them, so each is CHECKED and the dims dict
+    # handed downstream is reduced to the six it does implement. A refusal
+    # here names the feature; dropping it silently would generate a fraction
+    # of the work and report success.
+    extras = {k: info.dims[k] for k in _EXTRA_DIMS if k in info.dims}
+    bad = {k: v for k, v in extras.items() if v != 1}
+    if bad:
+        raise RuntimeError(
+            "the C generator implements stride 1, dilation 1 and batch 1 only; "
+            f"this mapping needs {bad}. This is a GENERATOR gap, not a mapping "
+            f"error -- FactorFlow expresses it correctly.")
+    for k in extras:
+        del info.dims[k]
 
     return info

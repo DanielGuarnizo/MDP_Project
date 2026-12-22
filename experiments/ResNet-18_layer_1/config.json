@@ -1,0 +1,5 @@
+{
+  "workload": {"M": 64, "C": 64, "P": 56, "Q": 56, "R": 3, "S": 3},
+  "precision": "fp32",
+  "board": "alveo-u55c"
+}

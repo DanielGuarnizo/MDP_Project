@@ -3,7 +3,7 @@ feasible by construction, ranked by the MEASURED board model.
 
 WHY THIS EXISTS
   "FactorFlow proposes a feasible mapping" used to be true only because a human
-  ran `gen_ff_arch.py --rows 12 --cols 16` first, having worked out by hand that
+  ran the architecture generator with `--rows 12 --cols 16` first, having worked out by hand that
   192 PEs fit. FactorFlow itself has no notion of a DSP, a LUT, a RAMB36 or a
   wire -- its levels carry operands and lanes -- so nothing in it could have
   refused an infeasible mesh, and `arch_alveo_u55c_conv`'s 4,096 lanes went
@@ -115,28 +115,97 @@ FLUSH_CYCLES_PER_BEAT = 13.03      # drain fixture, one beat per output position
 BOARD_MODEL = {"per_pass": PER_PASS, "per_pos": PER_POS,
                "correction": ADDITIVE_CORRECTION, "compute": COMPUTE}
 BOARD_MODEL_MESH = (12, 16)        # every coefficient measured on this mesh
-BOARD_MODEL_CLOCK_MHZ = 111.1      # observed 107.5-111.1 across 8 builds
+# The clock is NOT predicted and these cycle models must be ranked in CYCLES.
+# This constant only converts a prediction to milliseconds for display.
+# 111.1 was a REQUESTED clock read from xclbin metadata; XRT quantises to
+# 5 MHz rounding down and `xbutil` prints the request (#148). Measured
+# actuals: m16db 110, m16wd 105, oc116 115.
+BOARD_MODEL_CLOCK_MHZ = 110.0      # m16db, read from sysfs clock_freqs
 MEASURED_INVOCATION_FLOOR = 10_000 # cycles, ~90 us; two near-null runs (#129)
 MODEL_DOMAIN = {"n_pass": (48, 192), "n_pos": (64, 3136)}
 # Out-of-sample: predicts the 96-PE systolic_s4 (12x8) low, in a direction we
 # understand (s4 predates the dual gather, double buffer and weight pipelining).
 MODEL_OOS_ERROR = 0.148
 
+
+# ── Systolic mesh fill ─────────────────────────────────────────────────────
+# MOVED HERE from FactorFlow/resource_model.py on 2026-10-16. It belongs with
+# the board model, not with the resource model, for two reasons.
+#
+# 1. In `resource_model.py` it read as though FactorFlow charged the fill. It
+#    does not: nothing in `model.py` calls these, and `pe_to_pe`, the flag the
+#    archs' comments credit with "a pipeline warmup of (mesh-1) cycles per
+#    tile", is dead -- `model.py:95` resets
+#    `previous_fanout_pe_to_pe_warmup` at the top of every loop iteration, so
+#    the value set at `:135` is never read. Verified: FF's latency is identical
+#    to the digit with pe_to_pe True and False.
+# 2. It COMPETES with PER_PASS above and the two must not both be charged.
+#    `mesh_fill_cycles(12, 16)` = 544 cycles/pass = 104,448 over 192 passes,
+#    against a measured residual of 59,956 between FF's corrected prediction
+#    (662,006) and the board's hardware `run` counter (721,962) -- and FF
+#    already books 59,894 of that residual as DRAM bandwidth stall. Adding the
+#    fill on top would double-count the same overhead.
+#
+# The formula itself HAS evidence and is kept for that reason:
+# `tests/test_systolic_compose.py` checks it against two measured xsim passes,
+# 512 steps -> 1,160 cycles and 2,048 -> 2,696, to within 5%. Instrumentation
+# at 16x16, LAT=19 showed pe_0_0 starved=19 against pe_15_0 starved=304 (~16
+# hops x 19), which is where the shape comes from (#40).
+#
+# Which mechanism is real -- pipeline fill or DRAM bandwidth -- is open. The
+# discriminating experiment is a rows sweep at fixed work: the fill scales with
+# `rows`, the DRAM term does not.
+
+def mesh_fill_cycles(rows: int, cols: int, lat: int = PE_LAT,
+                     weight_load: int = 0) -> int:
+    """Cycles before the far corner of a rows x cols mesh is issuing MACs.
+
+    The wavefront crosses rows hops south and cols hops east, each costing the
+    PE's pipeline latency, after the column's weights have loaded serially.
+    """
+    return (rows + cols) * lat + (weight_load or rows)
+
+
+def mesh_pass_cycles(steps: int, rows: int, cols: int, lat: int = PE_LAT) -> int:
+    """Total cycles for one mesh pass of `steps` steps, fill included."""
+    return steps + mesh_fill_cycles(rows, cols, lat)
+
+
+def mesh_efficiency(steps: int, rows: int, cols: int, lat: int = PE_LAT) -> float:
+    """Fraction of the rows*cols MACs/cycle ceiling this pass actually reaches."""
+    return steps / mesh_pass_cycles(steps, rows, cols, lat)
+
 def mesh_shapes(workload: dict, precision: str = "fp32",
                 allow_unmeasured: bool = False) -> list:
     """Every (rows, cols) the GENERATOR can emit and the DEVICE can hold.
 
-    Two structural rules, both learned the hard way:
+    THREE structural rules, all learned the hard way:
       * cols must divide M        -- violating it made the drain write only
       * rows must divide C*R*S       output channels 0..39 (#75)
+      * rows <= feeder_max_rows() -- a column's weights are fetched as ONE
+        512-bit beat, so `gen_feeder_struct` RAISES above dw/width = 16.
     They are enforced here, at the point where the mesh is chosen, instead of
     three layers away in HACC/gen_run_config.py where nothing can act on them.
+
+    The row limit was added 2026-10-17. Without it this function offered meshes
+    the generator cannot emit, `plan.choose` duly picked them on ordinary
+    stride-1 workloads -- 27x8 for VGG conv1_1, 49x4 for a stride-1 ResNet
+    stem, 24x8 for VGG-I -- and the only thing standing between that and a
+    build that raises was the downstream gate in
+    `mapping_check.unbuildable_features`. That gate stays (it is what turns a
+    crash into a named refusal), but a workload should be given a mesh it CAN
+    build when one exists, not refused because the ranking preferred an
+    impossible shape. The docstring already promised "the GENERATOR can emit".
     """
+    from .systolic.mesh import feeder_max_rows
+    max_rows = feeder_max_rows()
     M, C, R, S = workload["M"], workload["C"], workload["R"], workload["S"]
     crs = C * R * S
     out = []
     for cols in (c for c in range(1, M + 1) if M % c == 0):
         for rows in (r for r in range(1, crs + 1) if crs % r == 0):
+            if rows > max_rows:             # the feeder cannot build it
+                continue
             if rows * cols > 4096:          # nothing near this is buildable
                 continue
             v = check(rows, cols, precision=precision,
@@ -164,9 +233,16 @@ def predict(rows: int, cols: int, workload: dict) -> dict:
     # remainder measured at rows=12. Scaling the remainder is an assumption the
     # board has NOT tested -- flagged via rows_extrapolated.
     per_pass = PER_PASS + PER_ROW_STRUCTURAL * (rows - BOARD_MODEL_MESH[0])
-    # per-position: the flush is one beat per (position, 16 columns), so it
-    # scales with cols/16; the unattributed ~8.7 is held constant.
-    flush = FLUSH_CYCLES_PER_BEAT * (cols / 16.0)
+    # Per-position: the drain emits the output tile over the 512-bit bus, which
+    # carries 16 fp32 words, so the cost scales with cols/16 -- BUT NOT BELOW
+    # ONE BEAT. A position's outputs cannot be written in less than a single
+    # beat however few columns there are, and the unfloored form kept falling:
+    # at cols=4 it charged a quarter of a beat per position, which made narrow
+    # meshes look cheaper than the bus allows. That is exactly the direction
+    # that would mislead, because the planner reaches for narrow meshes on
+    # small output tiles (it chose 49x4 for the ResNet stem and 48x4 for the
+    # dilated case in the E5 sweep).
+    flush = FLUSH_CYCLES_PER_BEAT * max(1.0, cols / 16.0)
     per_pos = flush + (PER_POS - FLUSH_CYCLES_PER_BEAT)
     cycles = (COMPUTE * work + per_pass * n_pass + per_pos * n_pos
               + ADDITIVE_CORRECTION)
@@ -200,6 +276,56 @@ def rank(workload: dict, precision: str = "fp32", allow_unmeasured: bool = False
     feasible.sort(key=lambda p: p["cycles"])
     refused.sort(key=lambda p: p["cycles"])
     return feasible[:top], refused[:top]
+
+
+def choose(feasible: list) -> tuple:
+    """(chosen, why, provisional) from a ranked feasible list.
+
+    EXTRACTED FROM `report()` on 2026-10-16, because that is a STRING FORMATTER
+    and the rule was unreachable from code. `stage1.derive_candidates` took
+    `feasible[0]` -- the raw model ranking -- so every programmatic caller
+    bypassed the protection below. Measured consequence on the E5 sweep:
+    ResNet-VI was given 3x64 and MobileNet-XI 1x192, meshes with 3 and 1 rows,
+    chosen by terms extrapolated from the only row count ever measured (12).
+
+    Two rules, in order:
+      1. A candidate displaces the shape we have BUILT AND MEASURED only if its
+         predicted gain exceeds the model's own out-of-sample error. Otherwise
+         "faster" is indistinguishable from noise in the model.
+      2. A choice whose rows differ from the measured 12 marks the result
+         PROVISIONAL (the specification S1.Q5), because `PER_ROW_STRUCTURAL` is an
+         extrapolation: every board coefficient in this file was measured at
+         rows = 12, and the west-edge FIFO cost that scales with rows is not in
+         the resource model at all.
+    """
+    if not feasible:
+        return None, "no feasible mesh", True
+    best = feasible[0]
+    measured = next((p for p in feasible if p["measured_shape"]), None)
+    if measured is None:
+        chosen = best
+        why = "best predicted; no measured shape is in the feasible set"
+    elif best is measured:
+        chosen, why = measured, "the measured shape is also the best predicted"
+    else:
+        gain = (measured["cycles"] - best["cycles"]) / measured["cycles"]
+        if gain > MODEL_OOS_ERROR:
+            chosen = best
+            why = (f"predicted {gain*100:.1f}% faster than the measured "
+                   f"{BOARD_MODEL_MESH[0]}x{BOARD_MODEL_MESH[1]}, which exceeds the "
+                   f"model's {MODEL_OOS_ERROR*100:.1f}% out-of-sample error")
+        else:
+            chosen = measured
+            why = (f"{best['rows']}x{best['cols']} is predicted only {gain*100:.1f}% "
+                   f"faster, inside the model's {MODEL_OOS_ERROR*100:.1f}% "
+                   f"out-of-sample error, so the MEASURED shape wins; building "
+                   f"{best['rows']}x{best['cols']} is the experiment that would settle it")
+    provisional = bool(chosen["rows_extrapolated"] or chosen["cols_unmeasured"])
+    if provisional:
+        why += (f" -- PROVISIONAL: rows={chosen['rows']} cols={chosen['cols']}, and "
+                f"every board coefficient was measured at rows="
+                f"{BOARD_MODEL_MESH[0]}, cols={BOARD_MODEL_MESH[1]}")
+    return chosen, why, provisional
 
 
 def _fmt(rows_list, workload) -> str:
@@ -243,28 +369,8 @@ def report(workload: dict, precision: str = "fp32",
     if refused:
         out += ["", "REFUSED (would be faster if they fit -- this is the gate doing its job):",
                 _fmt([r for r in refused if r["cycles"] < feasible[0]["cycles"]][:6], workload)]
-    # CHOICE RULE. The ranking is a model; the model's own out-of-sample error is
-    # 13.4%. A candidate only displaces the shape we have actually built and
-    # measured if its predicted gain EXCEEDS that error -- otherwise "faster" is
-    # indistinguishable from noise in the model, and the measured shape wins.
-    measured = next((p for p in feasible if p["measured_shape"]), None)
-    best = feasible[0]
-    chosen, why = best, "best predicted, and no measured shape is in the feasible set"
-    if measured is not None:
-        gain = (measured["cycles"] - best["cycles"]) / measured["cycles"]
-        if best is measured:
-            chosen, why = measured, "the measured shape is also the best predicted"
-        elif gain > MODEL_OOS_ERROR:
-            chosen = best
-            why = (f"predicted {gain*100:.1f}% faster than the measured 12x16, which "
-                   f"exceeds the model's {MODEL_OOS_ERROR*100:.1f}% out-of-sample error")
-        else:
-            chosen = measured
-            why = (f"{best['rows']}x{best['cols']} is predicted only {gain*100:.1f}% faster, "
-                   f"inside the model's {MODEL_OOS_ERROR*100:.1f}% out-of-sample error, so the "
-                   f"MEASURED shape wins; building {best['rows']}x{best['cols']} is the experiment "
-                   f"that would settle it")
-    best = chosen
+    # ONE choice rule, in `choose()`, used by this report and by stage 1 alike.
+    best, why, provisional = choose(feasible)
     note = extrapolation_note(best["pes"])
     out += ["", f"WHY: {why}",
             "", f"CHOSEN: {best['rows']}x{best['cols']} = {best['pes']} PEs, "
@@ -319,7 +425,7 @@ def main(argv=None):
     ap.add_argument("--allow-unmeasured", action="store_true")
     a = ap.parse_args(argv)
     if a.config:
-        from .gen_ff_arch import from_config
+        from .ff_arch_build import from_config
         c = from_config(a.config)
         wl, prec = c["workload"], a.precision or c["precision"]
     else:

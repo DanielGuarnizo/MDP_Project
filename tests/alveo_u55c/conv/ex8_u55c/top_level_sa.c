@@ -152,23 +152,27 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
     // BRAM_0 = R:3
     #pragma GCC nounroll
     for (int bram_0 = 0; bram_0 < 3; ++bram_0) {
+      // ---- Phase 1 (hoisted): preload ALL weights this M-tile needs ----
+      // hoisted above nest[1] (bram_1): tile 96 x 1 = 96 elems (384 B) <= budget 8192
+      // Invariant in the P/Q loops below, so filled once here instead
+      // of once per P/Q iteration.
+      DTYPE weight_tile[3][8][4];
+      #pragma GCC unroll 3
+      for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {
+        #pragma GCC unroll 8
+        for (int sarows_1 = 0; sarows_1 < 8; ++sarows_1) {
+          #pragma GCC unroll 4
+          for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
+            int global_channel_index = (sarows_1);
+            weight_tile[sarows_0][sarows_1][sacols_1] = bram_weight[(sacols_1)][global_channel_index][bram_0 * 1][sarows_0];
+          }  // sacols_1 (hoisted preload)
+        }  // sarows_1 (hoisted preload)
+      }  // sarows_0 (hoisted preload)
+
       // BRAM_1 = P:4
       #pragma GCC unroll 4
       for (int bram_1 = 0; bram_1 < 4; ++bram_1) {
-        // ---- Phase 1: preload weights — 96 elems, no Q loop ----
-        // weight_tile[3][8][4]: level-indexed, Q absent (weight is Q-independent)
-        DTYPE weight_tile[3][8][4];
-        #pragma GCC unroll 3
-        for (int sarows_0 = 0; sarows_0 < 3; ++sarows_0) {
-          #pragma GCC unroll 8
-          for (int sarows_1 = 0; sarows_1 < 8; ++sarows_1) {
-            #pragma GCC unroll 4
-            for (int sacols_1 = 0; sacols_1 < 4; ++sacols_1) {
-              int global_channel_index = (sarows_1);
-              weight_tile[sarows_0][sarows_1][sacols_1] = bram_weight[(sacols_1)][global_channel_index][bram_0 * 1][sarows_0];
-            }  // sacols_1 (preload)
-          }  // sarows_1 (preload)
-        }  // sarows_0 (preload)
+        // ---- Phase 1 hoisted above the P/Q loops (weights are P/Q-invariant); weight_tile[3][8][4] declared there ----
 
         int output_col_base = 0;
         // ---- Phase 1b: preload inputs — 96 elems, no M loop ----

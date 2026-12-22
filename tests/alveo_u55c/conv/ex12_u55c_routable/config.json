@@ -1,28 +1,50 @@
 {
+  "_what": "ResNet-18 conv2_x on the Alveo U55C: M=64 C=64 P=Q=56 R=S=3, 115,605,504 MACs. This is the layer the whole pipeline is measured on -- the baseline bitstream `oc116` runs it in 6.3820 ms at 192 PEs, byte-exact, and anything generated through Bambu is compared against that.",
+
   "factorflow": {
     "main_cli": "./FactorFlow/main_cli.py",
-    "architecture": "alveo-u55c-routable-conv",
-    "args": [
-      64,
-      56,
-      56,
-      64,
-      3,
-      3
-    ],
-    "force": true
+
+    "_args_order": "FactorFlow's own CLI order is M P Q C R S, NOT our M,C,P,Q,R,S. `ff_arch_build.from_config` unpacks it in this order; getting it wrong computed Crs=504 instead of 576 once.",
+    "args": [64, 56, 56, 64, 3, 3],
+
+    "_precision": "fp32 is the only precision that can be BUILT. fp16 and int8 have measured per-PE costs (578/3 and 159/1) but `mapping_check.WAY2_PRECISIONS` refuses them by name, because the feeder packs 16 operands per 512-bit beat where int8 needs 64.",
+    "precision": "fp32",
+
+    "_target": "Which hardware the architecture describes, and it is NOT a tuning knob -- the two give DIFFERENT mappings for this same workload and both are correct. 'bambu' declares no drain accumulator, so FactorFlow puts the reduction innermost at WRegister and the C generator's register accumulator can hold it. 'structural' declares the drain's 326-tile BRAM partial-sum store, which is weight-optimal and is what the hand-written RTL implements -- but it asks the C generator for 192 x 3,136 = 602,112 registers and is refused by name (S2.C1-accumulator-budget).",
+    "target": "bambu",
+
+    "_mesh": "Pinned, because this is the geometry the baseline ran and the comparison has to hold it fixed. rows must divide C*R*S = 576 and cols must divide M = 64. Omit both to let plan.choose rank the legal meshes instead.",
+    "rows": 12,
+    "cols": 16,
+
+    "force": false,
+    "_force_false_because": "FactorFlow is NOT re-run during tests; the committed FF_output.txt is read instead. Its search is multithreaded and non-deterministic -- five runs on one architecture returned three different DRAM/BRAM splits of the reduction -- so re-running would overwrite the fixture with a different mapping on every invocation. The test's subject is the CODEGEN, not the architecture search.",
+
+    "_architecture_is_legacy": "Only `src/main.py` reads this field, and only when force=true. Stage 1 does not read it at all: it BUILDS the architecture from the workload, precision, mesh and target via `codegen.ff_arch_build`. The name below refers to a FactorFlow architecture DELETED on 2026-10-16, whose own committed FF_output recorded 'THIS ARCHITECTURE CANNOT BE BUILT on the target device; every mapping in it scores 0'. It is kept only so the legacy main.py path still parses, and the committed FF_output's own `Architecture:` line is what actually identifies the mapping.",
+    "architecture": "alveo-u55c-routable-conv"
   },
+
   "bambu": {
+    "_read_by": "`codegen.stage2_bambu --config`, which passes this to the C generator and then to Bambu. Without --config the built-in defaults are used and `provenance.bambu_cfg_source` records that, so a deploy always states which it was.",
+
     "clock_period": 8,
     "compiler": "I386_GCC8",
     "opt_level": 3,
+
     "device": {
       "name": "xcu55c-2Lfsvh2892-VVD",
+      "_physical_ports": "FIXED at 32. Never reduce it to make something fit -- it is core to executor performance.",
       "physical_ports": 32
     },
+
     "channels_number": 8,
-    "range_analysis_mode": "skip"
+
+    "_range_analysis_mode": "skip. Range analysis on a kernel this size is where Bambu's passes blow up.",
+    "range_analysis_mode": "skip",
+
+    "_resource_constraints": "`-C` must be ONE comma-separated flag: Bambu's option handler overwrites rather than appends, so two -C flags silently discard the first. It is an UPPER BOUND, not a target. Measured on this workload: with only the adder constrained, 4 multiplier instances and 64 adders; with both at 192, still 4 multipliers and 192 adders. The multiplier is limited by whether its operand tile scalarises into registers, not by this bound."
   },
+
   "layout": {
     "ff_output_dir": "FF_output"
   }

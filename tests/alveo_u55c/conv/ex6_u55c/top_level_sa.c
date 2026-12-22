@@ -83,6 +83,27 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
       }
     }
 
+    // ---- Phase 1 (hoisted): preload ALL weights this M-tile needs ----
+    // hoisted above nest[0] (bram_0): tile 16 x 3 = 48 elems (192 B) <= budget 8192
+    // Invariant in the P/Q loops below, so filled once here instead
+    // of once per P/Q iteration.
+    DTYPE weight_tile[3][4][2][2];
+    // WRegister → R:3
+    #pragma GCC nounroll
+    for (int wregister_0 = 0; wregister_0 < 3; ++wregister_0) {
+      #pragma GCC unroll 4
+      for (int sarows_0 = 0; sarows_0 < 4; ++sarows_0) {
+        #pragma GCC unroll 2
+        for (int sarows_1 = 0; sarows_1 < 2; ++sarows_1) {
+          #pragma GCC unroll 2
+          for (int sacols_1 = 0; sacols_1 < 2; ++sacols_1) {
+            int global_channel_index = (sarows_0);
+            weight_tile[wregister_0][sarows_0][sarows_1][sacols_1] = bram_weight[(sarows_1*2 + sacols_1)][global_channel_index][wregister_0][0];
+          }  // sacols_1 (hoisted preload)
+        }  // sarows_1 (hoisted preload)
+      }  // sarows_0 (hoisted preload)
+    }  // wregister_0 (hoisted preload)
+
     // ---- input tile preload: [4][8][6] = 192 elems (full tensor would be 192) ----
     for (int _gc = 0; _gc < 4; ++_gc) {
       for (int _gr = 0; _gr < 8; ++_gr) {
@@ -129,20 +150,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
       // WRegister → R:3
       #pragma GCC nounroll
       for (int wregister_0 = 0; wregister_0 < 3; ++wregister_0) {
-        // ---- Phase 1: preload weights — 16 elems, no Q loop ----
-        // weight_tile[4][2][2]: level-indexed, Q absent (weight is Q-independent)
-        DTYPE weight_tile[4][2][2];
-        #pragma GCC unroll 4
-        for (int sarows_0 = 0; sarows_0 < 4; ++sarows_0) {
-          #pragma GCC unroll 2
-          for (int sarows_1 = 0; sarows_1 < 2; ++sarows_1) {
-            #pragma GCC unroll 2
-            for (int sacols_1 = 0; sacols_1 < 2; ++sacols_1) {
-              int global_channel_index = (sarows_0);
-              weight_tile[sarows_0][sarows_1][sacols_1] = bram_weight[(sarows_1*2 + sacols_1)][global_channel_index][wregister_0][0];
-            }  // sacols_1 (preload)
-          }  // sarows_1 (preload)
-        }  // sarows_0 (preload)
+        // ---- Phase 1 hoisted above the P/Q loops (weights are P/Q-invariant); weight_tile[3][4][2][2] declared there ----
 
         int output_col_base = 0;
         // ---- Phase 1b: preload inputs — 24 elems, no M loop ----
@@ -169,7 +177,7 @@ void top_level(DTYPE *dram_input_p0, DTYPE *dram_input_p1, DTYPE *dram_input_p2,
             for (int sacols_0 = 0; sacols_0 < 6; ++sacols_0) {  // Q:6
               #pragma GCC unroll 2
               for (int sacols_1 = 0; sacols_1 < 2; ++sacols_1) {  // M:2
-                DTYPE weight_value = weight_tile[sarows_0][sarows_1][sacols_1];
+                DTYPE weight_value = weight_tile[wregister_0][sarows_0][sarows_1][sacols_1];
                 DTYPE input_value = input_tile[sarows_0][sacols_0];
                 product[sarows_0][sarows_1][sacols_0][sacols_1] = weight_value * input_value;
               }  // sacols_1 (M:2)

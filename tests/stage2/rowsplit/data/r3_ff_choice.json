@@ -1,0 +1,609 @@
+{
+ "schema": "ff-choice/1",
+ "workload": {
+  "M": 32,
+  "C": 64,
+  "P": 8,
+  "Q": 8,
+  "R": 3,
+  "S": 3,
+  "N": 1,
+  "Pstride": 1,
+  "Qstride": 1,
+  "Rdilation": 1,
+  "Sdilation": 1
+ },
+ "precision": "fp32",
+ "board": "alveo-u55c",
+ "family": "row-split-pipe",
+ "objective": "time",
+ "params": {
+  "cols": 16,
+  "groups": 3,
+  "group_pairs": [
+   [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     0,
+     0,
+     1
+    ],
+    [
+     0,
+     0,
+     2
+    ],
+    [
+     1,
+     0,
+     0
+    ],
+    [
+     1,
+     0,
+     1
+    ],
+    [
+     1,
+     0,
+     2
+    ],
+    [
+     2,
+     0,
+     0
+    ],
+    [
+     2,
+     0,
+     1
+    ],
+    [
+     2,
+     0,
+     2
+    ],
+    [
+     3,
+     0,
+     0
+    ],
+    [
+     3,
+     0,
+     1
+    ],
+    [
+     3,
+     0,
+     2
+    ]
+   ],
+   [
+    [
+     0,
+     1,
+     0
+    ],
+    [
+     0,
+     1,
+     1
+    ],
+    [
+     0,
+     1,
+     2
+    ],
+    [
+     1,
+     1,
+     0
+    ],
+    [
+     1,
+     1,
+     1
+    ],
+    [
+     1,
+     1,
+     2
+    ],
+    [
+     2,
+     1,
+     0
+    ],
+    [
+     2,
+     1,
+     1
+    ],
+    [
+     2,
+     1,
+     2
+    ],
+    [
+     3,
+     1,
+     0
+    ],
+    [
+     3,
+     1,
+     1
+    ],
+    [
+     3,
+     1,
+     2
+    ]
+   ],
+   [
+    [
+     0,
+     2,
+     0
+    ],
+    [
+     0,
+     2,
+     1
+    ],
+    [
+     0,
+     2,
+     2
+    ],
+    [
+     1,
+     2,
+     0
+    ],
+    [
+     1,
+     2,
+     1
+    ],
+    [
+     1,
+     2,
+     2
+    ],
+    [
+     2,
+     2,
+     0
+    ],
+    [
+     2,
+     2,
+     1
+    ],
+    [
+     2,
+     2,
+     2
+    ],
+    [
+     3,
+     2,
+     0
+    ],
+    [
+     3,
+     2,
+     1
+    ],
+    [
+     3,
+     2,
+     2
+    ]
+   ]
+  ],
+  "block_W": 16,
+  "line": 1,
+  "wline": 1,
+  "masters_per_afeed": 1,
+  "p_w": 1,
+  "stream_last": false,
+  "pe": "vendor",
+  "link_bits": 128
+ },
+ "derived": {
+  "n_pos": 64,
+  "n_mb": 2,
+  "pairs_per_group": 12,
+  "n_pass": 24,
+  "bundles": 5,
+  "drain_adders": 8,
+  "chunks_per_group": 4,
+  "rows_split": {
+   "C": 1,
+   "R": 3,
+   "S": 1
+  }
+ },
+ "mapping": {
+  "levels": [
+   {
+    "name": "DRAM",
+    "factors": {
+     "M": 2
+    },
+    "order": [
+     "M"
+    ]
+   },
+   {
+    "name": "ABuf",
+    "factors": {
+     "C": 4,
+     "S": 3
+    },
+    "order": [
+     "C",
+     "S"
+    ]
+   },
+   {
+    "name": "Acc",
+    "factors": {
+     "P": 8,
+     "Q": 8
+    },
+    "order": [
+     "P",
+     "Q"
+    ]
+   },
+   {
+    "name": "SACols",
+    "factors": {
+     "M": 16
+    },
+    "order": [
+     "M"
+    ]
+   },
+   {
+    "name": "SARows",
+    "factors": {
+     "C": 16,
+     "R": 3
+    },
+    "order": [
+     "C",
+     "R"
+    ]
+   },
+   {
+    "name": "InRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "WRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "OutRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "Compute",
+    "factors": {},
+    "order": []
+   }
+  ]
+ },
+ "predicted": {
+  "cycles": 51749.365,
+  "fixed_cycles": 10471.765,
+  "clock_mhz": 100.0,
+  "time_ms": 0.517494,
+  "by_path": {
+   "compute": 2520.0,
+   "activations_load": 11340.0,
+   "weights": 41277.6,
+   "factorflow_latency": 41277.6,
+   "output_tail": 371.765,
+   "runtime": 10100.0,
+   "binding": "weights",
+   "pass_cycles": 105.0,
+   "tail_how": "full tail: every output beat 2.864 cycles (Eq. 5)"
+  }
+ },
+ "resources": {
+  "lut": 574977,
+  "dsp": 3236,
+  "bram": 478,
+  "bundles": 5
+ },
+ "efficiency": {
+  "gmacs_per_s": 2.2795,
+  "efficiency_gmacs_per_device": 6.3624,
+  "area_fraction": 0.358284,
+  "binding_resource": "lut",
+  "fractions": {
+   "lut": 0.358284,
+   "dsp": 0.358156,
+   "bram": 0.138889
+  }
+ },
+ "evidence": {
+  "precision": "measured",
+  "release": "measured",
+  "groups": "cosim",
+  "taps_split": "cosim",
+  "cols": "cosim",
+  "block_W": "measured",
+  "line": "measured",
+  "wline": "measured",
+  "masters_per_afeed": "cosim",
+  "p_w": "measured",
+  "stream_last": "model",
+  "pe": "measured",
+  "clock": "unproven",
+  "drain_adders": "measured",
+  "bundles": "measured",
+  "routing": "unproven",
+  "link_bits": "cosim",
+  "afeed_rate": "model"
+ },
+ "fastest": {
+  "key": "3g16c/W16/l1/lw1/m1/pw1/dump/vendor/100MHz/link128",
+  "time_ms": 0.517494,
+  "cycles": 51749.4,
+  "efficiency_gmacs_per_device": 6.3624,
+  "binding_resource": "lut",
+  "resources": {
+   "lut": 574977,
+   "dsp": 3236,
+   "bram": 478,
+   "bundles": 5
+  },
+  "evidence": {
+   "precision": "measured",
+   "release": "measured",
+   "groups": "cosim",
+   "taps_split": "cosim",
+   "cols": "cosim",
+   "block_W": "measured",
+   "line": "measured",
+   "wline": "measured",
+   "masters_per_afeed": "cosim",
+   "p_w": "measured",
+   "stream_last": "model",
+   "pe": "measured",
+   "clock": "unproven",
+   "drain_adders": "measured",
+   "bundles": "measured",
+   "routing": "unproven",
+   "link_bits": "cosim",
+   "afeed_rate": "model"
+  }
+ },
+ "most_efficient": {
+  "key": "3g16c/W16/l1/lw1/m1/pw1/dump/vendor/100MHz/link128",
+  "time_ms": 0.517494,
+  "cycles": 51749.4,
+  "efficiency_gmacs_per_device": 6.3624,
+  "binding_resource": "lut",
+  "resources": {
+   "lut": 574977,
+   "dsp": 3236,
+   "bram": 478,
+   "bundles": 5
+  },
+  "evidence": {
+   "precision": "measured",
+   "release": "measured",
+   "groups": "cosim",
+   "taps_split": "cosim",
+   "cols": "cosim",
+   "block_W": "measured",
+   "line": "measured",
+   "wline": "measured",
+   "masters_per_afeed": "cosim",
+   "p_w": "measured",
+   "stream_last": "model",
+   "pe": "measured",
+   "clock": "unproven",
+   "drain_adders": "measured",
+   "bundles": "measured",
+   "routing": "unproven",
+   "link_bits": "cosim",
+   "afeed_rate": "model"
+  }
+ },
+ "ranking": [
+  {
+   "key": "3g16c/W16/l1/lw1/m1/pw1/dump/vendor/100MHz/link128",
+   "time_ms": 0.517494,
+   "cycles": 51749.4,
+   "efficiency_gmacs_per_device": 6.3624,
+   "binding_resource": "lut",
+   "resources": {
+    "lut": 574977,
+    "dsp": 3236,
+    "bram": 478,
+    "bundles": 5
+   },
+   "evidence": {
+    "precision": "measured",
+    "release": "measured",
+    "groups": "cosim",
+    "taps_split": "cosim",
+    "cols": "cosim",
+    "block_W": "measured",
+    "line": "measured",
+    "wline": "measured",
+    "masters_per_afeed": "cosim",
+    "p_w": "measured",
+    "stream_last": "model",
+    "pe": "measured",
+    "clock": "unproven",
+    "drain_adders": "measured",
+    "bundles": "measured",
+    "routing": "unproven",
+    "link_bits": "cosim",
+    "afeed_rate": "model"
+   }
+  }
+ ],
+ "evidence_basis": {
+  "precision": "fp32: card, Bambu 2024.10",
+  "release": "Bambu 2024.10, the flow's release: every card run (rsp80, rsn, rsl, rso, s2n1); s2n1 (128-ch) 3.1672 ms at 100 MHz on 2026-11-18, ties AutoSA 3.1780 (F256)",
+  "groups": "3 groups: composed Verilator fixture, Bambu 2024.10 R3",
+  "taps_split": "taps split across groups: composed Verilator fixture, Bambu 2024.10 R2",
+  "cols": "16 columns: composed Verilator fixture, Bambu 2024.10 R3",
+  "block_W": "W=16: card, Bambu 2024.10",
+  "line": "line 1: card, Bambu 2024.10",
+  "wline": "wline 1: card, Bambu 2024.10",
+  "masters_per_afeed": "1 master: composed Verilator fixture, Bambu 2024.10 R3",
+  "p_w": "one weight port: card, Bambu 2024.10",
+  "stream_last": "full output tail: 2.864 cycles per output beat (Eq. 5)",
+  "pe": "vendor: LATENCY-0 Xilinx cores (fp_add_l0, fp_mul_l0), card, Bambu 2024.10 (rso, s2n1)",
+  "clock": "100 MHz: this shape was never routed",
+  "drain_adders": "8 adders per drain: card, Bambu 2024.10",
+  "bundles": "5 AXI bundles: card, Bambu 2024.10",
+  "routing": "this shape never routed; larger than any routed design: dsp 3,236 > 2,116; best SLR floorplan: fill 0.451, SLL 6,586 / 6,396 (boundary 0|1 / 1|2), pressure 0.6199 against the routed envelope (fill <= 0.73, SLL <= 10,624: the largest routed design's, a necessary condition, not a measured threshold)",
+  "link_bits": "128-bit grp->drain words, 4 a block: composed Verilator fixture, Bambu 2024.10 R1 64,64,8,8,3,3 4g8c/W16/l1/lw1/m2/dump 4,096/4,096 outputs, 57,957 cycles (512 b: 57,934, weight-bound) (fx/r1s); R2 16,32,8,8,3,3 6g8c taps split, Bambu fp units 1,024/1,024, 7,439 cycles (512 b: 7,406, weight-bound) (fx/r2n); 128,128,8,8,3,3 8g8c/W16/l2/lw4/m2/dump (the 1,024-MAC shape, 11 drain adders) 8,192/8,192, 85,783 cycles (512 b: 85,734, weight-bound) (fx/g8s, fx/g8d); 64,64,16,16,3,3 4g8c/W16/l1/lw1/m2/pw4/dump COMPUTE-bound 16,384/16,384, 30,555 cycles (512 b: 27,088; FF +3,456 against +3,467) (fx/c16n, fx/c16w); 128,128,8,8,3,3 8g8c/W16/l2/lw16/m1/pw8/dump/link128/nd/lc1 (FactorFlow pinned -> stage 2) 8,192/8,192, 18,192 cycles, COMPUTE-bound and drain-limited (DRAIN_WORD_*) (polar_integ/fx/g8)",
+  "afeed_rate": "K = 8: afeed rate fitted a + b/K on K = 14, 28"
+ },
+ "notes": [
+  "params.group_pairs IS the mapping: SARows C:16, R:3, S:1 (16 lanes x 3 groups) are the inner digits, ABuf's C, R, S loops (outermost first) the outer digits and the pass order; group g = (c*3 + r)*1 + s runs chunk = ct*1 + c, r = rt*3 + r, s = st*1 + s (ff_arch.json index_map)",
+  "derived.drain_adders = 8: adders per drain for it to keep up with a 105.0-cycle pass of 3 inputs (priced; the generator built 8)",
+  "not measured: afeed_rate (model: afeed streaming rate measured at K = 14 and 28 (cosim F233, F222); other K fitted a + b/K); clock (unproven: 100 MHz closed by rso and s2n1 (card, Bambu 2024.10 + the one-hot controller rewrite, F243), and by s2n1_b2611 (Bambu 2026.11, WNS +0.094 at MC 3, F255); 80 MHz by rsp80/rsn; Bambu's own fp units route at 87.2 MHz (2024.10, F250) / 95.6 MHz (2026.11, OOC column) at best); routing (unproven: largest routed design: 671,350 LUT, 1,382 BRAM (design A, 60 MHz), 2,116 DSP (rso); every point's best SLR floorplan (floorplan.py) priced against the routed envelope (fill <= 0.73, <= 10,624 SLLs a boundary: the largest ROUTED design's, not a measured failure threshold), outside it = failed (the one shape built outside it, g8c8m2l2, did not route: F260, F265); inside it = unproven unless the shape routed (rsp80, rsn, rsl, rso, s2n1, g64ff)); stream_last (model: remaining tail fitted on rso (64-ch) and s2n1 (128-ch) at 100 MHz (card, Bambu 2024.10); other shapes: max(0, writes of a group - its last pass) per group, which under-predicts the two fitted tails by 3,326 and 6,857 cycles)"
+ ],
+ "factorflow": {
+  "command": [
+   "main_cli.py",
+   "--target",
+   "src/design_flow/targets/rowsplit.py",
+   "--layer",
+   "32,64,8,8,3,3",
+   "--board",
+   "alveo-u55c",
+   "--objective",
+   "time",
+   "--param",
+   "precision=fp32",
+   "--param",
+   "groups=3",
+   "--param",
+   "cols=16",
+   "--param",
+   "block_W=16",
+   "--param",
+   "line=1",
+   "--param",
+   "wline=1",
+   "--param",
+   "masters_per_afeed=1",
+   "--param",
+   "p_w=1",
+   "--param",
+   "stream_last=False",
+   "--param",
+   "pe=vendor",
+   "--param",
+   "clock_mhz=100",
+   "--param",
+   "release=2024.10",
+   "--param",
+   "link_bits=128",
+   "--param",
+   "grp_ctrl=nested",
+   "--param",
+   "linear=False",
+   "--param",
+   "wline_count=4",
+   "--out",
+   "/scratch/dguarnizo/polar_integ/data/r3"
+  ],
+  "objective": "time",
+  "evidence_min": "unproven",
+  "budget": {
+   "lut": 1238496,
+   "ff": 2476992,
+   "dsp": 8572,
+   "bram": 1915,
+   "uram": 912,
+   "bundles": 32
+  },
+  "overrides": {
+   "precision": [
+    "fp32"
+   ],
+   "groups": [
+    "3"
+   ],
+   "cols": [
+    "16"
+   ],
+   "block_W": [
+    "16"
+   ],
+   "line": [
+    "1"
+   ],
+   "wline": [
+    "1"
+   ],
+   "masters_per_afeed": [
+    "1"
+   ],
+   "p_w": [
+    "1"
+   ],
+   "stream_last": [
+    "False"
+   ],
+   "pe": [
+    "vendor"
+   ],
+   "clock_mhz": [
+    "100"
+   ],
+   "release": [
+    "2024.10"
+   ],
+   "link_bits": [
+    "128"
+   ],
+   "grp_ctrl": [
+    "nested"
+   ],
+   "linear": [
+    "False"
+   ],
+   "wline_count": [
+    "4"
+   ]
+  },
+  "counts": {
+   "points": 1,
+   "illegal": 0,
+   "failed": 0,
+   "below evidence": 0,
+   "over budget": 0,
+   "mapped": 1,
+   "architectures mapped": 1
+  },
+  "settings": {
+   "MAPPER": "breadthfirst_local",
+   "MULTITHREADED": false
+  }
+ }
+}

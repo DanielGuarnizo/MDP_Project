@@ -24,7 +24,9 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 # Default search directory for experiments; override with the CONV_DIR env var.
-CONV_DIR="${CONV_DIR:-$REPO_ROOT/experiments/eyeriss/conv}"
+# U55C only. The default used to be experiments/eyeriss/conv, which was
+# deleted on 2026-10-18 along with the rest of the non-U55C material.
+CONV_DIR="${CONV_DIR:-$REPO_ROOT/tests/alveo_u55c/conv}"
 
 # Verilator testbench build parallelism. Bambu hardcodes `make -j 1` for that
 # build; on a large SA kernel (~1700 generated .cpp) it is a >26 h single-core
