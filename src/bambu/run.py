@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""C -> Verilog, simulated.
+
+    python src/bambu/run.py designs/L128/2_c        # writes designs/L128/3_verilog
+
+For the design, and under check/ for the same architecture on a small layer: Bambu 2024.10 compiles every module; the
+rewrites the design asks for are applied to a module's Verilog; the modules and the FIFOs between them are joined into
+one kernel, which gets the Xilinx floating-point cores and the last rewrites. The small kernel is then simulated: every
+output word must be exact, in Verilator and, in the final form, in xsim. Otherwise this step stops and leaves no record.
+
+    top_level.v, *.mem     the kernel, as it goes to the card
+    cores.tcl              the Vivado commands that create its floating-point cores
+    modules/<module>/      Bambu's output (bambu.v) and the rewritten module (top_level.v)
+    input_data/, ff_arch.json      carried on from 2_c
+    design.json            the design and the results of the simulations
+"""
+import concurrent.futures
+import pathlib
+import shutil
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import machine  # noqa: E402
+import steps  # noqa: E402
+from bambu import (assemble, coalesce_registers, fifo_output, fuse_write, hold_enable, one_line_cache,  # noqa: E402
+                   onehot_states, simulate, xilinx_cores, zero_reset)
+
+REWRITES = {"coalesce_registers": coalesce_registers.rewrite, "fuse_write": fuse_write.rewrite,
+            "zero_reset": zero_reset.rewrite, "hold_enable": hold_enable.rewrite}
+
+
+def compile_module(source, folder, m):
+    """Bambu on one module, then the module's rewrites."""
+    folder.mkdir(parents=True)
+    shutil.copyfile(source / "conv.c", folder / "conv.c")
+    log = folder / "bambu.log"
+    code = machine.run(m["bambu"], folder, log, path=[machine.fact("bambu_bin")], timeout=4 * 3600)
+    verilog = folder / "top_level.v"
+    steps.need(code == 0 and verilog.is_file() and verilog.stat().st_size, f"Bambu fails on {folder.name} ({log}):\n{machine.tail(log)}")
+    verilog.rename(folder / "bambu.v")
+    text, report = (folder / "bambu.v").read_text(), []
+    for name in m["rewrites"]:
+        text, lines = REWRITES[name](text)
+        report += lines
+    verilog.write_text(text)
+    if report:
+        (folder / "rewrites.txt").write_text("\n".join(report) + "\n")
+    for f in folder.iterdir():                      # Bambu's own scripts and temporary files
+        if f.is_dir():
+            shutil.rmtree(f)
+        elif f.suffix == ".sh":
+            f.unlink()
+
+
+def join(record, modules, out) -> tuple:
+    """The rewritten modules -> (the kernel with Bambu's floating-point units, the final kernel, its cores)."""
+    topology, specs = record["topology"], record["modules"]
+    text, _ = one_line_cache.correct(assemble.assemble(modules, topology, out))
+    kernel, cores = fifo_output.rewrite(text), []
+    expected = sum(m["vendor_units"] for m in specs.values())
+    if expected:
+        text, cores = xilinx_cores.insert(text, expected)
+        first = {}
+        for instance, m in topology["instances"]:
+            first.setdefault(m, instance)
+        for name, m in specs.items():
+            if m["lut_adders"]:
+                text = xilinx_cores.without_dsp(text, first[name], m["lut_adders"])
+                cores = sorted({*cores, xilinx_cores.ADD_NO_DSP})
+    final, _ = onehot_states.rewrite(fifo_output.rewrite(text))
+    return kernel, final, cores
+
+
+def build(source, folder) -> dict:
+    """One design's folder of C -> its kernel. Returns its record and the kernel with Bambu's units."""
+    record = steps.read(source / steps.RECORD)
+    modules = folder / "modules"
+    with concurrent.futures.ThreadPoolExecutor(machine.fact("jobs", "bambu")) as pool:
+        for job in [pool.submit(compile_module, source / name, modules / name, m) for name, m in record["modules"].items()]:
+            job.result()
+    kernel, final, cores = join(record, modules, folder)
+    (folder / "top_level.v").write_text(final)
+    if cores:
+        (folder / "cores.tcl").write_text(xilinx_cores.create_tcl(cores))
+    shutil.copytree(source / "input_data", folder / "input_data")
+    shutil.copyfile(source / "ff_arch.json", folder / "ff_arch.json")
+    print(f"  {folder.name}: {len(record['modules'])} modules compiled and joined, {len(final) / 1e6:.1f} MB of Verilog, "
+          f"cores {cores or 'none'}", flush=True)
+    return {**record, "cores": cores}, kernel, final
+
+
+def check(folder, record, kernel, final) -> list:
+    """The simulations of the small kernel."""
+    memories, data, bundles = sorted(folder.glob("*.mem")), folder / "input_data", len(record["topology"]["axi"])
+    part = steps.read(folder / "ff_arch.json")["board"]["part"]
+    simulate.prepare(folder / "simulation_verilator", kernel, memories, data, bundles)
+    results = simulate.verilator(folder / "simulation_verilator")
+    simulate.prepare(folder / "simulation_xsim", final, memories, data, bundles)
+    return results + simulate.xsim(folder / "simulation_xsim", record["cores"], part)
+
+
+def step(source, folder):
+    steps.read(source / steps.RECORD)
+    steps.new_folder(folder)
+    (folder / "check").mkdir()
+    small = build(source / "check", folder / "check")
+    results = check(folder / "check", *small)
+    steps.write(folder / "check" / steps.RECORD, {**small[0], "simulations": results})
+    record, _, _ = build(source, folder)
+    steps.write(folder / steps.RECORD, {**record, "simulations_of_check": results})
+    print(f"the kernel is in {folder}")
+
+
+if __name__ == "__main__":
+    steps.main(step, reads="2_c", writes="3_verilog", doc=__doc__)

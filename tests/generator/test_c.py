@@ -1,0 +1,165 @@
+"""The generated C: it does not change for the designs that already work, and it is the design FactorFlow specified."""
+import hashlib
+import json
+import pathlib
+import re
+
+import pytest
+
+from tests.common import SPECS, module, spec
+
+from generator import drain, ports, read_spec
+from steps import Refused
+
+MD5 = json.loads((pathlib.Path(__file__).parent / "c_md5.json").read_text())
+
+
+@pytest.mark.parametrize("name", SPECS)
+def test_the_c_of_earlier_designs_is_unchanged(name):
+    """Byte for byte. r1, r2, r3, rso, s128 and the 128- and 512-channel picks were simulated or built from this C."""
+    got = {n: hashlib.md5(m["c"].encode()).hexdigest() for n, m in read_spec.read(spec(name))["modules"].items()}
+    assert got == MD5[name]
+
+
+@pytest.mark.parametrize("name", SPECS)
+def test_the_ports_are_the_specified_links_and_axi_masters(name):
+    plan = read_spec.read(spec(name))
+    ports.check(plan["modules"], plan["topology"])
+
+
+# ---------------------------------------------------------------- the loops FactorFlow counted cycles for
+def _number(text, c) -> int:
+    """The value of a constant expression over the C's #defines."""
+    define = dict(re.findall(r"^#define (\w+) (.+)$", c, re.M))
+    while names := set(re.findall(r"[A-Z]\w*", text)):
+        for n in names:
+            text = re.sub(rf"\b{n}\b", f"({define[n]})", text)
+    assert re.fullmatch(r"[\d\s()+\-*/]+", text), text
+    return eval(text.replace("/", "//"))
+
+
+def _loops(c) -> list:
+    """(variable, iterations) of every counted loop; a bound that is one more in the last pass counts without it."""
+    out = []
+    for var, bound, step in re.findall(r"for \(int (\w+) = 0; \w+ < ([^;]+); \w+(?:\+\+| \+= (\d+))\)", c):
+        out.append((var, -(-_number(re.sub(r" \+ \(ps == NPASS - 1\)", "", bound), c) // int(step or 1))))
+    return out
+
+
+def _iterations(loops) -> int:
+    n = 1
+    for x in loops:
+        n *= -(-x["bound"] // x.get("step", 1))
+    return n
+
+
+@pytest.mark.parametrize("name", SPECS)
+def test_the_loops_have_the_specified_bounds(name):
+    s = spec(name)
+    c = {n: m["c"] for n, m in read_spec.read(s)["modules"].items()}
+    for kind, var in (("wfeed", "pass"), ("merge", "main"), ("writer", "main"), ("wpace", "main")):
+        if kind in c:
+            assert _loops(c[kind]) == [(x["var"], x["bound"]) for x in module(s, kind)["loops"][var]]
+    grp, d = module(s, "grp"), module(s, "drain")
+    control, L = grp["params"].get("control", "nested"), grp["loops"]
+    if control == "nested":
+        assert _loops(c["grp"]) == [(x["var"], x["bound"]) for x in L["pass"] + L["blocks"]]
+    elif control == "nd":
+        assert _number(re.search(r"lq = k == \(NB \+ \(ps == NPASS - 1\)\) \* (\d+) - 1;", c["grp"]).group(1) + " * NB", c["grp"]) \
+            == _iterations(L["pairs"])
+        assert int(re.search(r"jj = \(jj == (\d+)\)", c["grp"]).group(1)) + 1 == _iterations(L["block_pairs"])
+        assert _number("NPASS", c["grp"]) == _iterations(L["pass"])
+    else:
+        assert int(re.search(r"tot = (\d+);", c["grp"]).group(1)) + 1 == _iterations(L["pairs"])
+    p = d["params"]
+    assert _number("NMB", c["drain"]) == p["n_mb"] and _number("NCHUNK", c["drain"]) == p["passes_per_group"]
+    assert _number("NPOS", c["drain"]) == p["n_pos"]
+    for v in module(s, "afeed")["variants"]:
+        stream = [x["bound"] // x.get("step", 1) for x in (v.get("loops") or module(s, "afeed")["loops"])["stream"]]
+        if control == "flow":
+            assert _loops(c[v["module"]])[-1][1] == stream[0]
+
+
+# ---------------------------------------------------------------- the mapping
+@pytest.mark.parametrize("name", SPECS)
+def test_the_groups_compute_what_the_mapping_gives_them(name):
+    """FactorFlow's mapping -- the reductions C, R, S on the rows (SARows) and in time (ABuf) -- is exactly the list of
+    (chunk, r, s) every activation feeder is generated with, and the columns are SACols' M."""
+    s = spec(name)
+    f = {x["name"]: x["factors"] for x in s["mapping"]["levels"]}
+    rows, time = (lambda k: f["SARows"].get(k, 1)), (lambda k: f["ABuf"].get(k, 1))
+    chunks = rows("C") // 16
+    want = [[[ct * chunks + c, rt * rows("R") + r, st * rows("S") + q]
+             for ct in range(time("C")) for rt in range(time("R")) for st in range(time("S"))]
+            for c in range(chunks) for r in range(rows("R")) for q in range(rows("S"))]
+    data = read_spec.read(s)["data"]
+    assert data["group_pairs"] == want
+    assert (data["cols"], data["n_mb"]) == (f["SACols"].get("M", 1), f["DRAM"].get("M", 1))
+
+
+# ---------------------------------------------------------------- refusals
+def _edit(name, change):
+    s = spec(name)
+    change(s)
+    return s
+
+
+@pytest.mark.parametrize("what, change", [
+    ("schema", lambda s: s.update(schema="ff-arch/2")),
+    ("precision", lambda s: s.update(precision="int8")),
+    ("Pstride", lambda s: s["workload"].update(Pstride=2)),
+    ("no template", lambda s: s["modules"].append({"kind": "pool", "params": {}, "instances": []})),
+    ("no template", lambda s: module(s, "grp")["params"].update(control="ring")),
+    ("no template", lambda s: module(s, "drain")["params"].update(body="ring")),
+    ("table", lambda s: module(s, "afeed")["instances"][1]["pairs"].reverse()),
+    ("instances", lambda s: s["topology"]["instances"].pop())])
+def test_a_specification_without_a_template_is_refused(what, change):
+    with pytest.raises(Refused, match=what):
+        read_spec.read(_edit("nested", change))
+
+
+@pytest.mark.parametrize("what, change", [
+    ("bits wide", lambda s: s["fifos"][0].update(width_bits=512)),
+    ("linked twice", lambda s: s["fifos"].append(dict(s["fifos"][0]))),
+    ("no link reaches", lambda s: s["fifos"].pop()),
+    ("AXI masters", lambda s: s["topology"]["instances"].reverse()),
+    ("cache", lambda s: s["axi"][-1].update(cache=None))])
+def test_c_that_is_not_the_specification_is_refused(what, change):
+    plan = read_spec.read(_edit("nested", change))
+    with pytest.raises(Refused, match=what):
+        ports.check(plan["modules"], plan["topology"])
+
+
+# ---------------------------------------------------------------- the drain
+@pytest.mark.parametrize("n", range(1, 13))
+def test_both_forms_of_the_drains_tree_add_in_the_same_order(n):
+    names = [f"x{i}" for i in range(n)]
+    nodes = list(names)
+    for level in drain.tree_levels(n):
+        nodes = [f"({nodes[p[0]]} + {nodes[p[1]]})" if len(p) == 2 else nodes[p[0]] for p in level]
+    assert nodes == [drain.tree(names)]
+
+
+def _drain(passes, stream_last):
+    return drain.c_code(body="shipped", n_pos=64, passes=passes, n_mb=2, inputs=2, W=16, acc_word=8, skip_beats=1,
+                        stream_last=stream_last, partial=False)
+
+
+def test_two_passes_keep_the_last_pass_inside_the_loop():
+    """Bambu fuses two neighbouring loops of equal length and interleaves their pops: every output was wrong."""
+    assert "ps < NCHUNK;" in _drain(2, True) and "ps < NCHUNK - 1;" in _drain(3, True)
+
+
+def test_the_discarded_beats_stay_observable_with_one_pass():
+    """With one pass nothing reads the accumulator: the compiler deleted the test, and the pops with it."""
+    assert "== 1u) sout[" in _drain(1, True) and "== 1u) acc_w[0]" in _drain(2, True)
+
+
+@pytest.mark.parametrize("W, passes, stream_last", [(16, 1, False), (16, 5, True), (32, 5, False)])
+def test_with_one_input_the_first_pass_is_an_addition(W, passes, stream_last):
+    """A first pass that only copies its beat into the accumulator came out of Bambu as zeros: the kernel of every
+    design with one row group lost it. tests/bambu/test_run.py simulates such a design."""
+    c = drain.c_code(body="shipped", n_pos=64, passes=passes, n_mb=2, inputs=1, W=W, acc_word=8, skip_beats=1,
+                     stream_last=stream_last, partial=False)
+    first = c[c.index("if (ps == 0) {"):c.index("} else {")]
+    assert first.count("c.f = o") == W and first.count("start ? 0x80000000u") == W and not re.search(r"c\.f = v", c)

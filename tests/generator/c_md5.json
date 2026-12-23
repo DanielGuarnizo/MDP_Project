@@ -1,0 +1,160 @@
+{
+ "nested": {
+  "afeed": "b4a0e6395833cd82cb2df23686c89fe6",
+  "drain": "2c213a63f1b4f369ce3d5790d0095b66",
+  "grp": "8de6d2f0568d83270c63c74105dcdf65",
+  "merge": "770c1290e5d0ee3f2302ffeb14ea60bf",
+  "wfeed": "e0daeda4cbcbee88792694faf34ced8f",
+  "writer": "02e5bacedd79dd9a6620bc0e79f77c35"
+ },
+ "nested_stream": {
+  "afeed": "563716496b4ccc7f1ffc887d076c97d3",
+  "drain": "cd5635e01a583e069cb70e916abafbfe",
+  "grp": "eadeee49d8da8f8cfab079b4be16a710",
+  "merge": "0f0c68323e0ee86961531567b28e428d",
+  "wfeed": "e0daeda4cbcbee88792694faf34ced8f",
+  "writer": "518763d72d362274615dbba5c4878025"
+ },
+ "taps_on_rows": {
+  "afeed0": "5dfd3c03db9ca593cd86e68422f93b10",
+  "afeed1": "74145b03bcf2dd53c06418bb8d28ba10",
+  "afeed2": "2990c13ed9485ee3b374cec0b4a49c31",
+  "drain": "3b9b812fa027b2d6dbc2676b96a80274",
+  "grp": "9bec5a48273d01b16b872aea76c004c2",
+  "merge": "d600288103dc05338b03f3898333f026",
+  "wfeed": "f960dba542ef825c97cce3d7f113158c",
+  "writer": "28cdf8b8c24e71746553d34110fce7e7"
+ },
+ "shared_chunks": {
+  "afeed0": "166b24707fc60ddeb1198b54bd1695de",
+  "afeed1": "4fd55cca93ef85a600674fdcf4e2164a",
+  "afeed2": "8296ea6e934e75a42acdae9cbc5ed3c2",
+  "drain": "a5a0f1a66727651bb93095f0f3f8a438",
+  "grp": "47cfc1cba43996d3212daf8d7d20f249",
+  "merge": "d039bd0aa01e3711df122163d21d21a5",
+  "wfeed": "fedc9cf245998d519415ac4c37f9a449",
+  "writer": "5d3523fecc18f4855cb63235346e7cb3"
+ },
+ "nd": {
+  "afeed": "c9632e9775144b779861d33cc6d71b28",
+  "drain": "f06b13dfd6c391de093d315e437b3be8",
+  "grp": "20e4845db682f36b3308fcfa22d461cf",
+  "merge": "fe4496f21b4afad609b8a6d0e1814a7d",
+  "wfeed": "b50cf3d5386c3a5e951bd6ce6f7aa681",
+  "writer": "22803877a6931e07d703d3ed5629cb22"
+ },
+ "lean_stream": {
+  "afeed": "240fc4224404e6bf2cb9b7d7bc76eb61",
+  "drain": "24630784aa45487e8e57dbaf213c0b52",
+  "grp": "d074126eac5843da6c1f45956ca74150",
+  "merge": "db288c23ddd6a984b51f1aec45338f5b",
+  "wfeed": "f0ad42db09624a9e56a0506bd573ab4d",
+  "writer": "e6b011bf0a1284fa5336cc4f5dc4d10d"
+ },
+ "flow_512": {
+  "afeed": "1e55d9c0343949b8cbc5fec0caaa3bad",
+  "drain": "a1f5b47adee3952caa672d3d07a9caf1",
+  "grp": "bfafd4f2fbc2470bac5c5d83c9c44dfc",
+  "merge": "5f6fbbe2362169ed2ddcacab355f72c4",
+  "wfeed": "e888405aeaf6e9fa4d97bd92db9d7101",
+  "wpace": "87e18341bc223fa0672bc092c67b1d33",
+  "writer": "04fbe09f63e9141e980d7cfe6d940f74"
+ },
+ "lean_dump": {
+  "afeed": "0ff13797820721c8cb54c9c157c2a844",
+  "drain": "c68af2252f3b5251151b5ee661ea5221",
+  "grp": "052c3aa9b92ae601a81b565763fdf301",
+  "merge": "8bf119eb11ea4edf4046a96d763d086e",
+  "wfeed": "3423c692ddf48096bb18ecd3ffb6a17e",
+  "writer": "1b5824d7df89e5f864d8b55b7144aef5"
+ },
+ "lean_linear": {
+  "afeed0": "733843260db1d5145399c66099e581f2",
+  "afeed1": "dc05b3c1cbc1ec5d679d7bc207a78ad6",
+  "afeed2": "35480de95a91de150228ba85a67bd60a",
+  "drain": "1eceaff05430ac25b5e512cc50c2a7d4",
+  "grp": "de26364f1ace1ae1d299e7dfa7e90f3d",
+  "merge": "8bf119eb11ea4edf4046a96d763d086e",
+  "wfeed": "cd74cdaa3b9129ff64236e905d9e612f",
+  "writer": "1b5824d7df89e5f864d8b55b7144aef5"
+ },
+ "linear_stream": {
+  "afeed": "00d37a9bfe73c644ddb1cdeb92818323",
+  "drain": "5858329e634afe932eb9d31d44509990",
+  "grp": "7c8f167a281178bd7a71c34d7d4828a1",
+  "merge": "bd3cd647d5183eedacaf48f038407d01",
+  "wfeed": "dfeb32ab080549254bbf4ade453e74bb",
+  "writer": "163b6b0716a9f753377e90d70d6d90f5"
+ },
+ "narrow_link_linear": {
+  "afeed": "c1c19b3d5ad4b2faa52415caa7e8888c",
+  "drain": "08f3979b30f163a6b7e21d67823c684f",
+  "grp": "0243c4340ffb23f512ebb7ff48f9bd71",
+  "merge": "2e38a3c2b8e4e86a79ff652070c7288f",
+  "wfeed": "5ef4cd8176cf4c8121d7d4a8c4349859",
+  "writer": "474cd07bfbb4acbce101fbd13dd6b26a"
+ },
+ "narrow_link_columns_not_dividing": {
+  "afeed": "bbf6efcb1178f00596bcacb283441b6c",
+  "drain": "c9328caef514bdc14858912359cfd7d2",
+  "grp": "d054a084903e10fcf3aa339a57d24980",
+  "merge": "b784fdd4be27d13bd1df7101958189a7",
+  "wfeed": "5ed9f5280afaff3ef58cb39e7fb977f9",
+  "writer": "1f89aed0abf403efa03a55b7e15aa0e7"
+ },
+ "chain_linear": {
+  "afeed": "f06990518c0918086c1b0e6a3c3b3abd",
+  "drain": "2d501585c799bb147923ee25eb6b391f",
+  "grp": "aa955464687f1862401a32d2f2c219d4",
+  "grpc": "24e8ed8f9f91911ab56c98cc14da5d0e",
+  "merge": "d600288103dc05338b03f3898333f026",
+  "wfeed": "92836d8eb54a3ad73ca2e291ed01fb7f",
+  "writer": "28cdf8b8c24e71746553d34110fce7e7"
+ },
+ "chain_grid": {
+  "afeed0": "0767b9259b78ea14f3d7c4ca703f5975",
+  "afeed1": "6076e46ff0f93650b7ab543851bbdb98",
+  "afeed2": "e50691979cd6b17ed141c5de9e28ac3f",
+  "drain": "d03d32bced5b565f526c5116a1c49226",
+  "grp": "48d0300be3f06576918e5b3e13ee0b12",
+  "grpc": "681f618a1f69a0fa7254597afa59845a",
+  "merge": "f97743599dea049d8f5ffe25771cb8b9",
+  "wfeed": "38d05e6445495e3a11ea2c11b77c5e35",
+  "writer": "4d22d65623db2237b754a6567dffe4ab"
+ },
+ "two_feeders": {
+  "afeed0": "e69f1c9d3ac0bdd73694651b3438b581",
+  "afeed1": "f6f1a6b08bc314b1d32dff65fe26b5ee",
+  "afeed2": "720e47f3a106f6c1de39d65e236eee97",
+  "drain": "8e9fd97e78241fdbc01ecd1a5199e957",
+  "grp": "e12ee5b557251b14f1e42103a85cff40",
+  "merge": "d600288103dc05338b03f3898333f026",
+  "wfeed": "cbdaf279b87657f39ae0adb4280b2d7a",
+  "writer": "28cdf8b8c24e71746553d34110fce7e7"
+ },
+ "flow_small": {
+  "afeed": "349142c36f7a465a0572e3b61f64a431",
+  "drain": "383e708d8ab17b0eb955d85047c56d8f",
+  "grp": "68a844c9d5c2bd43fdd43e9baab7d674",
+  "merge": "53e904caf999347317776c1f898a0717",
+  "wfeed": "da7d90843c074be0e322df53ba6606a3",
+  "wpace": "7f1bbe7f9c5be2f66ab982968d7cab88",
+  "writer": "aaa0ce194ba2920b04687a049d4f4044"
+ },
+ "lean_one_group": {
+  "afeed": "123f958aa1331650b7b62cbf32648e15",
+  "drain": "fffb24e246671ce47f66aa8e646bbee0",
+  "grp": "f781a72450afe05f87c710f5a3e8d869",
+  "merge": "23bcb4e41288181a5a6d9f9763c00749",
+  "wfeed": "664ea47b35eb0ab444a5124eae12216a",
+  "writer": "da5bf03d790b4daf4e5ebe23332fc796"
+ },
+ "one_group_padded_beats": {
+  "afeed": "09d3840a0eedd8b850f2b8cdc88cda13",
+  "drain": "e7e1f9507431e52b02f87438d1a5e025",
+  "grp": "7645c037aae690bd2b318cf4352ba409",
+  "merge": "7fc47a006ed0fb36bde24e0d9c2da6d2",
+  "wfeed": "4ea60a1e244a1dcb454025d82684274e",
+  "writer": "f8c66bcdccba694c5d69a59934ea925e"
+ }
+}

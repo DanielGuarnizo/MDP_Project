@@ -35,6 +35,7 @@ HACC/deploy*/
 *.bambuir
 *.mem
 *.v
+!src/bambu/*.v
 
 # ── profiling traces (device_trace CSVs reached ~330 MB) ─────────────
 **/profile/**/*device_trace*
@@ -46,3 +47,14 @@ HACC/deploy*/
 *.log
 papers/
 src/.calibration_tmp/
+
+# ── the design flow ───────────────────────────────────────────────────
+# tool paths and the card's host belong to the machine (machine.example.json is committed);
+# of a design only its config.json is committed
+/machine.json
+/designs/*/*
+!/designs/*/config.json
+
+# Designs: only the config.json files are committed
+designs/*/*/
+machine.json
