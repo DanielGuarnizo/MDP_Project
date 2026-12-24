@@ -7,7 +7,8 @@ The input and the weights are random (fixed seed). Buffer dram_<k> is the memory
                    lies on master b % m at index b // m.
   dram_{m*G + f}   weight feeder f: for every pass, for every group it feeds, for every column, the 16 weights of the
                    pass's (chunk, r, s) pair
-  the last one     the output, 16 positions a beat, in the order [group of output channels][beat][column]
+  the last ones    the output, one buffer for each writer (as many columns each, in column order), 16 positions a beat, in
+                   the order [group of output channels][beat][column]
 
 golden_dram_<k> is what the buffer must hold after the run: the inputs unchanged, and the output. The output is
 computed in the order in which the hardware adds: the 16 lanes of a group in a balanced tree; the groups in a
@@ -66,8 +67,8 @@ def convolve(x, w, group_pairs, reduce, passes=None):
 
 
 def make(layer, *, cols, n_mb, group_pairs, masters, feeders, rows, row_len, linear_positions=0, reduce="drain",
-         flow=False):
-    """-> ({buffer: bytes}, the output bytes, max |output - the exact convolution|).
+         flow=False, writers=1):
+    """-> ({buffer: bytes}, [the output bytes of each writer], max |output - the exact convolution|).
 
     layer: M, C, P, Q, R, S. rows x row_len: the output grid the hardware computes. linear_positions: positions of the
     row-major sequence it computes instead of whole rows (0: the grid). flow: the flow drain leaves the first values
@@ -108,8 +109,8 @@ def make(layer, *, cols, n_mb, group_pairs, masters, feeders, rows, row_len, lin
     if flow and n_beats * BEAT > n and n_mb > 1:
         first = convolve(x, w[cols:], group_pairs, reduce, passes=1).reshape(M_hw - cols, -1)
         seq[:M_hw - cols, n:] = first[:, :n_beats * BEAT - n]
-    golden = _bytes(seq.reshape(n_mb, cols, n_beats, BEAT).transpose(0, 2, 1, 3))
-    bufs[f"dram_{masters * G + feeders}"] = bytes(len(golden))
+    golden = [_bytes(a) for a in np.split(seq.reshape(n_mb, cols, n_beats, BEAT).transpose(0, 2, 1, 3), writers, axis=2)]
+    bufs.update((f"dram_{masters * G + feeders + k}", bytes(len(g))) for k, g in enumerate(golden))
 
     exact = np.zeros((M, P, Q))
     for r in range(R):
@@ -120,9 +121,10 @@ def make(layer, *, cols, n_mb, group_pairs, masters, feeders, rows, row_len, lin
 
 
 def layer_output(golden, layer, *, cols, n_mb, row_len):
-    """The accelerator's output buffer -> the layer's output [M][P][Q]."""
+    """The accelerator's output buffers, one for each writer -> the layer's output [M][P][Q]."""
     M, P, Q = layer["M"], layer["P"], layer["Q"]
-    seq = np.frombuffer(golden, "<f4").reshape(n_mb, -1, cols, BEAT).transpose(0, 2, 1, 3).reshape(n_mb * cols, -1)
+    parts = [np.frombuffer(g, "<f4").reshape(n_mb, -1, cols // len(golden), BEAT) for g in golden]
+    seq = np.concatenate(parts, axis=2).transpose(0, 2, 1, 3).reshape(n_mb * cols, -1)
     at = np.arange(P)[:, None] * row_len + np.arange(Q)
     return np.ascontiguousarray(seq[:M][:, at])
 
@@ -132,13 +134,13 @@ def _bytes(a) -> bytes:
 
 
 def write(folder, **kw) -> dict:
-    """make() into folder/dram_<k>.bin and golden_dram_<k>.bin -> {buffer: size}, the last one the output."""
+    """make() into folder/dram_<k>.bin and golden_dram_<k>.bin -> {buffer: size}, the last ones the output."""
     bufs, golden, error = make(**kw)
     if error > 1e-2:
         raise AssertionError(f"the golden output is {error} away from the exact convolution")
     folder.mkdir(parents=True)
-    last = f"dram_{len(bufs) - 1}"
-    for name, data in bufs.items():
+    after = [*list(bufs.values())[:-len(golden)], *golden]
+    for (name, data), must in zip(bufs.items(), after):
         (folder / f"{name}.bin").write_bytes(data)
-        (folder / f"golden_{name}.bin").write_bytes(golden if name == last else data)
+        (folder / f"golden_{name}.bin").write_bytes(must)
     return {name: len(data) for name, data in bufs.items()}

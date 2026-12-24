@@ -80,7 +80,7 @@ def _c_code(kind, m, spec, kinds) -> dict:
          "wpace": lambda: weight_feeder.pacer_c_code(cols=p["cols"], n_pass=p["n_pass"], words_per_pass=p["words_per_pass"],
                                                      tail_words=p["tail_words"]),
          "merge": lambda: output.merge_c_code(cols=p["inputs"], n_mb=d["n_mb"], positions=16 * d["output_beats_per_group"]),
-         "writer": lambda: output.writer_c_code(cols=g["cols"], beats=p["beats"])}[kind]()
+         "writer": lambda: output.writer_c_code(cols=kinds["merge"]["params"]["inputs"], beats=p["beats"])}[kind]()
     return {kind: (c, p, [])}
 
 
@@ -91,7 +91,8 @@ def _topology(spec, kinds) -> dict:
     need(sorted(order) == sorted(module), "topology.instances and modules[].instances name different instances")
     axi = sorted(spec["axi"], key=lambda x: x["bundle"])
     writes = [x["bundle"] for x in axi if x["direction"] == "write"]
-    need(writes == [len(axi) - 1], f"AXI bundles {writes} write: the template writes through the last one only")
+    need(writes and writes == list(range(len(axi) - len(writes), len(axi))) and len(writes) == kinds["writer"]["count"],
+         f"AXI bundles {writes} write: they must be the last ones, one for each writer")
     return {"instances": [[n, module[n]] for n in order],
             "links": [{k: f[k] for k in ("from", "to", "width_bits", "depth")} for f in spec["fifos"]],
             "axi": [{k: x[k] for k in ("bundle", "instance", "port", "bundle_name", "cache", "buffer")} for x in axi]}
@@ -108,4 +109,4 @@ def _data(spec, kinds) -> dict:
             "n_mb": d["n_mb"], "group_pairs": [i["pairs"] for i in sorted(a["instances"], key=lambda i: i["group"])],
             "masters": p["masters"], "feeders": feeders["count"], "rows": -(-n // p["Q"]) if n else p["P"],
             "row_len": p["Q"], "linear_positions": n, "reduce": kinds["grp"]["params"].get("reduce", "drain"),
-            "flow": "lead_words" in p}
+            "flow": "lead_words" in p, "writers": kinds["writer"]["count"]}

@@ -16,19 +16,20 @@ MEMORY = ("arid", "araddr", "arlen", "arvalid", "arcache", "arready", "rid", "rd
           "awid", "awaddr", "awvalid", "awready", "wdata", "wstrb", "wlast", "wvalid", "wready", "bid", "bresp", "bvalid", "bready")
 
 
-def write(folder, kernel, data, bundles):
+def write(folder, kernel, data, bundles, outputs=1):
     """folder: where the simulators run; kernel: the Verilog of top_level; data: the layer's input_data; bundles: the
-    number of AXI masters, the last one the output's."""
-    words = {k: _hex(data / f"dram_{k}.bin", folder / f"memory{k}.hex") for k in range(bundles - 1)}
-    out = bundles - 1
-    words[out] = _hex(data / f"golden_dram_{out}.bin", folder / "golden.hex")
+    number of AXI masters, the last `outputs` of them the output's."""
+    first = bundles - outputs
+    words = {k: _hex(data / f"dram_{k}.bin", folder / f"memory{k}.hex") for k in range(first)}
+    words.update({k: _hex(data / f"golden_dram_{k}.bin", folder / f"golden{k}.hex") for k in range(first, bundles)})
+    total = sum(words[k] for k in range(first, bundles))
     m = re.search(r"^module top_level\((.*?)\);(.*?)^endmodule", kernel, re.S | re.M)
     declared = {name: (direction, int(high) + 1 if high else 1) for direction, high, name in
                 re.findall(r"^  (input|output) (?:\[(\d+):0\] )?(\w+);", m.group(2), re.M)}
     axi = [p for p in declared if p.startswith("m_axi_")]
     need({int(re.match(r"m_axi_gmem(\d+)_", p).group(1)) for p in axi} == set(range(bundles)),
          f"the kernel's AXI masters are not the design's {bundles}")
-    V = ["`timescale 1ns/1ps", "module testbench(input clock);", f"  localparam WORDS = {words[out]};",
+    V = ["`timescale 1ns/1ps", "module testbench(input clock);", f"  localparam WORDS = {total};",
          "  reg [31:0] t = 0;", "  always @(posedge clock) t <= t + 1;",
          "  wire reset = t >= 10;", "  wire start = t == 11;", "  wire done_port;"]
     for p in axi:
@@ -37,22 +38,29 @@ def write(folder, kernel, data, bundles):
         if direction == "input" and p.split("_", 3)[3] not in MEMORY:
             V.append(f"  assign {p} = 0;")
     for k in range(bundles):
-        init = "" if k == out else f"memory{k}.hex"
+        init = f"memory{k}.hex" if k < first else ""
         V.append(f'  axi_memory #(.WORDS({max(words[k] + 4096, 8192)}), .INIT("{init}")) memory{k} (.clock(clock), .reset(reset),\n    '
                  + ", ".join(f".{s}(m_axi_gmem{k}_{s})" for s in MEMORY) + ");")
     V.append("  top_level kernel (.clock(clock), .reset(reset), .start_port(start), .done_port(done_port), .cache_reset(1'b0),\n    "
              + ",\n    ".join([f".dram_{k}(32'd0)" for k in range(bundles)] + [f".{p}({p})" for p in axi]) + ");")
-    V.append("  integer " + ", ".join(f"requests{k} = 0, beats{k} = 0" for k in range(out)) + ";")
+    V.append("  integer " + ", ".join(f"requests{k} = 0, beats{k} = 0" for k in range(first)) + ";")
     V.append("  always @(posedge clock) if (reset) begin")
     V += [f"    if (m_axi_gmem{k}_arvalid && m_axi_gmem{k}_arready) begin requests{k} <= requests{k} + 1; "
-          f"beats{k} <= beats{k} + m_axi_gmem{k}_arlen + 1; end" for k in range(out)]
+          f"beats{k} <= beats{k} + m_axi_gmem{k}_arlen + 1; end" for k in range(first)]
     V.append("  end")
-    moves = [f"(m_axi_gmem{k}_rvalid && m_axi_gmem{k}_rready)" for k in range(out)] + [f"(m_axi_gmem{out}_wvalid && m_axi_gmem{out}_wready)"]
+    moves = [f"(m_axi_gmem{k}_rvalid && m_axi_gmem{k}_rready)" for k in range(first)] \
+        + [f"(m_axi_gmem{k}_wvalid && m_axi_gmem{k}_wready)" for k in range(first, bundles)]
     report = "\n".join(f'        $display("MASTER {k} requests=%0d beats=%0d buffer={words[k] // 16}", requests{k}, beats{k});'
-                       for k in range(out))
+                       for k in range(first))
+    golden = "\n".join(f"  reg [31:0] golden{k} [0:{words[k] - 1}];\n  initial $readmemh(\"golden{k}.hex\", golden{k});"
+                       for k in range(first, bundles))
+    compare = "\n".join(f"""        for (i = 0; i < {words[k]}; i = i + 1)
+          if (memory{k}.mem[i] !== golden{k}[i]) begin
+            wrong = wrong + 1;
+            if (wrong <= 8) $display("MISMATCH buffer {k} word %0d: %h, expected %h", i, memory{k}.mem[i], golden{k}[i]);
+          end""" for k in range(first, bundles))
     V.append(f"""  // done_port is a one-cycle pulse. The memory still takes the last write responses after it: wait 200 cycles.
-  reg [31:0] golden [0:WORDS-1];
-  initial $readmemh("golden.hex", golden);
+{golden}
   reg finished = 0;
   integer cycles = 0, idle = 0, after = 0, wrong = 0, i;
   wire moved = {" || ".join(moves)};
@@ -68,11 +76,7 @@ def write(folder, kernel, data, bundles):
     end else begin
       after <= after + 1;
       if (after == 200) begin
-        for (i = 0; i < WORDS; i = i + 1)
-          if (memory{out}.mem[i] !== golden[i]) begin
-            wrong = wrong + 1;
-            if (wrong <= 8) $display("MISMATCH word %0d: %h, expected %h", i, memory{out}.mem[i], golden[i]);
-          end
+{compare}
 {report}
         $display("RESULT words=%0d wrong=%0d cycles=%0d", WORDS, wrong, cycles);
         $finish;
@@ -83,7 +87,7 @@ endmodule""")
     (folder / "testbench.v").write_text("\n".join(V) + "\n")
     (folder / "clock.v").write_text("`timescale 1ns/1ps\nmodule clock;       // xsim's top: drives the testbench's clock\n"
                                     "  reg c = 0;\n  always #2 c = ~c;\n  testbench t(.clock(c));\nendmodule\n")
-    return words[out]
+    return total
 
 
 def _hex(source: pathlib.Path, target: pathlib.Path) -> int:

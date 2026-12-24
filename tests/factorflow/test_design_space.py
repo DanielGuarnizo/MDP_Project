@@ -1,5 +1,5 @@
 """Choosing a design (design_space.py, search.py, choose.py, diagnose.py) on a toy target, independent of any hardware:
-the target interface, the budget, the evidence rules, the objective with its tie, and the diagnostic command.
+the target interface, the budget, the refusals, the objective with its tie, and the diagnostic command.
 """
 import contextlib
 import io
@@ -22,7 +22,7 @@ NAME = "toy"
 
 def params(workload):
     return {"mesh": [1, 2, 3, 4, 8, 16], "clock_mhz": [100, 200],
-            "variant": ["plain", "risky", "broken"], "label": ["x", "y"]}
+            "variant": ["plain", "larger", "unroutable"], "label": ["x", "y"]}
 
 def legal(p, wl):
     return None if wl["M"] % p["mesh"] == 0 else "mesh must divide M"
@@ -48,11 +48,10 @@ def build(p, wl, bd):
                  factors_constraints={d: 1 for d in dims}, bypasses=[]),
         ComputeLevel(name="Compute", mesh=1, compute_energy=1.0, cycles=1),
     ], coupling=COUPLING, name="toy")
-    arch.resources = {"lut": 100 * p["mesh"] + (1 if p["variant"] == "risky" else 0), "ports": 1}
+    arch.resources = {"lut": 100 * p["mesh"] + (1 if p["variant"] == "larger" else 0), "ports": 1}
     arch.clock_mhz = p["clock_mhz"]
     arch.fixed_cycles = 50
-    arch.evidence = {"mesh": "measured" if p["mesh"] <= 4 else "model",
-                     "variant": {"plain": "measured", "risky": "unproven", "broken": "failed"}[p["variant"]]}
+    arch.refused = "more wires than the chip has" if p["variant"] == "unroutable" else None
     return arch
 
 '''
@@ -99,9 +98,9 @@ def test_every_point_gets_a_status_with_its_reason(T, toy):
     c = r["counts"]
     assert c["points"] == 6 * 2 * 3 * 2
     assert r["excluded"]["illegal"] == {"mesh must divide M": 2 * 3 * 2}          # mesh 3 does not divide M = 16
-    assert r["excluded"]["failed"] == {"failed: variant": 5 * 2 * 2}              # every "broken" point, never mapped
-    assert r["excluded"]["over budget"] == {"over budget: lut": 2 * 2 * 2}        # mesh 16: 1,600 LUT > 900
-    assert c["mapped"] == c["points"] - c["illegal"] - c["failed"] - c["over budget"]
+    assert r["excluded"]["over budget"] == {"over budget: lut": 3 * 2 * 2}        # mesh 16: 1,600 LUT > 900
+    assert r["excluded"]["refused"] == {"more wires than the chip has": 4 * 2 * 2}         # what only building it tells
+    assert c["mapped"] == c["points"] - c["illegal"] - c["refused"] - c["over budget"] == 4 * 2 * 2 * 2
 
 
 # ------------------------------------------------------------------ the objective
@@ -123,20 +122,27 @@ def test_the_objective_is_time_times_the_largest_share_above_the_shell(T):
         T.objective_of({"lut": 100, "ff": 200, "dsp": 0, "bram": 0}, 1.0, bd)      # nothing beside the shell
 
 
-def test_the_u55c_counts_all_four_resources():
+def test_the_u55c_counts_everything_a_design_can_run_out_of(T):
     from boards import get_board
-    assert set(get_board("alveo-u55c").share_resources) == {"lut", "ff", "bram", "dsp"}
+    bd = get_board("alveo-u55c")
+    assert set(bd.share_resources) == {"lut", "ff", "bram", "dsp", "bundles"}
+    # 25 of the 32 memory channels are the largest share of a design that takes half the LUTs
+    e = T.objective_of({"lut": 756_792, "ff": 721_968, "bram": 710, "dsp": 4_324, "bundles": 25}, 1.0, bd)
+    assert (e["share"], e["binding_resource"]) == (25 / 32, "bundles")
 
 
-def test_designs_within_the_models_error_are_equal_and_the_fastest_is_first(T):
+def test_designs_within_the_models_error_are_equal_and_the_balanced_one_is_first(T):
     assert T.MODEL_ERROR == 0.05
     es = [_e(T, "small", 4.0, 0.25), _e(T, "fast", 1.04, 1.0), _e(T, "too far", 0.53, 2.0), _e(T, "mid", 2.0, 0.51)]
     keys = [e["key"] for e in T.rank(es)]
-    # products 1.00, 1.04, 1.06, 1.02: the first, second and fourth are equal, fastest first; 1.06 is not, fast as it is
-    assert keys == ["fast", "mid", "small", "too far"]
+    # products 1.00, 1.04, 1.06, 1.02: the first, second and fourth are equal; 1.06 is not, fast as it is. "mid" gives up
+    # 2.04 times the smallest share and 1.92 times the least time, "small" 3.85 times the time, "fast" 4 times the share
+    assert keys == ["mid", "small", "fast", "too far"]
     assert [e["equal"] for e in T.rank(es)] == [True, True, True, False]
-    # the same time: fewer LUT, then the key
-    assert [e["key"] for e in T.rank([_e(T, "z", 1.0, 0.5, 5), _e(T, "y", 1.0, 0.5, 5), _e(T, "w", 1.0, 0.5, 9)])] == ["y", "z", "w"]
+    # the same time and share: less of all the resources together, then the key
+    a, b, c = _e(T, "z", 1.0, 0.5), _e(T, "y", 1.0, 0.5), _e(T, "w", 1.0, 0.5)
+    c["shares"] = {**c["shares"], "another": 0.4}
+    assert [e["key"] for e in T.rank([a, b, c])] == ["y", "z", "w"]
     # the diagnostic objective is time alone
     assert T.rank([dict(e, score=e["time_ms"]) for e in es], "time")[0]["key"] == "too far"
 
@@ -145,37 +151,25 @@ def test_explore_ranks_by_the_objective(T, toy):
     r = explore(T, toy)["ranking"]
     low = min(e["score"] for e in r)
     for e in r:
-        assert e["score"] == pytest.approx(e["time_ms"] * e["resources"]["lut"] / 1000)
+        assert e["share"] == max(e["shares"].values()) and e["shares"]["lut"] == e["resources"]["lut"] / 1000
+        assert e["score"] == pytest.approx(e["time_ms"] * e["share"])
         assert e["equal"] == (e["score"] <= low * 1.05)
         assert e["time_ms"] == pytest.approx((e["latency_cycles"] + 50) / (e["clock_mhz"] * 1e3))
-    assert r[0]["time_ms"] == min(e["time_ms"] for e in r if e["equal"])
+    equal = [e for e in r if e["equal"]]
+    least = lambda k: min(e[k] for e in equal)                                              # noqa: E731
+    gives_up = [max(e["time_ms"] / least("time_ms"), e["share"] / least("share")) for e in equal]
+    assert gives_up == sorted(gives_up)
     t = explore(T, toy, objective="time")["ranking"]
-    # "risky" has the same time and one more LUT; label y has the same time and LUT
-    assert [e["key"] for e in t[:4]] == ["mesh8/200MHz/plain/x", "mesh8/200MHz/plain/y", "mesh8/200MHz/risky/x",
-                                         "mesh8/200MHz/risky/y"]
+    # "larger" has the same time and one more LUT; label y has the same time and LUT
+    assert [e["key"] for e in t[:4]] == ["mesh8/200MHz/plain/x", "mesh8/200MHz/plain/y", "mesh8/200MHz/larger/x",
+                                         "mesh8/200MHz/larger/y"]
 
 
-# ------------------------------------------------------------------ evidence, mapping
-def test_evidence_filter_keeps_only_points_that_strong(T, toy):
-    r = explore(T, toy, evidence_min="measured", objective="time")
-    assert {e["params"]["variant"] for e in r["ranking"]} == {"plain"}
-    assert r["ranking"][0]["key"] == "mesh4/200MHz/plain/x"
-    assert r["counts"]["below evidence"] > 0 and r["counts"]["failed"] == 20
-    assert explore(T, toy, evidence_min="failed")["counts"]["failed"] == 0         # diagnostics: refuse nothing
-
-
+# ------------------------------------------------------------------ mapping
 def test_identical_architectures_are_mapped_once(T, toy):
     r = explore(T, toy)
     # clock, variant and label change only annotations: one architecture per mesh 1, 2, 4, 8
     assert r["counts"]["architectures mapped"] == 4
-
-
-def test_weakest_evidence(T):
-    assert T.weakest({"a": "measured", "b": "cosim"}) == "cosim"
-    assert T.weakest({"a": "model", "b": "unproven"}) == "unproven"
-    assert T.weakest({}) == "measured"
-    with pytest.raises(T.TargetError):
-        T.weakest({"a": "maybe"})
 
 
 def test_a_target_without_a_grid_is_searched_point_by_point(T, toy):
@@ -226,3 +220,12 @@ def test_a_diagnostic_never_overwrites_a_choice(tmp_path, toy):
     r, _ = diagnose(tmp_path, "--target", toy)
     assert r.returncode == 1 and "FactorFlow's own choice" in r.stdout
     assert json.loads((out / "ff_arch.json").read_text())["provenance"]["kind"] == "choice"
+
+
+def test_the_wires_count_like_any_resource(T):
+    from boards import get_board
+    bd = get_board("alveo-u55c")
+    need = {"lut": 400_000, "ff": 400_000, "bram": 500, "dsp": 2_000, "bundles": 6}
+    free, tight = (T.objective_of(need, 2.0, bd, wires={"region wires": 0.1, "boundary wires": x}) for x in (0.1, 0.6))
+    assert free["binding_resource"] == "lut" and free["score"] == T.objective_of(need, 2.0, bd)["score"]
+    assert (tight["binding_resource"], tight["share"], tight["score"]) == ("boundary wires", 0.6, 1.2)

@@ -102,6 +102,20 @@ def test_a_design_that_does_not_fit_is_refused(verilog, tmp_path, file, change, 
         _write(verilog, tmp_path / "p")
 
 
+def test_synthesis_keeps_every_floorplanned_cell_whole_and_nothing_else_changes(verilog, tmp_path):
+    """Otherwise it moves logic out of the modules, where the floorplan doesn't hold it."""
+    s = steps.read(verilog / "ff_arch.json")
+    packed = (_write(verilog, tmp_path / "p") / "src" / "top_level.v").read_text()
+    assert packed.count(floorplan.WHOLE) == len(s["predicted"]["floorplan"]["assignment"]) + len(s["fifos"])
+    assert packed.replace(floorplan.WHOLE, "") == (verilog / "top_level.v").read_text()
+
+
+def test_a_kernel_without_one_of_the_cells_is_refused():
+    t = {"instances": [["a", "m"], ["b", "m"]], "links": []}
+    with pytest.raises(steps.Refused, match="exactly one cell"):
+        floorplan.whole(t, "module top_level();\n  m a_i (.x(y));\nendmodule")
+
+
 def test_a_cell_that_is_not_in_the_kernel_is_refused():
     t = {"instances": [["a", "m"]], "links": []}
     with pytest.raises(steps.Refused, match="no cells"):

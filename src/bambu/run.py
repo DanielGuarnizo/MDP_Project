@@ -93,9 +93,10 @@ def check(folder, record, kernel, final) -> list:
     """The simulations of the small kernel."""
     memories, data, bundles = sorted(folder.glob("*.mem")), folder / "input_data", len(record["topology"]["axi"])
     part = steps.read(folder / "ff_arch.json")["board"]["part"]
-    simulate.prepare(folder / "simulation_verilator", kernel, memories, data, bundles)
+    outputs = sum(a["instance"].startswith("writer") for a in record["topology"]["axi"])
+    simulate.prepare(folder / "simulation_verilator", kernel, memories, data, bundles, outputs)
     results = simulate.verilator(folder / "simulation_verilator")
-    simulate.prepare(folder / "simulation_xsim", final, memories, data, bundles)
+    simulate.prepare(folder / "simulation_xsim", final, memories, data, bundles, outputs)
     return results + simulate.xsim(folder / "simulation_xsim", record["cores"], part)
 
 

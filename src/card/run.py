@@ -46,19 +46,21 @@ def find_card(text):
     return m.group(1) if m else None
 
 
-def script(bitstream, results, buffers, xrt) -> str:
-    """What runs on the card's host: every run prints RUN|number|verdict|exit code|kernel time|clock."""
-    same = " && ".join(f"cmp -s output/{b}.bin {shlex.quote(str(bitstream))}/input_data/golden_{b}.bin" for b in buffers)
+def one_run(bitstream, buffers) -> str:
+    """Run number $i on the card's host; prints RUN|number|verdict|exit code|kernel time|clock."""
+    b = shlex.quote(str(bitstream))
+    same = " && ".join(f"cmp -s output/{x}.bin {b}/input_data/golden_{x}.bin" for x in buffers)
     field = lambda name: f"$(grep '{name}' run$i.log | sed 's/.*: *//; s/ .*//')"           # noqa: E731
-    return f"""source {xrt}/setup.sh >/dev/null 2>&1
-cd {shlex.quote(str(results))} || exit 1
-for i in $(seq 0 {RUNS}); do
-  rm -rf output; mkdir output
-  B={shlex.quote(str(bitstream))}
-  $B/host_program $B/panda.xclbin $B/accel_config.json $B/input_data output > run$i.log 2>&1; code=$?
-  if {same}; then verdict=exact; else verdict=wrong; fi
-  echo "RUN|$i|$verdict|$code|{field('Kernel execution')}|{field('DATA_CLK achieved')}"
-done"""
+    return f"""rm -rf output; mkdir output
+{b}/host_program {b}/panda.xclbin {b}/accel_config.json {b}/input_data output > run$i.log 2>&1; code=$?
+if {same}; then verdict=exact; else verdict=wrong; fi
+echo "RUN|$i|$verdict|$code|{field('Kernel execution')}|{field('DATA_CLK achieved')}\""""
+
+
+def script(results, xrt, *runs) -> str:
+    """What runs on the card's host, in the folder results: a warm-up round (0) and RUNS more, each doing every one of runs."""
+    return "\n".join([f"source {xrt}/setup.sh >/dev/null 2>&1", f"cd {shlex.quote(str(results))} || exit 1",
+                      f"for i in $(seq 0 {RUNS}); do", *runs, "done"])
 
 
 def read_runs(text) -> list:
@@ -87,7 +89,7 @@ def step(source, folder):
         os.rename(folder, old)
     folder.mkdir()
     shutil.copyfile(source / "xrt.ini", folder / "xrt.ini")
-    code, out = ssh(script(source, folder, list(record["buffers"]), xrt), timeout=3600)
+    code, out = ssh(script(folder, xrt, one_run(source, record["buffers"])), timeout=3600)
     runs = read_runs(out)
     steps.need(len(runs) == RUNS + 1, f"{len(runs)} of {RUNS + 1} runs ended:\n{out[-800:]}")
     for r in runs:

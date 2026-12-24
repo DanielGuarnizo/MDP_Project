@@ -28,7 +28,8 @@ def write(source, folder, record, spec):
     signals = kernel_ports.read(verilog, masters)
     (src / "panda.v").write_text(kernel_ports.wrapper(signals, masters))
     (src / "control_slave.v").write_text(kernel_ports.control_slave(masters))
-    for f in [source / "top_level.v", *source.glob("*.mem"), *source.glob("cores.tcl")]:
+    (src / "top_level.v").write_text(floorplan.whole(record["topology"], verilog))
+    for f in [*source.glob("*.mem"), *source.glob("cores.tcl")]:
         shutil.copyfile(f, src / f.name)
     (folder / "kernel_clock.tcl").write_text(clock.constraints(record["kernel_mhz"]))
     assignment = spec["predicted"].get("floorplan", {}).get("assignment")

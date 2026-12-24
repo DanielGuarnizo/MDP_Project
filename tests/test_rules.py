@@ -19,6 +19,8 @@ def test_a_step_imports_no_other_part(path):
     names = {a.name if isinstance(n, ast.Import) else n.module for n in ast.walk(ast.parse(path.read_text()))
              if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
     parts = {n.split(".")[0] for n in names}
+    if path.parent.name == "compare":                   # it judges a design by FactorFlow's own objective, on FactorFlow's board
+        parts -= {"boards", "design_space"}
     assert parts <= OURS | {"numpy"} | set(sys.stdlib_module_names)
     if path.parent.name != "compare":
         assert "compare" not in parts and "autosa" not in path.read_text().lower()

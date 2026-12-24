@@ -3,37 +3,74 @@ import pytest
 
 import tests.common  # noqa: F401
 
+import machine
 import steps
 from compare import autosa, run
 
 LAYER = {"M": 128, "C": 128, "P": 28, "Q": 28, "R": 3, "S": 3}
 ROUTED = {"lut": 421057, "ff": 430875, "bram": 454, "dsp": 2116}
+AUTOSA = autosa.design_for(LAYER)
 
 
-def _record(time_ms=3.085, kind="choice", layer=LAYER, **resources):
-    return {"design": "4g8c", "kind": kind, "layer": layer, "runs": [{}] * 6, "time_ms": time_ms,
-            "routed": {"resources": {**ROUTED, **resources}}}
+def _record(kind="choice", layer=LAYER, **resources):
+    return {"design": "4g8c", "kind": kind, "layer": layer, "kernel_mhz": 100, "buffers": {"dram_0": 1}, "time_ms": 3.085,
+            "board": {"name": "alveo-u55c"}, "topology": {"axi": [{}] * 10}, "routed": {"resources": {**ROUTED, **resources}}}
 
 
-def test_faster_with_no_more_of_anything_passes():
-    passes, text = run.compare(_record(), autosa.design_for(LAYER))
-    assert passes and "1.029x the speed. It passes" in text and "421,057" in text and "526,922" in text
+def test_faster_with_no_more_of_anything_reaches_the_aim():
+    better, text = run.compare(_record(), AUTOSA, (3.085, 3.260))
+    assert better and "Better overall: yes. 1.057x the speed" in text and "DSP: reached." in text
+    assert all(x in text for x in ("421,057", "526,922", "31.2%", "49.6%", "channels"))
 
 
-@pytest.mark.parametrize("change, worse", [(dict(lut=526923), "LUT"), (dict(ff=937057), "registers"), (dict(bram=840.5), "BRAM"),
-                                           (dict(dsp=4485), "DSP"), (dict(time_ms=3.175), "time [ms]")])
-def test_more_of_any_one_or_no_speedup_does_not_pass(change, worse):
-    passes, text = run.compare(_record(**change), autosa.design_for(LAYER))
-    assert not passes and f"worse in {worse}." in text
+def test_faster_with_more_of_one_resource_is_better_overall_but_not_the_aim():
+    better, text = run.compare(_record(lut=584778, ff=602282, bram=758, dsp=3172), AUTOSA, (1.872, 3.260))
+    assert better and "2.363x better in time x share" in text and "not reached: more LUT." in text
+
+
+@pytest.mark.parametrize("times, resources", [((3.3, 3.26), {}),                       # slower, on a smaller share
+                                              ((3.2, 3.26), dict(lut=900_000))])       # faster, on much more of the board
+def test_better_overall_needs_both_the_speed_and_the_objective(times, resources):
+    assert not run.compare(_record(**resources), AUTOSA, times)[0]
 
 
 def test_a_diagnostic_is_never_factorflows_result():
-    assert "It is not FactorFlow's result" in run.compare(_record(kind="diagnostic"), autosa.design_for(LAYER))[1]
+    assert "It is not FactorFlow's result" in run.compare(_record(kind="diagnostic"), AUTOSA, (3.085, 3.260))[1]
 
 
-def test_the_step_writes_the_table_and_refuses_a_layer_without_a_baseline(tmp_path, capsys):
-    steps.write(tmp_path / "design.json", _record())
-    assert run.step(tmp_path) == 0 and (tmp_path / "comparison.txt").read_text() == capsys.readouterr().out
-    steps.write(tmp_path / "design.json", _record(layer=dict(LAYER, M=7)))
-    with pytest.raises(steps.Refused, match="no measured design"):
-        run.step(tmp_path)
+@pytest.fixture
+def results(tmp_path, monkeypatch):
+    for f in ("4_bitstream/panda.xclbin", "4_bitstream/xrt.ini", "autosa/L128/host_program", "autosa/L128/kernel0.xclbin"):
+        (tmp_path / f).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / f).write_text("")
+    (tmp_path / "5_results").mkdir()
+    steps.write(tmp_path / "5_results/design.json", _record())
+    monkeypatch.setattr(machine, "fact", lambda *k: str(tmp_path / "autosa") if k == ("autosa",) else "x")
+    return tmp_path / "5_results"
+
+
+def _card(monkeypatch, wrong=None, rounds=6):
+    out = "".join(f"RUN|{i}|exact|0|{9.9 if i == 0 else 3.0}|100\nAUTOSA|{i}|{'wrong' if i == wrong else 'exact'}|{9.9 if i == 0 else 3.3}\n"
+                  for i in range(rounds))
+    monkeypatch.setattr(run.card, "ssh", lambda command, timeout=0: (0, out))
+
+
+def test_both_designs_are_timed_in_one_session_without_the_warm_up(results, monkeypatch, capsys):
+    _card(monkeypatch)
+    assert run.step(results) == 0
+    text = (results / "comparison.txt").read_text()
+    assert text == capsys.readouterr().out and "1.100x the speed" in text
+
+
+@pytest.mark.parametrize("change, why", [(dict(wrong=2), "AutoSA: a run gave a wrong output"), (dict(rounds=4), "4 of 6 runs ended")])
+def test_a_wrong_or_missing_run_gives_no_comparison(results, monkeypatch, change, why):
+    _card(monkeypatch, **change)
+    with pytest.raises(steps.Refused, match=why):
+        run.step(results)
+    assert not (results / "comparison.txt").exists()
+
+
+def test_a_layer_without_a_baseline_is_refused(results):
+    steps.write(results / "design.json", _record(layer=dict(LAYER, M=7)))
+    with pytest.raises(steps.Refused, match="no design for the layer"):
+        run.step(results)

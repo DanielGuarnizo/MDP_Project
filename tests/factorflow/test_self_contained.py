@@ -70,20 +70,20 @@ def test_a_copy_of_factorflow_alone_writes_the_whole_output(tmp_path):
     spec, check = (json.loads((out / f).read_text()) for f in ("ff_arch.json", "check/ff_arch.json"))
     assert spec["provenance"]["kind"] == check["provenance"]["kind"] == "choice" and "imposed" not in spec["provenance"]
     assert spec["point"] == check["point"] and check["provenance"]["check"]["of"] == "M=32 C=32 P=8 Q=8 R=3 S=3"
-    p = {**{"release": T.RELEASE_FLOW, "link_bits": 0}, **spec["point"]["params"]}
     prov = spec.pop("provenance")
-    assert spec == json.loads(json.dumps(T.build_spec(p, spec["workload"], T.board("alveo-u55c"))))
+    assert spec == json.loads(json.dumps(T.spec(spec["point"]["params"], spec["workload"], T.board("alveo-u55c"))))
     assert not (root / "FactorFlow" / "1_factorflow").exists() and str(root) not in json.dumps(prov)
     assert "not FactorFlow's choice" not in (out / "SUMMARY.txt").read_text()
 
 
-def test_factorflow_imports_nothing_from_src():
+def test_factorflow_imports_nothing_from_src_or_tests():
+    """What the tests know, such as which designs were built, is no input of a decision."""
     assert SRC_MODULES
     for f in _files(".py"):
         for node in ast.walk(ast.parse(f.read_text())):
             names = ([a.name for a in node.names] if isinstance(node, ast.Import)
                      else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
-            assert not {n.split(".")[0] for n in names} & SRC_MODULES, (f, names)
+            assert not {n.split(".")[0] for n in names} & (SRC_MODULES | {"tests"}), (f, names)
 
 
 def test_factorflow_names_no_other_framework():

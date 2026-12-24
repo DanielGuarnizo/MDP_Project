@@ -7,5 +7,6 @@
   "verilator": "/usr/bin/verilator",
   "build_disk": "/scratch/me",
   "jobs": {"bambu": 16, "make": 8, "nice": 10, "vitis": 2, "vitis_memory_gb": 80},
+  "autosa": "/path/to/autosa_designs",
   "card": {"host": "card-host.example.org", "ssh_socket": "", "xrt": "/opt/xilinx/xrt"}
 }

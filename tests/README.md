@@ -10,7 +10,8 @@ python -m pytest tests                     # everything
 
 | Folder | What it checks |
 |---|---|
-| `factorflow/` | the search, the models and the legality rules, and that FactorFlow works alone |
+| `factorflow/` | the search, the models and the legality rules, that FactorFlow works alone, and the error of its predictions against `results/` |
+| `results/` | not tests: every design that was built, simulated or run, and where the numbers in FactorFlow's models come from |
 | `generator/` | the C of earlier designs, byte for byte; that the C has the specified loops, links and AXI masters; that the groups compute what the mapping says; the order of the additions and the layout of the data |
 | `bambu/` | the rewrites on Bambu's own output, the assembly, the floating-point cores; `slow`: a small design through Bambu and both simulators |
 | `vitis/` | the packaged project, the floorplan, the clock, and how a build ends, with stand-ins for Vivado and Vitis |

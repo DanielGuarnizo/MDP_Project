@@ -57,9 +57,14 @@ def _iterations(loops) -> int:
 def test_the_loops_have_the_specified_bounds(name):
     s = spec(name)
     c = {n: m["c"] for n, m in read_spec.read(s)["modules"].items()}
-    for kind, var in (("wfeed", "pass"), ("merge", "main"), ("writer", "main"), ("wpace", "main")):
+    for kind, var in (("wfeed", "pass"), ("merge", "main"), ("writer", "main")):
         if kind in c:
             assert _loops(c[kind]) == [(x["var"], x["bound"]) for x in module(s, kind)["loops"][var]]
+    if "wpace" in c:                    # counted by its exits: the weights of a pass, the pass, the end; and the passes
+        p, first = module(s, "wpace")["params"], module(s, "wpace")["loops"]["main"][0]
+        assert [int(n) + 1 for n in re.findall(r"k == (\d+);", c["wpace"])] == [p["cols"], p["words_per_pass"],
+                                                                             p["words_per_pass"] + p["tail_words"]]
+        assert _number("NPASS", c["wpace"]) == p["n_pass"] == first["bound"]
     grp, d = module(s, "grp"), module(s, "drain")
     control, L = grp["params"].get("control", "nested"), grp["loops"]
     if control == "nested":

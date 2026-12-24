@@ -1,47 +1,102 @@
 #!/usr/bin/env python3
-"""A finished design beside AutoSA's: the time on the card and the four resources of the routed designs.
+"""A finished design beside AutoSA's: both on the card in one session, and the four resources of the routed designs.
 
     python src/compare/run.py designs/L128/5_results        # writes designs/L128/5_results/comparison.txt
 
-FactorFlow has chosen, and never sees this. The design passes when it is faster and uses no more of any resource.
-Exit code: 0 it passes, 1 it does not, 2 there is nothing to compare with.
+FactorFlow has chosen, and never sees this. Needs a booking of the card's host, like the card step: the two designs take
+turns, after a warm-up round that does not count, and every output is checked. The comparison answers two questions:
+
+    better overall   faster than AutoSA, with a smaller time x share of the board (FactorFlow's own objective)
+    the aim          as fast as AutoSA or faster, with no more LUT, registers, BRAM or DSP
+
+The memory channels are shown and count in the share, but not in the aim.
+
+Exit code: 0 better overall, 1 not, 2 there is nothing to compare with or the runs failed.
 """
 import pathlib
+import re
+import shlex
+import shutil
 import sys
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.append(str(ROOT / "FactorFlow"))            # the objective and the board: one definition, FactorFlow's
+import machine  # noqa: E402
 import steps  # noqa: E402
+from boards import get_board  # noqa: E402
+from card import run as card  # noqa: E402
 from compare import autosa  # noqa: E402
+from design_space import objective_of  # noqa: E402
 
-ROWS = (("time [ms]", "time_ms"), ("LUT", "lut"), ("registers", "ff"), ("BRAM", "bram"), ("DSP", "dsp"))
+RESOURCES = (("LUT", "lut"), ("registers", "ff"), ("BRAM", "bram"), ("DSP", "dsp"))
 
 
-def compare(record, other) -> tuple:
-    """-> (passes, the table and the verdict as text)."""
-    ours = {"time_ms": record["time_ms"], **record["routed"]["resources"]}
-    ratio = {name: ours[key] / other[key] for name, key in ROWS}
-    worse = [name for name, r in ratio.items() if r > 1 or (name == "time [ms]" and r == 1)]
+def autosa_run(folder) -> str:
+    """AutoSA's turn number $i; prints AUTOSA|number|verdict|time of its first kernel after loading, as for the design."""
+    f = shlex.quote(str(folder))
+    return f"""{f}/host_program {f}/kernel0.xclbin 10 > autosa$i.log 2>&1
+if grep -aq '^RESULT: EXACT' autosa$i.log; then verdict=exact; else verdict=wrong; fi
+echo "AUTOSA|$i|$verdict|$(grep -a '^first run' autosa$i.log | sed 's/.*= *//; s/ .*//')\""""
+
+
+def session(results, record, other) -> tuple:
+    """Both designs on the card, taking turns -> (our mean time, AutoSA's) in ms."""
+    source, theirs = results.parent / "4_bitstream", pathlib.Path(machine.fact("autosa")) / other["folder"]
+    for f in (source / "panda.xclbin", theirs / "host_program", theirs / "kernel0.xclbin"):
+        steps.need(f.is_file(), f"{f} is missing")
+    folder = steps.new_folder(results / "beside_autosa")
+    shutil.copyfile(source / "xrt.ini", folder / "xrt.ini")
+    code, out = card.ssh(card.script(folder, machine.fact("card", "xrt"), card.one_run(source, record["buffers"]), autosa_run(theirs)),
+                         timeout=3600)
+    ours = [(r["exact"], r["time_ms"]) for r in card.read_runs(out)]
+    his = [(verdict == "exact", float(ms)) for verdict, ms in re.findall(r"^AUTOSA\|\d+\|(\w+)\|([\d.]+)$", out, re.M)]
+    for name, runs in (("our design", ours), ("AutoSA", his)):
+        steps.need(len(runs) == card.RUNS + 1, f"{name}: {len(runs)} of {card.RUNS + 1} runs ended (logs in {folder}):\n{out[-800:]}")
+        steps.need(all(exact for exact, _ in runs), f"{name}: a run gave a wrong output (logs in {folder})")
+    return tuple(round(sum(ms for _, ms in runs[1:]) / card.RUNS, 4) for runs in (ours, his))
+
+
+def compare(record, other, times) -> tuple:
+    """-> (better overall, the table and the two answers as text)."""
+    ours = {"time_ms": times[0], **record["routed"]["resources"], "bundles": len(record["topology"]["axi"])}
+    his = {**other, "time_ms": times[1]}
+    board = get_board(record["board"]["name"])
+    score = [objective_of(d, d["time_ms"], board) for d in (ours, his)]
     show = lambda v: f"{v:,.4f}" if isinstance(v, float) and v < 100 else f"{v:,}"          # noqa: E731
+    row = lambda name, a, b: f"{name:<14}{show(a):>12}{show(b):>12}{a / b:>18.3f}"          # noqa: E731
+    more = [name for name, key in RESOURCES if ours[key] > his[key]]
+    better = ours["time_ms"] < his["time_ms"] and score[0]["score"] < score[1]["score"]
+    aim = ours["time_ms"] <= his["time_ms"] and not more
     lines = ["Layer:   " + ", ".join(f"{k} {v}" for k, v in record["layer"].items()),
-             f"Design:  {record['design']}, {len(record['runs']) - 1} exact runs on the card",
-             f"AutoSA:  {other['array']}, {other['clock_mhz']} MHz, measured in another session ({other['session']})", "",
-             f"{'':<12}{'design':>12}{'AutoSA':>12}{'design / AutoSA':>18}"]
-    lines += [f"{name:<12}{show(ours[key]):>12}{show(other[key]):>12}{ratio[name]:>18.3f}" for name, key in ROWS]
-    lines += ["", f"{1 / ratio['time [ms]']:.3f}x the speed. "
-              + (f"It does not pass: worse in {', '.join(worse)}." if worse else "It passes: faster, with no more of any resource.")]
+             f"Design:  {record['design']}, {record['kernel_mhz']} MHz",
+             f"AutoSA:  {other['array']}, {other['clock_mhz']} MHz",
+             f"Card:    one session, taking turns, {card.RUNS} runs each after a warm-up, every output exact", "",
+             f"{'':<14}{'design':>12}{'AutoSA':>12}{'design / AutoSA':>18}", row("time [ms]", ours["time_ms"], his["time_ms"])]
+    lines += [row(name, ours[key], his[key]) for name, key in RESOURCES]
+    lines.append(row("channels", ours["bundles"], his["bundles"]))
+    names = {**{key: name for name, key in RESOURCES}, "bundles": "channels"}
+    lines += [f"{'share of board':<14}" + "".join(f"{s['share']:>12.1%}" for s in score) + f"{score[0]['share'] / score[1]['share']:>18.3f}",
+              f"{'  set by':<14}" + "".join(f"{names[s['binding_resource']]:>12}" for s in score),
+              row("time x share", *(round(s["score"], 4) for s in score)), "",
+              f"Better overall: {'yes' if better else 'no'}. {his['time_ms'] / ours['time_ms']:.3f}x the speed, and "
+              f"{score[1]['score'] / score[0]['score']:.3f}x better in time x share.",
+              "The aim, as fast or faster with no more LUT, registers, BRAM or DSP: "
+              + ("reached." if aim else "not reached: " + ", ".join(
+                  ["slower"] * (ours["time_ms"] > his["time_ms"]) + ([f"more {', '.join(more)}"] if more else [])) + ".")]
     if record["kind"] != "choice":
         lines.append(f"This design is a {record['kind']}: a person pinned some of its parameters. It is not FactorFlow's result.")
-    return not worse, "\n".join(lines) + "\n"
+    return better, "\n".join(lines) + "\n"
 
 
 def step(folder):
     record = steps.read(folder / steps.RECORD)
     other = autosa.design_for(record["layer"])
-    steps.need(other, f"AutoSA has no measured design for the layer {record['layer']}")
-    passes, text = compare(record, other)
+    steps.need(other, f"AutoSA has no design for the layer {record['layer']}")
+    better, text = compare(record, other, session(folder, record, other))
     (folder / "comparison.txt").write_text(text)
     print(text, end="")
-    return 0 if passes else 1
+    return 0 if better else 1
 
 
 if __name__ == "__main__":

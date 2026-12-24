@@ -62,6 +62,17 @@ def test_the_layers_output_is_the_convolution_whatever_the_padding(name):
     assert {n: len(b) for n, b in bufs.items()} == {b["name"]: b["bytes"] for b in spec(name)["host_buffers"]}
 
 
+def test_every_writer_gets_its_share_of_the_columns():
+    d = {**read_spec.read(spec(SMALL[0]))["data"], "writers": 1}
+    _, (whole,), _ = layer_data.make(**d)
+    one = np.frombuffer(whole, "<f4").reshape(d["n_mb"], -1, d["cols"], 16)
+    bufs, parts, error = layer_data.make(**{**d, "writers": 2})
+    half = d["cols"] // 2
+    for k, part in enumerate(parts):
+        assert np.array_equal(np.frombuffer(part, "<f4").reshape(d["n_mb"], -1, half, 16), one[:, :, k * half:(k + 1) * half])
+    assert error < 1e-3 and [len(b) for b in list(bufs.values())[-2:]] == [len(p) for p in parts]
+
+
 @pytest.mark.parametrize("name", SMALL)
 def test_the_feeders_find_their_pixels_and_weights(name):
     """Read the buffers the way the hardware does: buf[slot * H * WD + (p + r) * WD + q + s] of an activation feeder,

@@ -36,15 +36,19 @@ def c_code(*, groups, cols, n_pass, line, line_count, feeders) -> str:
 
 
 def pacer_c_code(*, cols, n_pass, words_per_pass, tail_words) -> str:
-    """The pacer's C."""
-    zeros = words_per_pass - cols
+    """The pacer's C. Its loops write a word every one or two cycles and take two cycles to come round, so a pass is never
+    slower than the compute group, which takes a word every two cycles. Their size doesn't depend on the pass."""
     end = words_per_pass + tail_words
-    C = ["/* wpace: one row group's weights -> the flow grp's w port, one word a position pair:",
-         f"   {cols} weight words, then {zeros} zeros a pass; {end} zeros at the end. */",
-         f"#define NPASS {n_pass}", "typedef unsigned _BitInt(512) beat_t;",
-         "#pragma HLS interface port = w mode = fifo depth = 32", "#pragma HLS interface port = o mode = fifo depth = 32",
-         "void top_level(volatile beat_t *w, volatile beat_t *o)", "{",
-         "    #pragma GCC nounroll", "    for (int ps = 0; ps < NPASS; ps++) {"]
-    C += ["        o[0] = w[0];"] * cols + ["        o[0] = 0;"] * zeros
-    C += ["    }", "    #pragma GCC nounroll", f"    for (int t = 0; t < {end}; t++) o[0] = 0;", "}"]
-    return "\n".join(C) + "\n"
+    count = "int last = k == {}; k++; n++; if (last) break;".format
+    return "\n".join([
+        "/* wpace: one row group's weights -> the flow grp's w port, one word a position pair:",
+        f"   {cols} weight words, then {words_per_pass - cols} zeros a pass; {end} zeros at the end. */",
+        f"#define NPASS {n_pass}", "typedef unsigned _BitInt(512) beat_t;",
+        "#pragma HLS interface port = w mode = fifo depth = 32", "#pragma HLS interface port = o mode = fifo depth = 32",
+        "void top_level(beat_t *w, beat_t *o)", "{",
+        "    int n = 0, k = 0, ps = 0;   /* words written, words of the pass, passes */",
+        "    #pragma GCC nounroll", "    for (;;) {",
+        "        #pragma GCC nounroll", f"        for (;;) {{ o[n] = w[n]; {count(cols - 1)} }}",
+        "        #pragma GCC nounroll", f"        for (;;) {{ o[n] = 0; {count(words_per_pass - 1)} }}",
+        "        k = 0; ps++;", "        if (ps == NPASS) break;", "    }",
+        "    #pragma GCC nounroll", f"    for (;;) {{ o[n] = 0; {count(end - 1)} }}", "}"]) + "\n"

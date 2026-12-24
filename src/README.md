@@ -19,11 +19,11 @@ python src/compare/run.py     designs/L128/5_results       # writes designs/L128
 | `bambu/` | compiles every module with Bambu 2024.10, applies the rewrites of its Verilog, joins the modules with FIFOs, inserts the Xilinx floating-point cores, and simulates the small kernel in Verilator and in xsim | Bambu fails, or one output bit is wrong |
 | `vitis/` | packages the kernel and builds the bitstream with FactorFlow's clock and floorplan (8 to 16 hours). `STATUS` says what it is doing | the build fails, or the routed kernel doesn't reach the clock |
 | `card/` | runs the bitstream five times, after a warm-up run, and compares the whole memory after each | the card is unreachable, or one byte is wrong |
-| `compare/` | puts the time and the four routed resources beside AutoSA's. No other step may read this folder | there is no AutoSA design for the layer |
+| `compare/` | runs the design and AutoSA's on the card in turns, and compares the time and the four routed resources. No other step may read this folder | there is no AutoSA design for the layer, or a run on the card fails |
 
 Every folder ends with a `design.json`: what the next step needs, and what was measured so far. It is written last, so a
 folder without one is unfinished and the next step refuses it. A step ends with code 0 when it succeeded, 2 when it
-refused (it prints the reason), and 1 when it crashed. The comparison ends with 1 when the design doesn't pass.
+refused (it prints the reason), and 1 when it crashed. The comparison ends with 1 when the design isn't better overall.
 
 A design with parameters pinned by hand (`FactorFlow/diagnose.py`) goes through the same steps. It stays marked as a
 `diagnostic` up to the comparison.
@@ -31,7 +31,7 @@ A design with parameters pinned by hand (`FactorFlow/diagnose.py`) goes through 
 ## This machine
 
 Copy `machine.example.json` to `machine.json` and fill in where the tools are, how many jobs may run, and the card's
-host. No other file holds a path. The tools are Bambu 2024.10, Verilator 4, Vivado and Vitis 2024.2, and XRT.
+host, and the folder with AutoSA's designs. No other file holds a path. The tools are Bambu 2024.10, Verilator 4, Vivado and Vitis 2024.2, and XRT.
 
 The Vitis step runs for hours. It survives a closed terminal, but it stops with the machine:
 
