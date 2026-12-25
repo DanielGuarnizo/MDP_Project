@@ -53,8 +53,9 @@ def _iterations(loops) -> int:
     return n
 
 
-@pytest.mark.parametrize("name", SPECS)
+@pytest.mark.parametrize("name", [n for n in SPECS if "loops" in spec(n)["modules"][0]])
 def test_the_loops_have_the_specified_bounds(name):
+    """On the specifications that still listed the loops; since then FactorFlow states only the parameters they follow from."""
     s = spec(name)
     c = {n: m["c"] for n, m in read_spec.read(s)["modules"].items()}
     for kind, var in (("wfeed", "pass"), ("merge", "main"), ("writer", "main")):
@@ -100,6 +101,15 @@ def test_the_groups_compute_what_the_mapping_gives_them(name):
     data = read_spec.read(s)["data"]
     assert data["group_pairs"] == want
     assert (data["cols"], data["n_mb"]) == (f["SACols"].get("M", 1), f["DRAM"].get("M", 1))
+
+
+def test_the_writer_and_the_feeder_follow_the_specification():
+    s = spec("flow_small")
+    module(s, "writer")["params"].update(cache=module(s, "writer")["params"]["cache"].replace("outstanding=16", "outstanding=32"))
+    module(s, "afeed")["params"].update(memory="parity", line_count=1, line=8)
+    c = {n: m["c"] for n, m in read_spec.read(s)["modules"].items()}
+    assert "num_write_outstanding = 32" in c["writer"] and "line_count=1 line_size=8" in c["afeed"]
+    assert "aligned(64)" in c["afeed"] and "even[" in c["afeed"] and "buf2" not in c["afeed"]
 
 
 # ---------------------------------------------------------------- refusals

@@ -50,7 +50,7 @@ def results(tmp_path, monkeypatch):
 
 
 def _card(monkeypatch, wrong=None, rounds=6):
-    out = "".join(f"RUN|{i}|exact|0|{9.9 if i == 0 else 3.0}|100\nAUTOSA|{i}|{'wrong' if i == wrong else 'exact'}|{9.9 if i == 0 else 3.3}\n"
+    out = "".join(f"RUN|{i}|exact|0|{9.9 if i == 0 else 3.0}|100|2.9\nAUTOSA|{i}|{'wrong' if i == wrong else 'exact'}|{9.9 if i == 0 else 3.3}|3.25\n"
                   for i in range(rounds))
     monkeypatch.setattr(run.card, "ssh", lambda command, timeout=0: (0, out))
 
@@ -59,7 +59,7 @@ def test_both_designs_are_timed_in_one_session_without_the_warm_up(results, monk
     _card(monkeypatch)
     assert run.step(results) == 0
     text = (results / "comparison.txt").read_text()
-    assert text == capsys.readouterr().out and "1.100x the speed" in text
+    assert text == capsys.readouterr().out and "1.100x the speed" in text and "repeated          2.9000      3.2500" in text
 
 
 @pytest.mark.parametrize("change, why", [(dict(wrong=2), "AutoSA: a run gave a wrong output"), (dict(rounds=4), "4 of 6 runs ended")])

@@ -2,6 +2,8 @@
 the rewrites its Verilog gets, the links between the modules, and the layout of the layer's data.
 
 Nothing is decided here. Every number is read from the specification, and each module kind has one template."""
+import re
+
 from steps import need
 
 from generator import activation_feeder, compute_group, drain, output, weight_feeder
@@ -51,7 +53,8 @@ def _c_code(kind, m, spec, kinds) -> dict:
             out[v["module"]] = (activation_feeder.c_code(
                 P=p["P"], Q=p["Q"], R=p["R"], S=p["S"], n_mb=p["n_mb"], K=p["K"], tail_positions=p["tail_positions"],
                 masters=p["masters"], line=p["line"], pairs=[tuple(x) for x in users[0]["pairs"]],
-                linear_positions=p.get("linear_positions", 0), flow="lead_words" in p), p, [])
+                linear_positions=p.get("linear_positions", 0), flow="lead_words" in p, line_count=p.get("line_count", 4),
+                memory=p.get("memory", "unaligned")), p, [])
         return out
     if kind == "grp":
         control = p.get("control", "nested")
@@ -80,7 +83,8 @@ def _c_code(kind, m, spec, kinds) -> dict:
          "wpace": lambda: weight_feeder.pacer_c_code(cols=p["cols"], n_pass=p["n_pass"], words_per_pass=p["words_per_pass"],
                                                      tail_words=p["tail_words"]),
          "merge": lambda: output.merge_c_code(cols=p["inputs"], n_mb=d["n_mb"], positions=16 * d["output_beats_per_group"]),
-         "writer": lambda: output.writer_c_code(cols=kinds["merge"]["params"]["inputs"], beats=p["beats"])}[kind]()
+         "writer": lambda: output.writer_c_code(cols=kinds["merge"]["params"]["inputs"], beats=p["beats"], step=p["beats_per_iteration"],
+                                               outstanding=int(re.search(r"num_write_outstanding=(\d+)", p["cache"]).group(1)))}[kind]()
     return {kind: (c, p, [])}
 
 

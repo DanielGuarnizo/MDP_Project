@@ -51,17 +51,16 @@ module panda (
   always @(posedge ap_clk) ap_start_q <= ap_start_lvl;
   wire start_port_pulse = ap_start_lvl & ~ap_start_q;
 
-  // ap_ready one cycle later: the job was accepted
-  reg  ap_ready_r;
-  always @(posedge ap_clk) ap_ready_r <= start_port_pulse;
-  assign ap_ready = ap_ready_r;
+  // Ready for the next start only at the end: XRT starts a queued run as soon as it reads ap_ready, and a start in the
+  // middle of a run clears the flags that tell its end
+  assign ap_ready = sig_done;
   assign ap_done  = sig_done;
 
   top_level_translator translator (
     .ap_clk(ap_clk),
     .ap_rst_n(ap_rst_n),
     .ap_done(sig_done),
-    .ap_ready(start_port_pulse),
+    .ap_ready(sig_done),
     .ap_start(ap_start_lvl),
 {pin([f"s_axi_control_{n}" for _, _, n in CONTROL] + drams)}
   );

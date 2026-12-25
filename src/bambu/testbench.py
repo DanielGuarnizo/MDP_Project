@@ -59,7 +59,7 @@ def write(folder, kernel, data, bundles, outputs=1):
             wrong = wrong + 1;
             if (wrong <= 8) $display("MISMATCH buffer {k} word %0d: %h, expected %h", i, memory{k}.mem[i], golden{k}[i]);
           end""" for k in range(first, bundles))
-    V.append(f"""  // done_port is a one-cycle pulse. The memory still takes the last write responses after it: wait 200 cycles.
+    V.append(f"""  // done_port is a one-cycle pulse. The memory still takes the last writes after it: wait 1,000 cycles.
 {golden}
   reg finished = 0;
   integer cycles = 0, idle = 0, after = 0, wrong = 0, i;
@@ -75,7 +75,7 @@ def write(folder, kernel, data, bundles, outputs=1):
       end
     end else begin
       after <= after + 1;
-      if (after == 200) begin
+      if (after == 1000) begin
 {compare}
 {report}
         $display("RESULT words=%0d wrong=%0d cycles=%0d", WORDS, wrong, cycles);

@@ -13,7 +13,7 @@ from tests.results.builds import BUILDS
 # FactorFlow doesn't model Bambu 2026.11, nor the controllers from before the one-hot rewrite (their LUTs and their clock)
 MODELLED = [b for b in BUILDS if b.point["release"] == "2024.10"]
 RESOURCES = {"lut": 0.05, "ff": 0.05, "bram": 0.05, "dsp": 0.05}
-CYCLES, CLOCK = 0.10, 0.10
+CYCLES, CLOCK = 0.05, 0.10
 
 
 def error(predicted, measured):
@@ -46,6 +46,14 @@ def text(x, form="{:+.1%}"):
 # explained. L512flow: a fault of our synthesis, since corrected (src/vitis/floorplan.py, whole()), and not one of the model.
 # L64flow: synthesis put the delay line of one drain of 13 in flip-flops, the others in LUTs.
 UNEXPLAINED = {("g8c4free", "clock"), ("L512flow", "clock"), ("L64flow", "ff")}
+
+
+@pytest.mark.parametrize("b", [b for b in MODELLED if b.kernel_us], ids=lambda b: b.name)
+def test_the_kernels_own_time(b):
+    """Without the host: the law of the cycles against the kernel's control registers."""
+    p, wl, mhz = {k: v for k, v in b.point.items() if k != "release"}, dict(zip("MCPQRS", b.layer)), b.card[0]
+    c = cost.core(p, wl, mhz)
+    assert (c["n_main"] + cost.tail(p, wl, c)) / mhz == pytest.approx(b.kernel_us, rel=0.01)
 
 
 def test_the_error_of_every_prediction():

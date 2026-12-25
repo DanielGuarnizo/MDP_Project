@@ -63,7 +63,7 @@ def test_the_feeders_rate_goes_through_its_measurements(k, rate):
 @pytest.mark.parametrize("cols, W, measured", [(4, 16, 15_382), (4, 8, 15_382), (8, 16, 10_028)])
 def test_kernels_that_the_activation_feeder_paces(cols, W, measured):
     p = dict(BASE, groups=2, cols=cols, block_W=W, wline=4, p_w=2, grp_ctrl="nd")
-    assert K.simulated_cycles(p, L(16, 32, 16, 16, 3, 3), 21) == pytest.approx(measured, rel=0.011)
+    assert K.simulated_cycles(p, L(16, 32, 16, 16, 3, 3), 21) == pytest.approx(measured, abs=240), "all but the start of the pipelines"
 
 
 def test_linear_positions_remove_the_padding():
@@ -124,17 +124,62 @@ def test_the_narrow_words_of_a_drain_by_its_inputs():
         assert got == pytest.approx([word - 2, word - 2, word, word, word + 2])
 
 
+def test_a_writer_waits_for_its_loop_or_for_the_memory():
+    """The writer simulated alone: cycles a beat by (beats an iteration, writes it leaves unconfirmed, the memory's latency)."""
+    alone = {(8, 16, 0): 2.24, (8, 16, 30): 2.24, (8, 16, 40): 2.80, (8, 16, 46): 3.17, (8, 16, 60): 4.04, (8, 16, 100): 6.53,
+             (4, 16, 30): 2.49, (4, 16, 46): 3.18, (2, 16, 40): 2.99, (2, 16, 60): 4.06, (1, 16, 46): 4.00,
+             (8, 32, 57): 2.24, (8, 32, 100): 3.25}
+    for (step, writes, latency), measured in alone.items():
+        assert K.write_cycles(dict(write_outstanding=writes), 1024 + step % 8, latency) == pytest.approx(measured, rel=0.03)
+
+
 def test_the_output_tail():
     """Written after the passes: every output beat of a column costs the same; during them: only what the last pass
-    does not cover, once while the FIFOs hold a group's outputs and for every group beyond that."""
+    does not cover."""
     after, during = K.predict(BASE, L128, 100), K.predict(dict(BASE, stream_last=True), L128, 100)
-    assert after["n_tail"] == pytest.approx(16 * 8 * 49 * K.WRITE_CYCLES)
-    assert during["n_tail"] == pytest.approx(16 * max(0, 8 * 49 * K.WRITE_CYCLES - during["pass_t"]))
-    small = K.predict(dict(BASE, stream_last=True), R1, 100)
-    assert small["n_tail"] == pytest.approx(max(0, 8 * 4 * K.WRITE_CYCLES - small["pass_t"]))
+    each = K.write_cycles(BASE, 16 * 8 * 49, after["t_write"])
+    assert after["n_tail"] == pytest.approx(16 * 8 * 49 * each)
+    assert during["n_tail"] == pytest.approx(max(0, 8 * 49 * each - during["pass_t"])), "the FIFOs hold what the other groups leave"
     chained = K.predict(dict(BASE, grp_ctrl="nd", reduce="chain"), R1, 100)
-    assert chained["n_tail"] == pytest.approx(8 * 8 * 4 * K.WRITE_CYCLES + 20 + 2 * (19 + 12))
+    assert chained["n_tail"] == pytest.approx(8 * 8 * 4 * each + 20 + 2 * (19 + 12))
 
+
+# the flow's feeder with aligned memories, alone, 3,364 pixels: {(form, ports, beats of a request): (LUT, registers, block
+# RAM, cycles of the load at a memory latency of 29)}
+FLOW_FEEDER = {("copies", 1, 1): (1_741, 3_043, 114, 114_388), ("copies", 1, 4): (2_285, 7_185, 114, 41_221),
+               ("copies", 1, 16): (4_117, 19_514, 114, 20_443), ("copies", 1, 32): (7_017, 35_945, 114, 16_994),
+               ("copies", 2, 4): (2_922, 11_870, 114, 20_635), ("copies", 2, 16): (6_622, 36_528, 114, 10_252),
+               ("parity", 1, 4): (4_344, 9_728, 57, 39_539), ("parity", 1, 16): (6_199, 22_057, 57, 18_761),
+               ("parity", 2, 4): (4_883, 13_913, 57, 20_635), ("parity", 2, 16): (8_583, 38_571, 57, 10_252)}
+
+
+@pytest.mark.parametrize("form, measured", FLOW_FEEDER.items(), ids=str)
+def test_the_flows_feeder(form, measured):
+    memory, ports, line = form
+    p = dict(FLOW, groups=4, cols=8, wline=1, wline_count=4, p_w=1, masters_per_afeed=ports, line=line, afeed_memory=memory)
+    lut, dsp, bram, ff = K.module_sizes(p, L64)["afeed"]
+    assert (dsp, bram) == (0, measured[2]) and lut == pytest.approx(measured[0], rel=0.05) and ff == pytest.approx(measured[1], rel=0.03)
+    load = K.core(p, L64, 29 / (K.ROUND_LATENCY_NS * 1e-3))["n_load"]
+    assert load == pytest.approx(measured[3], rel=0.01), "the first word leaves some 60 cycles after the load"
+
+
+def test_the_memory_of_whole_words():
+    assert [K.word_bram(n) for n in (324, 648, 1_024, 1_800, 3_364, 5_000)] == [14.5, 14.5, 14.5, 28.5, 57, 114]
+
+
+# whole flow kernels simulated: columns and output ports, output channels, (read latency, write latency): cycles
+KERNELS = {(13, 1, 52): {(21, 0): 39_388, (100, 0): 118_692, (29, 29): 42_325, (29, 57): 43_211, (29, 100): 44_931},
+           (8, 2, 24): {(21, 0): 31_514, (100, 0): 66_796, (29, 29): 33_343, (29, 57): 33_371, (29, 100): 33_808}}
+
+
+@pytest.mark.parametrize("shape, runs", KERNELS.items(), ids=str)
+def test_flow_kernels_with_a_memory_that_confirms_writes_late(shape, runs):
+    cols, ports, M = shape
+    p = dict(FLOW, groups=2, cols=cols, line=4, wline=1, wline_count=4, masters_per_afeed=1, p_w=1, p_out=ports)
+    wl = L(M, 32, 28, 28, 3, 3)
+    for (read, write), measured in runs.items():
+        c = dict(K.core(p, wl, read / (K.ROUND_LATENCY_NS * 1e-3)), t_write=write)
+        assert c["n_main"] + K.tail(p, wl, c) == pytest.approx(measured, rel=0.026)
 
 # ------------------------------------------------------------------ resources
 def test_the_modules_against_their_synthesis():
@@ -188,21 +233,24 @@ def test_the_clock_follows_the_levels_of_the_adder_loop():
     merged = dict(nd, grp_coalesce=True, grp_zero_reset=True, drain_body="lean")
     assert [K.mux_levels(p) for p in (nd, merged, FLOW)] == [{"group": 2, "drain": 3}, {"group": 1, "drain": 2}, {"group": 0, "drain": 0}]
     periods = [1000 / K.clock_of(p, L128) for p in (nd, merged, FLOW)]
-    assert periods == pytest.approx([7.52 + 2 * 0.85 + 0.75, 7.52 + 0.85 + 0.75, 7.52 + 0.75])
+    assert periods == pytest.approx([7.52 + 2 * 0.85 + 0.52, 7.52 + 0.85 + 0.52, 7.52 + 0.52])
     assert K.clock_of(dict(nd, pe="bambu"), L128) < K.clock_of(nd, L128)
-    assert [K.asked_mhz(p, L128) for p in (nd, merged, FLOW)] == [90, 100, 110], "the step still reached if the law is wrong by its error"
+    assert [K.asked_mhz(p, L128) for p in (nd, merged, FLOW)] == [95, 105, 115], "the step still reached if the law is wrong by its error"
 
 
-def test_the_array_waits_for_the_outputs_its_ports_cannot_write_in_a_pass():
-    """After every group of output channels but the last, which is in the tail anyway; nothing when the FIFOs hold them."""
-    p = dict(FLOW, cols=8)
-    c, group = K.core(p, L128, 100), 8 * 49 * K.WRITE_CYCLES
-    assert group > c["pass_t"] > group / 2
-    tails = [K.tail(dict(p, p_out=n), L128, c) for n in (1, 2)]
-    assert tails[0] - tails[1] == pytest.approx((c["n_mb"] - 1) * (group - c["pass_t"]) + group / 2)
-    small = dict(L128, P=14, Q=14)
-    c = K.core(p, small, 100)
-    assert K.tail(p, small, c) - K.tail(dict(p, p_out=2), small, c) == pytest.approx(8 * c["out_beats"] * K.WRITE_CYCLES / 2)
+def test_the_array_waits_for_the_outputs_its_ports_cannot_write():
+    """After every group of output channels but the last, whose writes are in the tail anyway: for what the FIFOs can't hold
+    beyond the last pass, or because the port needs longer for a group than its passes take."""
+    p = dict(FLOW, cols=32, write_outstanding=16)
+    c = K.core(p, L128, 100)
+    each = K.write_cycles(p, 128 * 49, c["t_write"])
+    group, held = 32 * 49 * each, 32 * 32 * each
+    assert group - held > c["pass_t"] and group < c["ppg"] * c["pass_t"]
+    tails = [K.tail(dict(p, p_out=n), L128, c) for n in (1, 4)]
+    assert tails[0] - tails[1] == pytest.approx((c["n_mb"] - 1) * (group - held - c["pass_t"]) + 3 / 4 * group)
+    crowded = dict(c, ppg=1)
+    assert K.tail(p, L128, crowded) - K.tail(p, L128, c) == pytest.approx((c["n_mb"] - 1) * held), "the port writes without a pause"
+    assert K.tail(dict(p, write_outstanding=32), L128, c) < tails[0]
 
 
 def test_an_output_port_costs_a_merge_a_writer_and_a_channel():

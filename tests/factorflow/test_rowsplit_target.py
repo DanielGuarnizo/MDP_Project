@@ -72,6 +72,21 @@ def test_what_the_generator_can_write_is_legal(wl, p):
     assert T.legal(p, wl) is None
 
 
+@pytest.mark.parametrize("Q, S", itertools.product((4, 5, 7, 8), (1, 2, 3, 5)))
+def test_two_banks_serve_every_pair_of_pixels_whose_addresses_differ_in_parity(Q, S):
+    """The pairs of the linear positions, at their addresses in rows of Q + S - 1 pixels."""
+    at = lambda n: n // Q * (Q + S - 1) + n % Q                                              # noqa: E731
+    split = all((at(n) + at(n + 1)) % 2 for n in range(0, 6 * Q, 2))
+    p, wl = dict(FLOW, afeed_memory="parity", groups=1), L(64, 64, 8, Q, 3, S)
+    assert (T.legal(p, wl) is None) == split and T.legal(dict(p, afeed_memory="copies"), wl) is None
+
+
+def test_the_feeders_memory_and_its_requests():
+    assert "unaligned" not in [v["afeed_memory"] for v in T.axes_of(FLOW, T.params(L128), L128)[0]], "worse in every way"
+    assert "4 lines" in T.legal(dict(FLOW, line=8), L128) and T.legal(dict(FLOW, line=8, afeed_memory="copies"), L128) is None
+    assert "afeed_memory" in T.legal(dict(ND, afeed_memory="copies"), L128)
+
+
 def test_the_space_offers_only_values_a_point_can_have():
     for wl in (L64, L128, L512, L(24, 32, 14, 10, 5, 1)):
         space = T.params(wl)

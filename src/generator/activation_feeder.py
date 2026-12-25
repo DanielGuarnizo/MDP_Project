@@ -22,9 +22,11 @@ def local_pairs(pairs) -> list:
     return [(slot[c], r, s) for c, r, s in pairs]
 
 
-def c_code(*, P, Q, R, S, n_mb, K, tail_positions, masters, line, pairs, linear_positions=0, flow=False) -> str:
+def c_code(*, P, Q, R, S, n_mb, K, tail_positions, masters, line, pairs, linear_positions=0, flow=False, line_count=4,
+           memory="unaligned") -> str:
     """The C of the feeder. n_mb: times the stream is replayed (groups of output channels); K: positions an
-    iteration; tail_positions: dummy positions after the stream; line: beats of the loader's cache line (1: none)."""
+    iteration; tail_positions: dummy positions after the stream; line: beats of the loader's cache line (1: none), of which
+    every port has line_count; memory: how the flow's feeder keeps the pixels it reads two at a time (see _flow_stream)."""
     NC, M = linear_positions, masters
     rows = -(-NC // Q) if NC else P                 # output rows the stream touches
     H, WD = rows + R - 1, Q + S - 1
@@ -36,9 +38,11 @@ def c_code(*, P, Q, R, S, n_mb, K, tail_positions, masters, line, pairs, linear_
     base = [sl * NRAW + r * WD + s for sl, r, s in local]
     ports = [x for m in range(M) for x in
              ([f"#pragma HLS interface port = d{m} mode = m_axi offset = direct bundle = gmem{m}"]
-              + ([f"#pragma HLS cache bundle = gmem{m} line_count=4 line_size={line} bus_size = 512 ways = 1"]
+              + ([f"#pragma HLS cache bundle = gmem{m} line_count={line_count} line_size={line} bus_size = 512 ways = 1"]
                  if line > 1 else []))] + ["#pragma HLS interface port = o mode = fifo depth = 32"]
-    types = ["typedef unsigned _BitInt(512) beat_t;", "typedef unsigned _BitInt(1024) obeat_t;"]
+    # a type of 8-byte alignment gets memories made for unaligned words: twice the block RAM, and shifters on every read
+    aligned = " __attribute__((aligned(64)))" if memory != "unaligned" else ""
+    types = [f"typedef unsigned _BitInt(512) beat_t{aligned};", "typedef unsigned _BitInt(1024) obeat_t;"]
     masters_c = ", ".join(f"beat_t *d{m}" for m in range(M))
 
     def load(copies):
@@ -54,8 +58,11 @@ def c_code(*, P, Q, R, S, n_mb, K, tail_positions, masters, line, pairs, linear_
                 "/* pass j of an M-group: the window of pair j = (slot, r, s) starts at buf[BASE[j]] */",
                 "static const int BASE[NPG] = {" + ", ".join(map(str, base)) + "};",
                 f"void top_level({masters_c}, obeat_t *restrict o)", "{",
-                "    static beat_t buf[NRAW], buf2[NRAW];   /* two copies: the even and the odd position of a pair */"]
-        return "\n".join(head + load(("buf", "buf2")) + _flow_stream(Q, WD, NC, n_pass, tail_positions, base) + ["}"]) + "\n"
+                "    static beat_t buf[NRAW], buf2[NRAW];   /* two copies: the even and the odd position of a pair */"
+                if memory != "parity" else
+                "    static beat_t even[(NRAW + 1) / 2], odd[(NRAW + 1) / 2];   /* the pixels of even and of odd address */"]
+        fill = load(("buf", "buf2")) if memory != "parity" else _fill_by_parity(M)
+        return "\n".join(head + fill + _flow_stream(Q, WD, NC, n_pass, tail_positions, base, memory) + ["}"]) + "\n"
 
     regular = local == [(sl, r, s) for sl in range(slots) for r in range(R) for s in range(S)]
     n_beat = n_pass * (NC or P * Q)
@@ -145,10 +152,25 @@ def _push(offsets, address, index) -> list:
         + [f"          o[ix / 2 + {j // 2}] = (obeat_t)b{j} | ((obeat_t)b{j + 1} << 512);" for j in range(0, n, 2)]
 
 
-def _flow_stream(Q, WD, NC, n_pass, tail_positions, base) -> list:
+def _fill_by_parity(M) -> list:
+    """Load the raw beats, an even number an iteration: the pixels of even address into one memory, the others into the
+    other."""
+    n = max(M, 2)
+    return ["    #pragma GCC nounroll", f"    for (int k = 0; k < NRAW / {n}; k++) {{"] \
+        + [f"        beat_t r{m} = d{m % M}[k * {n // M} + {m // M}];" for m in range(n)] \
+        + [f"        {('even', 'odd')[m % 2]}[k * {n // 2} + {m // 2}] = r{m};" for m in range(n)] + ["    }"] \
+        + (["#if NRAW % 2", "    even[NRAW / 2] = d0[NRAW - 1];", "#endif"] if M == 1 else [])
+
+
+def _flow_stream(Q, WD, NC, n_pass, tail_positions, base, memory) -> list:
     """The dummy pass, the stream and the tail in one loop. An iteration pushes the two pairs the iteration before
     read and reads the next two. Four (address, column) counters walk the row-major positions four at a time and
-    step over a pass's end into the next pair's window."""
+    step over a pass's end into the next pair's window.
+
+    A memory gives one pixel a cycle and a pair needs two. "copies" (and "unaligned", the same with a type that doesn't
+    state its alignment): two memories, each with every pixel. "parity": one address of a pair is even and the other odd, as
+    they differ by 1 in a row and by S across its end, so each memory holds half of them, and the two are swapped. It can't
+    serve a pair across the end of a row when S is even (Q odd)."""
     words = (n_pass + 1) * (NC // 2) + tail_positions // 2
 
     def walk(k):
@@ -165,6 +187,8 @@ def _flow_stream(Q, WD, NC, n_pass, tail_positions, base) -> list:
             "    #pragma GCC nounroll",
             f"    for (int t = 0; t < {words // 2}; t++) {{   /* push the 2 pairs read before, read the next 2 */"] \
         + [f"        o[t * 2 + {k}] = (obeat_t)r{2 * k} | ((obeat_t)r{2 * k + 1} << 512);" for k in range(2)] \
-        + ["        r0 = buf[x0]; r1 = buf2[x1]; r2 = buf[x2]; r3 = buf2[x3];"] + [walk(k) for k in range(4)] \
+        + (["        r0 = buf[x0]; r1 = buf2[x1]; r2 = buf[x2]; r3 = buf2[x3];"] if memory != "parity" else [
+            f"        {{ int s = x{a} & 1; beat_t e = even[(s ? x{b} : x{a}) >> 1], d = odd[(s ? x{a} : x{b}) >> 1]; "
+            f"r{a} = s ? d : e; r{b} = s ? e : d; }}" for a, b in ((0, 1), (2, 3))]) + [walk(k) for k in range(4)] \
         + [f"        w = n >= {NC - 4}; n = w ? n - {NC - 4} : n + 4;",
            "        nx = BASE[j]; j = !w ? j : j == NPG - 1 ? 0 : j + 1;", "    }"]

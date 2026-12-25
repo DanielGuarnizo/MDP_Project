@@ -47,14 +47,14 @@ def find_card(text):
 
 
 def one_run(bitstream, buffers) -> str:
-    """Run number $i on the card's host; prints RUN|number|verdict|exit code|kernel time|clock."""
+    """Run number $i on the card's host; prints RUN|number|verdict|exit code|kernel time|clock|mean time of the repeated runs."""
     b = shlex.quote(str(bitstream))
     same = " && ".join(f"cmp -s output/{x}.bin {b}/input_data/golden_{x}.bin" for x in buffers)
     field = lambda name: f"$(grep '{name}' run$i.log | sed 's/.*: *//; s/ .*//')"           # noqa: E731
     return f"""rm -rf output; mkdir output
 {b}/host_program {b}/panda.xclbin {b}/accel_config.json {b}/input_data output > run$i.log 2>&1; code=$?
 if {same}; then verdict=exact; else verdict=wrong; fi
-echo "RUN|$i|$verdict|$code|{field('Kernel execution')}|{field('DATA_CLK achieved')}\""""
+echo "RUN|$i|$verdict|$code|{field('Kernel execution')}|{field('DATA_CLK achieved')}|{field('Kernel repeated')}\""""
 
 
 def script(results, xrt, *runs) -> str:
@@ -66,8 +66,9 @@ def script(results, xrt, *runs) -> str:
 def read_runs(text) -> list:
     """The RUN lines -> the runs, the warm-up first."""
     number = lambda s: float(s) if re.fullmatch(r"[\d.]+", s) else None                     # noqa: E731
-    return [{"run": int(i), "exact": verdict == "exact" and code == "0", "time_ms": number(ms), "clock_mhz": number(mhz)}
-            for i, verdict, code, ms, mhz in re.findall(r"^RUN\|(\d+)\|(\w+)\|(\d+)\|([^|]*)\|(.*)$", text, re.M)]
+    return [{"run": int(i), "exact": verdict == "exact" and code == "0", "time_ms": number(ms), "clock_mhz": number(mhz),
+             "repeated_ms": number(again or "")}
+            for i, verdict, code, ms, mhz, again in re.findall(r"^RUN\|(\d+)\|(\w+)\|(\d+)\|([^|]*)\|([^|\n]*)(?:\|(.*))?$", text, re.M)]
 
 
 def step(source, folder):

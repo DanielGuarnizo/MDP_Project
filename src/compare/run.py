@@ -33,15 +33,17 @@ RESOURCES = (("LUT", "lut"), ("registers", "ff"), ("BRAM", "bram"), ("DSP", "dsp
 
 
 def autosa_run(folder) -> str:
-    """AutoSA's turn number $i; prints AUTOSA|number|verdict|time of its first kernel after loading, as for the design."""
+    """AutoSA's turn number $i; prints AUTOSA|number|verdict|time of its first kernel after loading, as for the
+    design|mean time of the kernels after it."""
     f = shlex.quote(str(folder))
     return f"""{f}/host_program {f}/kernel0.xclbin 10 > autosa$i.log 2>&1
 if grep -aq '^RESULT: EXACT' autosa$i.log; then verdict=exact; else verdict=wrong; fi
-echo "AUTOSA|$i|$verdict|$(grep -a '^first run' autosa$i.log | sed 's/.*= *//; s/ .*//')\""""
+echo "AUTOSA|$i|$verdict|$(grep -a '^first run' autosa$i.log | sed 's/.*= *//; s/ .*//')|\
+$(grep -a '^kernel time' autosa$i.log | sed 's/.*) = *//; s/ .*//')\""""
 
 
 def session(results, record, other) -> tuple:
-    """Both designs on the card, taking turns -> (our mean time, AutoSA's) in ms."""
+    """Both designs on the card, taking turns -> (our mean time, AutoSA's) in ms, then the same of the repeated kernels."""
     source, theirs = results.parent / "4_bitstream", pathlib.Path(machine.fact("autosa")) / other["folder"]
     for f in (source / "panda.xclbin", theirs / "host_program", theirs / "kernel0.xclbin"):
         steps.need(f.is_file(), f"{f} is missing")
@@ -49,16 +51,18 @@ def session(results, record, other) -> tuple:
     shutil.copyfile(source / "xrt.ini", folder / "xrt.ini")
     code, out = card.ssh(card.script(folder, machine.fact("card", "xrt"), card.one_run(source, record["buffers"]), autosa_run(theirs)),
                          timeout=3600)
-    ours = [(r["exact"], r["time_ms"]) for r in card.read_runs(out)]
-    his = [(verdict == "exact", float(ms)) for verdict, ms in re.findall(r"^AUTOSA\|\d+\|(\w+)\|([\d.]+)$", out, re.M)]
+    ours = [(r["exact"], r["time_ms"], r["repeated_ms"]) for r in card.read_runs(out)]
+    his = [(verdict == "exact", float(ms), float(again) if again else None)
+           for verdict, ms, again in re.findall(r"^AUTOSA\|\d+\|(\w+)\|([\d.]+)(?:\|([\d.]*))?$", out, re.M)]
     for name, runs in (("our design", ours), ("AutoSA", his)):
         steps.need(len(runs) == card.RUNS + 1, f"{name}: {len(runs)} of {card.RUNS + 1} runs ended (logs in {folder}):\n{out[-800:]}")
-        steps.need(all(exact for exact, _ in runs), f"{name}: a run gave a wrong output (logs in {folder})")
-    return tuple(round(sum(ms for _, ms in runs[1:]) / card.RUNS, 4) for runs in (ours, his))
+        steps.need(all(exact for exact, *_ in runs), f"{name}: a run gave a wrong output (logs in {folder})")
+    mean = lambda times: round(sum(times) / card.RUNS, 4) if None not in times else None         # noqa: E731
+    return tuple(mean([r[k] for r in runs[1:]]) for k in (1, 2) for runs in (ours, his))
 
 
 def compare(record, other, times) -> tuple:
-    """-> (better overall, the table and the two answers as text)."""
+    """-> (better overall, the table and the two answers as text). times: session()'s; the repeated kernels' are only shown."""
     ours = {"time_ms": times[0], **record["routed"]["resources"], "bundles": len(record["topology"]["axi"])}
     his = {**other, "time_ms": times[1]}
     board = get_board(record["board"]["name"])
@@ -73,6 +77,8 @@ def compare(record, other, times) -> tuple:
              f"AutoSA:  {other['array']}, {other['clock_mhz']} MHz",
              f"Card:    one session, taking turns, {card.RUNS} runs each after a warm-up, every output exact", "",
              f"{'':<14}{'design':>12}{'AutoSA':>12}{'design / AutoSA':>18}", row("time [ms]", ours["time_ms"], his["time_ms"])]
+    if len(times) == 4 and None not in times:           # the kernel started again at once: less of the host's own time
+        lines.append(row("  repeated", *times[2:]))
     lines += [row(name, ours[key], his[key]) for name, key in RESOURCES]
     lines.append(row("channels", ours["bundles"], his["bundles"]))
     names = {**{key: name for name, key in RESOURCES}, "bundles": "channels"}

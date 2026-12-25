@@ -16,6 +16,7 @@ Every number is from the build's own reports, in the folder `where` of the build
   cut_bits            the most FIFO bits that enter one drain from other regions: from floorplan.json, or for a build without
                       one from the DSPs of each region when they tell the groups and the drains apart
   card                (MHz it ran at, median ms, how many runs, the engineering log's entry); every run was correct
+  kernel_us           the kernel alone on the card, from its control registers, without the host's start: 31 runs within 2 us
 """
 from __future__ import annotations
 
@@ -52,6 +53,7 @@ class Build:
     card: tuple = None
     one_hot: bool = True           # Bambu's controllers rewritten one-hot, as every design since November 2026
     note: str = ""
+    kernel_us: float = None
 
     @property
     def asked_mhz(self) -> float:
@@ -124,14 +126,14 @@ BUILDS = (
     Build("L64flow", L64, dict(_ALL, groups=4, cols=13, block_W=2, line=4, stream_last=True, grp_ctrl="flow", linear=True,
                                drain_body="flow", grp_coalesce=True, grp_zero_reset=True, grp_lut_adders=6),
           "vitis_builds/L64_20261224_013609", "routed", 9.092, 111.25, None, 556_069, 542_642, 966, 2_812,
-          (441_302, 335_305, 768, 2_808), card=(110, 1.8826, 5, "F305"),
+          (441_302, 335_305, 768, 2_808), card=(110, 1.8826, 5, "F305"), kernel_us=1_652.4,
           note="FactorFlow's free choice of 2026-12-23; synthesis put the delay line of one drain of 13 in 98,000 flip-flops"),
     Build("L128flow", L128, dict(_ALL, groups=4, cols=10, block_W=2, line=4, wline=4, masters_per_afeed=1, stream_last=True,
                                  grp_ctrl="flow", linear=True, wline_count=1, drain_body="flow", grp_coalesce=True,
                                  grp_zero_reset=True, grp_lut_adders=3), "vitis_builds/L128_20261224_010015", "routed", 9.092,
           110.13, 9.089, 418_876, 370_058, 582, 2_404, (305_876, 180_918, 384, 2_400),
           _r((.2573, .3715, .3363), (.2292, .2768, .3601), (.1944, .2344, .3659)), (9_358, 8_660),
-          card=(110, 2.0992, 5, "F304"),
+          card=(110, 2.0992, 5, "F304"), kernel_us=1_889.5,
           note="FactorFlow's free choice of 2026-12-23, without history; the first flow kernel to route"),
     Build("L512flow", L512, dict(_ALL, groups=4, cols=10, block_W=2, line=4, wline=32, masters_per_afeed=1, p_w=4, stream_last=True,
                                  grp_ctrl="flow", linear=True, wline_count=1, drain_body="flow", grp_coalesce=True,
@@ -140,6 +142,39 @@ BUILDS = (
           _r((.3006, .3547, .3643), (.2292, .2768, .3601), (.1944, .2344, .3659)), (10_142, 9_366),
           note="every net routed, 1.74 ns too slow: synthesis had moved 2,700 cells out of their modules, where the floorplan "
                "doesn't hold them, and a carry chain of a weight feeder crossed to another SLR and back (F303)"),
+    Build("L128clk125", L128, dict(_ALL, groups=4, cols=10, block_W=2, line=4, wline=4, masters_per_afeed=1, stream_last=True,
+                                   grp_ctrl="flow", linear=True, wline_count=1, drain_body="flow", grp_coalesce=True,
+                                   grp_zero_reset=True, grp_lut_adders=3), "vitis_builds/L128clk125_20261224_101752", "routed", 8.001,
+          125.05, None, 414_058, 370_090, 582, 2_404, (307_741, 181_174, 384, 2_400),
+          _r((.2553, .3670, .3316), (.2292, .2768, .3601), (.1944, .2344, .3659)), (9_385, 8_617),
+          note="a diagnostic, never a result: L128flow's kernel asked for 125 MHz, synthesised module by module"),
+    Build("L128clk135", L128, dict(_ALL, groups=4, cols=10, block_W=2, line=4, wline=4, masters_per_afeed=1, stream_last=True,
+                                   grp_ctrl="flow", linear=True, wline_count=1, drain_body="flow", grp_coalesce=True,
+                                   grp_zero_reset=True, grp_lut_adders=3), "vitis_builds/L128clk135_20261224_201202", "routed", 7.408,
+          126.7, None, 426_437, 370_142, 582, 2_404, (307_741, 181_174, 384, 2_400),
+          _r((.2608, .3777, .3440), (.2292, .2768, .3601), (.1944, .2344, .3659)), (9_351, 8_620),
+          note="a diagnostic, never a result: L128flow's kernel asked for 135 MHz, synthesised module by module"),
+    Build("L64parity", L64, dict(_ALL, groups=4, cols=8, block_W=2, line=32, afeed_memory="parity", masters_per_afeed=1, stream_last=True,
+                                 grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True, grp_zero_reset=True, grp_lut_adders=3,
+                                 p_out=2, write_outstanding=32), "vitis_builds/L64_20261225_065127", "routed", 8.697,
+          115.49, None, 404_910, 489_764, 426, 1_924, (288_886, 296_736, 228, 1_920),
+          _r((.3801, .3700, .1804), (.2560, .2188, .1592), (.3111, .1875, .1471)), (9_764, 6_716),
+          card=(115, 2.4032, 5, "F313"), kernel_us=2_157.5,
+          note="FactorFlow's free choice of 2026-12-25; the first with two output ports, and with feeders of two banks"),
+    Build("L128copies", L128, dict(_ALL, groups=4, cols=10, block_W=2, line=8, afeed_memory="copies", wline=4, masters_per_afeed=1,
+                                stream_last=True, grp_ctrl="flow", linear=True, wline_count=1, drain_body="flow", grp_coalesce=True,
+                                grp_zero_reset=True, grp_lut_adders=6, write_outstanding=32), "vitis_builds/L128_20261225_075134",
+          "routed", 8.697, 115.71, None, 433_972, 394_682, 426, 2_164, (313_796, 205_802, 228, 2_160),
+          _r((.2651, .3830, .3517), (.1711, .2188, .2440), (.1736, .2148, .3268)), (9_334, 8_611),
+          card=(115, 1.9770, 5, "F313"), kernel_us=1_746.4,
+          note="FactorFlow's free choice of 2026-12-25; the first whole kernel whose feeders have aligned memories"),
+    Build("L512", L512, dict(_ALL, groups=4, cols=11, block_W=2, line=2, wline=32, masters_per_afeed=1, p_w=4, stream_last=True,
+                             grp_ctrl="flow", linear=True, wline_count=1, drain_body="flow", grp_coalesce=True,
+                             grp_zero_reset=True, grp_lut_adders=6), "vitis_builds/L512_20261224_115732", "routed", 9.092,
+          111.77, None, 488_283, 524_746, 518, 2_380, (361_910, 322_457, 320, 2_376),
+          _r((.3644, .3730, .3864), (.2054, .2530, .3125), (.1910, .2363, .3594)), (9_998, 8_737),
+          card=(110, 1.9240, 5, "F313"), kernel_us=1_673.8,
+          note="FactorFlow's free choice of 2026-12-24"),
     Build("L128", L128, {**_8X8, **_LEAN, "cols": 6, "stream_last": True, "drain_body": "lean", "grp_coalesce": True,
                          "grp_zero_reset": True}, "vitis_builds/L128_20261223_125408", "not routed", 10.0, None, 9.74, 558_998,
           599_133, 760, 3_172, (423_732, 355_710, 560, 3_168),

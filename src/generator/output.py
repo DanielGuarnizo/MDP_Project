@@ -23,18 +23,17 @@ def merge_c_code(*, cols, n_mb, positions) -> str:
     return "\n".join(C + ["    }", "}"]) + "\n"
 
 
-def writer_c_code(*, cols, beats) -> str:
-    """The writer's C: `beats` beats in arrival order, as many an iteration (8, 4, 2 or 1) as divides them."""
-    n = next(u for u in (8, 4, 2, 1) if beats % u == 0)
+def writer_c_code(*, cols, beats, step, outstanding) -> str:
+    """The writer's C: `beats` beats in arrival order, `step` an iteration, at most `outstanding` of them unconfirmed."""
     C = ["/* writer for the row-split design: ONE merged fifo -> one m_axi master.",
          f"   The merge emits drains 0..{cols - 1} for each output beat index k, so dout is written in",
-         f"   arrival order; {n} beats per iteration ({beats:,} = {n} x {beats // n:,}), affine indices. */",
+         f"   arrival order; {step} beats per iteration ({beats:,} = {step} x {beats // step:,}), affine indices. */",
          f"#define NOUT {beats}", "typedef unsigned _BitInt(512) ib_t;",
          "#pragma HLS interface port = i0 mode = fifo depth = 32",
          "#pragma HLS interface port = dout mode = m_axi offset = direct bundle = gmemo",
          "#pragma HLS cache bundle = gmemo line_count=4 line_size=4 bus_size = 512 ways = 1 "
-         "write_policy = wt num_write_outstanding = 16",
+         f"write_policy = wt num_write_outstanding = {outstanding}",
          "void top_level(ib_t *i0, ib_t *dout)", "{",
-         "    #pragma GCC nounroll", f"    for (int k = 0; k < NOUT / {n}; k++) {{"]
-    C += [f"        dout[k * {n} + {j}] = i0[k * {n} + {j}];" for j in range(n)]
+         "    #pragma GCC nounroll", f"    for (int k = 0; k < NOUT / {step}; k++) {{"]
+    C += [f"        dout[k * {step} + {j}] = i0[k * {step} + {j}];" for j in range(step)]
     return "\n".join(C + ["    }", "}"]) + "\n"

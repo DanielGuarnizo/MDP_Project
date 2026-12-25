@@ -13,7 +13,10 @@
 // For every "output"/"inout" buffer: FPGA HBM -> writes <output_dir>/<name>.bin
 //
 // [perf] lines printed at end: CPU->FPGA, kernel, FPGA->CPU times + estimated cycles
+// The kernel then runs REPEATS times more, with nothing in between: their mean is freer of the host's own time than a
+// single start. The memory must hold the same afterwards, or the program fails.
 
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <cstdio>
@@ -32,6 +35,7 @@
 
 using hrc  = std::chrono::high_resolution_clock;
 using ms_d = std::chrono::duration<double, std::milli>;
+constexpr int REPEATS = 9;
 
 namespace fs = std::filesystem;
 
@@ -245,6 +249,7 @@ int main(int argc, char* argv[]) {
 
     // 6. Transfer outputs FPGA HBM → CPU
     std::cout << "[7] FPGA -> CPU\n";
+    std::vector<std::vector<char>> after(cfg.buffers.size());
     for (size_t i = 0; i < cfg.buffers.size(); ++i) {
         const auto& bc = cfg.buffers[i];
         if (bc.direction == "output" || bc.direction == "inout") {
@@ -252,11 +257,31 @@ int main(int argc, char* argv[]) {
             std::vector<char> out(bc.size_bytes);
             bos[i].read(out.data());
             write_bin(out_dir + "/" + bc.name + ".bin", out.data(), bc.size_bytes);
+            after[i] = std::move(out);
         }
     }
     auto t_f2h_end = hrc::now();
 
-    std::cout << "[8] Done.\n";
+    std::cout << "[8] Done. Running " << REPEATS << " times more\n";
+    double again_ms = 0, best_ms = 1e30;
+    for (int n = 0; n < REPEATS; ++n) {
+        auto t = hrc::now();
+        run.start();
+        run.wait();
+        double ms = ms_d(hrc::now() - t).count();
+        again_ms += ms / REPEATS;
+        best_ms = std::min(best_ms, ms);
+    }
+    for (size_t i = 0; i < cfg.buffers.size(); ++i) {
+        if (after[i].empty()) continue;
+        std::vector<char> now(after[i].size());
+        bos[i].sync(XCL_BO_SYNC_BO_FROM_DEVICE);
+        bos[i].read(now.data());
+        if (now != after[i]) {
+            std::cerr << "ERROR: " << cfg.buffers[i].name << " differs after the repeated runs\n";
+            return 1;
+        }
+    }
 
     // Performance summary
     double h2f_ms   = ms_d(t_kernel_start - t_h2f_start).count();
@@ -266,6 +291,7 @@ int main(int argc, char* argv[]) {
     double fmhz = data_clk_mhz(xclbin);
     std::printf("\n[perf] CPU->FPGA transfer : %8.3f ms\n", h2f_ms);
     std::printf("[perf] Kernel execution   : %8.3f ms\n", kern_ms);
+    std::printf("[perf] Kernel repeated    : %8.4f ms (mean of %d, shortest %.4f)\n", again_ms, REPEATS, best_ms);
     std::printf("[perf] FPGA->CPU transfer : %8.3f ms\n", f2h_ms);
     std::printf("[perf] Total (steps 4-7)  : %8.3f ms\n", total_ms);
     if (fmhz > 0.0) {

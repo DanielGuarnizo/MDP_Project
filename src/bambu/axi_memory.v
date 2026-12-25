@@ -3,8 +3,10 @@
 //
 // A read's first beat comes LAT cycles after its request (+LAT=<cycles> on the simulator's command line); the waits
 // of up to 16 outstanding requests overlap, as in HBM. As on the card, a burst whose ARCACHE does not allow it to be
-// modified is split into single beats, and each of them waits. It is test equipment: it models neither HBM's
-// bandwidth nor its refresh, so its cycles are never the card's.
+// modified is split into single beats, and each of them waits. A write is confirmed WLAT cycles after its last beat
+// (+WLAT=<cycles>; by default as late as a read answers), and the waits overlap: what limits a writer is how many writes it
+// leaves unconfirmed. It is test equipment: it models neither HBM's bandwidth nor its refresh, so its cycles are never
+// the card's.
 module axi_memory #(parameter WORDS = 65536, parameter INIT = "") (
     input  wire         clock,   input  wire         reset,
     input  wire [5:0]   arid,    input  wire [31:0]  araddr,  input  wire [7:0] arlen,
@@ -17,11 +19,12 @@ module axi_memory #(parameter WORDS = 65536, parameter INIT = "") (
     output reg  [5:0]   bid,     output reg  [1:0]   bresp,   output reg        bvalid,  input  wire bready
 );
     reg [31:0] mem [0:WORDS-1];
-    integer i, LAT;
+    integer i, LAT, WLAT;
     initial begin
         for (i = 0; i < WORDS; i = i + 1) mem[i] = 32'h0;
         if (INIT != "") $readmemh(INIT, mem);
         if (!$value$plusargs("LAT=%d", LAT)) LAT = 21;
+        if (!$value$plusargs("WLAT=%d", WLAT)) WLAT = LAT;
     end
 
     // ---- reads: a queue of requests, each with the cycle it is due
@@ -72,26 +75,35 @@ module axi_memory #(parameter WORDS = 65536, parameter INIT = "") (
         end
     end
 
-    // ---- writes: one burst at a time
+    // ---- writes: the beats of one burst after the other, and a queue of confirmations, each with the cycle it is due
     reg        wbusy;
     reg [31:0] waddr;
     reg [5:0]  wid;
+    reg [31:0] b_due [0:255];
+    reg [5:0]  b_id  [0:255];
+    reg [7:0]  b_wr, b_rd;
+    wire [7:0] unconfirmed = b_wr - b_rd;
+    wire       last_beat = wbusy && wvalid && wready && wlast;
     integer    c;
-    assign awready = !wbusy;
-    assign wready  = wbusy;
+    assign wready  = wbusy && unconfirmed != 8'd255;
+    assign awready = !wbusy || last_beat;
     always @(posedge clock) begin
         if (!reset) begin
-            wbusy <= 0; bvalid <= 0; bresp <= 0;
+            wbusy <= 0; bvalid <= 0; bresp <= 0; b_wr <= 0; b_rd <= 0;
         end else begin
-            if (bvalid && bready) bvalid <= 0;
-            if (!wbusy && awvalid) begin
-                wbusy <= 1; waddr <= awaddr; wid <= awid;
-            end else if (wbusy && wvalid) begin
+            if (wbusy && wvalid && wready) begin
                 for (c = 0; c < 16; c = c + 1) if (wstrb[c*4]) mem[(waddr >> 2) + c] <= wdata[c*32 +: 32];
                 waddr <= waddr + 32'd64;
                 if (wlast) begin
-                    wbusy <= 0; bid <= wid; bresp <= 2'b00; bvalid <= 1;
+                    wbusy <= 0; b_id[b_wr] <= wid; b_due[b_wr] <= now + WLAT; b_wr <= b_wr + 1;
                 end
+            end
+            if (awvalid && awready) begin
+                wbusy <= 1; waddr <= awaddr; wid <= awid;
+            end
+            if (bvalid && bready) bvalid <= 0;
+            if ((!bvalid || bready) && unconfirmed != 0 && now >= b_due[b_rd]) begin
+                bid <= b_id[b_rd]; bresp <= 2'b00; bvalid <= 1; b_rd <= b_rd + 1;
             end
         end
     end

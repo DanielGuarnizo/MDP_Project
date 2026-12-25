@@ -49,13 +49,14 @@ def test_a_grid_is_the_point_functions(wl):
 
 
 def test_the_structures_hold_every_legal_point_once():
-    """points() (structures x sizings) against legal() over the whole product, on a space small enough to walk."""
+    """points() (structures x sizings) against legal() over the whole product, on a space small enough to walk. Only a flow
+    whose feeder has "unaligned" memories is left out: it can be built, and it is worse in every way."""
     import itertools
     wl = LAYERS["512"]
     space = dict(T.params(wl), groups=[4, 6], cols=[7], block_W=[2, 8, 10, 16], line=[1, 2], wline=[1, 8], p_w=[1, 2, 3],
                  grp_lut_adders=[0, 9], link_bits=[0, 160])
     want = {T.key(p) + p["drain_body"] for p in (dict(zip(space, v)) for v in itertools.product(*space.values()))
-            if T.legal(p, wl) is None}
+            if T.legal(p, wl) is None and not (p["grp_ctrl"] == "flow" and p["afeed_memory"] == "unaligned")}
     got = [T.key(p) + p["drain_body"] for p in T.points(space, wl)]
     assert len(got) == len(set(got)) > 1_000 and set(got) == want
 

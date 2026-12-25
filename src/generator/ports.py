@@ -4,7 +4,7 @@ import re
 
 from steps import need
 
-_TYPE = re.compile(r"typedef\s+unsigned\s+_BitInt\((\d+)\)\s+(\w+)\s*;")
+_TYPE = re.compile(r"typedef\s+unsigned\s+_BitInt\((\d+)\)\s+(\w+)\s*(?:__attribute__\(\(aligned\(\d+\)\)\))?\s*;")
 _PORT = re.compile(r"#pragma HLS interface port = (\w+) mode = (\w+)(?: offset = \w+ bundle = (\w+))?")
 _CACHE = re.compile(r"#pragma HLS cache bundle = (\w+) (.*)")
 _TOP = re.compile(r"void top_level\(([^)]*)\)\s*\{")
