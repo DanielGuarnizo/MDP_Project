@@ -11,7 +11,7 @@ from . import common  # noqa: F401  (puts FactorFlow on sys.path)
 import design_space as D
 from targets.rowsplit import cost, floorplan
 from targets.rowsplit import target as T
-from targets.rowsplit.hardware import bundles_of, groups_of, group_pairs, hw_layer, layer_dims, positions, rows_split
+from targets.rowsplit.hardware import bundles_of, groups_of, group_pairs, hw_layer, layer_dims, positions, row_padding, rows_split
 
 BOARD = T.board("alveo-u55c")
 
@@ -53,6 +53,18 @@ REFUSED = [
     (L512, dict(FLOW, linear=False), "linear positions"), (L512, dict(FLOW, stream_last=False), "stream_last"),
     (L512, dict(FLOW, cols=25), "position pairs"), (L(64, 64, 7, 3, 3, 3), FLOW, "at most one row"),
     (L(64, 16, 8, 8, 1, 2), dict(FLOW, groups=2), "one pass a group"),
+    # sets of groups, and other splits of the reduction
+    (L128, dict(BASE, m_groups=2), "position flow"), (L128, dict(BASE, groups=6, split="2x1x3"), "position flow"),
+    (L128, dict(FLOW, groups=6, split="2x1x2"), "split"), (L128, dict(FLOW, groups=6, split="6x1x1"), "split"),
+    (L128, dict(FLOW, groups=6, split="6"), "split"), (L128, dict(FLOW, groups=6, split="2x1x3x1"), "split"),
+    (L128, dict(FLOW, groups=4, cols=30, m_groups=3), "more multipliers"), (L128, dict(FLOW, m_groups=0), "more multipliers"),
+    (L128, dict(FLOW, groups=4, cols=3, m_groups=3, p_w=8), "weight feeders"), (L128, dict(FLOW, cols=3, m_groups=3, p_out=2), "output ports"),
+    (L(64, 64, 6, 5, 3, 3), FLOW, "middle of its four positions"), (L(64, 64, 1, 6, 3, 3), dict(FLOW, cols=2), "last output beat"),
+    # output positions on the columns
+    (L128, dict(ND, col_positions=2), "position flow"), (L128, dict(FLOW, col_positions=3), "col_positions"),
+    (L512, dict(FLOW, cols=13, col_positions=2), "13 position pairs"), (L512, dict(FLOW, cols=7, col_positions=4), "7 position pairs"),
+    (L128, dict(FLOW, groups=36, col_positions=2), "36 x 16 columns"), (L128, dict(FLOW, cols=7, col_positions=2, p_out=4), "14 columns"),
+    (L512, dict(FLOW, cols=2, m_groups=2, col_positions=2, afeed_memory="parity"), "m_groups and col_positions"),
 ]
 
 
@@ -66,7 +78,8 @@ def test_what_cannot_be_built_is_illegal(wl, p, why):
     (L128, dict(BASE, wline=64, wline_count=1)), (L512, dict(ND, block_W=50, linear=True, stream_last=True)),
     (L128, dict(ND, block_W=8, drain_body="lean", stream_last=True)), (L128, dict(ND, link_bits=128, drain_body="lean", stream_last=True)),
     (L128, dict(ND, reduce="chain")), (L128, dict(ND, reduce="chain", drain_body="lean", stream_last=True)),
-    (L128, dict(ND, reduce="chain", pe="bambu", stream_last=True)), (L512, FLOW), (L128, FLOW), (L64, FLOW)])
+    (L128, dict(ND, reduce="chain", pe="bambu", stream_last=True)), (L512, FLOW), (L128, FLOW), (L64, FLOW),
+    (L512, dict(FLOW, cols=12, col_positions=2)), (L512, dict(FLOW, cols=6, col_positions=4)), (L64, dict(FLOW, cols=1, col_positions=4, p_out=4))])
 def test_what_the_generator_can_write_is_legal(wl, p):
     """Whether it was ever built, simulated or run makes no difference: FactorFlow doesn't know."""
     assert T.legal(p, wl) is None
@@ -79,6 +92,17 @@ def test_two_banks_serve_every_pair_of_pixels_whose_addresses_differ_in_parity(Q
     split = all((at(n) + at(n + 1)) % 2 for n in range(0, 6 * Q, 2))
     p, wl = dict(FLOW, afeed_memory="parity", groups=1), L(64, 64, 8, Q, 3, S)
     assert (T.legal(p, wl) is None) == split and T.legal(dict(p, afeed_memory="copies"), wl) is None
+
+
+@pytest.mark.parametrize("N, Q, S", itertools.product((2, 4), (4, 5, 7, 8, 28), (1, 2, 3, 5)))
+def test_banks_serve_a_word_of_a_wide_feeder_at_once(N, Q, S):
+    """With output positions on the columns: the 2N pixels of every word are in different banks, for every tap."""
+    p, wl = dict(FLOW, afeed_memory="parity", groups=1, cols=1, col_positions=N), L(64, 64, 9, Q, 3, S)
+    width, n = Q + S - 1 + row_padding(p, wl), 2 * N
+    for first in range(0, positions(p, wl), n):
+        for tap in range(3 * width):
+            assert len({(tap + t // Q * width + t % Q) % n for t in range(first, first + n)}) == n
+    assert T.legal(p, wl) is None and row_padding(dict(p, afeed_memory="copies"), wl) == 0
 
 
 def test_the_feeders_memory_and_its_requests():
@@ -124,7 +148,12 @@ POINTS = [
     (L128, dict(BASE, groups=24, cols=4, block_W=8, masters_per_afeed=1)), (L128, dict(BASE, groups=8, cols=16, block_W=8, line=4, wline=4)),
     (L128, dict(BASE, groups=72, cols=1, block_W=56, pe="bambu")), (W8, dict(BASE, groups=1, cols=16)),
     (R2, dict(BASE, groups=6, stream_last=True)), (R3, dict(ND, groups=3, cols=16, masters_per_afeed=1, stream_last=True)),
-    (L512, dict(FLOW, wline=32, p_w=4)), (L128, dict(ND, reduce="chain", drain_body="lean"))]
+    (L512, dict(FLOW, wline=32, p_w=4)), (L128, dict(ND, reduce="chain", drain_body="lean")),
+    (L512, dict(FLOW, cols=5, m_groups=2, p_w=8, p_out=2)), (L128, dict(FLOW, groups=3, cols=3, m_groups=3, split="1x1x3", p_w=9)),
+    (L128, dict(FLOW, groups=2, cols=20, split="2x1x1")), (L512, dict(FLOW, cols=5, m_groups=2, p_w=8, port_loaders=True)),
+    (L64, dict(FLOW, cols=8, col_positions=2, afeed_memory="parity")), (L512, dict(FLOW, groups=8, cols=5, col_positions=2, afeed_memory="copies", p_w=8)),
+    (L512, dict(FLOW, cols=3, col_positions=4, afeed_memory="parity", wline=8, p_w=2, unit_cycles=5)),
+    (L128, dict(FLOW, cols=6, col_positions=2, afeed_memory="parity", port_loaders=True))]
 
 
 @pytest.mark.parametrize("wl, p", POINTS)
@@ -132,7 +161,7 @@ def test_factorflows_latency_is_the_closed_form(wl, p):
     assert T.legal(p, wl) is None
     e = D.evaluate(T, p, wl, BOARD, {})
     if isinstance(e, str):
-        assert "than a region has" in e
+        assert "of a region than a design can use" in e
         return
     c = cost.predict(p, wl, e["clock_mhz"])
     assert e["clock_mhz"] == cost.asked_mhz(p, wl, floorplan.place(p, wl))
@@ -143,37 +172,43 @@ def test_factorflows_latency_is_the_closed_form(wl, p):
     assert dram["reads"]["in"] == C * (P + R - 1) * (Q + S - 1) and dram["reads"]["w"] == M * C * R * S      # each word once
     assert dram["writes"]["out"] == M * P * Q
     f = {n: lv["factors"] for n, lv in levels.items()}
-    assert f["SACols"] == ({"M": p["cols"]} if p["cols"] > 1 else {})
-    assert T.math.prod(f["SARows"].values()) == 16 * p["groups"]
+    assert f["SACols"] == {d: n for d, n in (("M", p["cols"]), ("Q", p.get("col_positions", 1))) if n > 1}
+    assert T.math.prod(f["SARows"].values()) == 16 * p["groups"] * p.get("m_groups", 1)
+    assert f["SARows"].get("M", 1) == p.get("m_groups", 1)
     assert T.math.prod([*f["DRAM"].values(), *f["ABuf"].values()]) == c["n_pass"]
 
 
 def test_a_design_that_does_not_fit_a_region_is_refused_and_nothing_else_is():
-    """One group is one module: it sits in one region, whose 2,880 DSPs are 46 columns' at 62 each."""
-    assert D.evaluate(T, dict(ND, groups=1, cols=44), L128, BOARD, {})["clock_mhz"] > 0
-    assert "dsp" in D.evaluate(T, dict(ND, groups=1, cols=50), L128, BOARD, {})
+    """One group is one module: it sits in one region, whose wires are enough for 34 columns and 80% of its DSPs for 39."""
+    assert D.evaluate(T, dict(ND, groups=1, cols=34), L128, BOARD, {})["clock_mhz"] > 0
+    assert "dsp" in D.evaluate(T, dict(ND, groups=1, cols=40), L128, BOARD, {})
 
 
 # ------------------------------------------------------------------ the groups' pairs are the mapping
 @pytest.mark.parametrize("wl", [L64, L128, L512, R2, R3], ids=["64ch", "128ch", "512ch", "R2", "R3"])
 def test_the_groups_pairs_cover_every_chunk_and_tap_once(wl):
+    """As the groups split the reduction by themselves, and in every other way."""
     chunks = wl["C"] // 16
     every = set(itertools.product(range(chunks), range(wl["R"]), range(wl["S"])))
-    for G in T.params(wl)["groups"]:
-        gp = group_pairs(wl, G)
+    splits = [s for s in T.params(wl)["split"] if s]
+    assert len(splits) == len(set(splits)) == T.math.prod(len(T.divisors(n)) for n in (chunks, wl["R"], wl["S"])) - 1
+    for G, split in [(G, "") for G in T.params(wl)["groups"]] + [(T.math.prod(map(int, s.split("x"))), s) for s in splits]:
+        assert split == "" or T.legal(dict(FLOW, groups=G, cols=1, split=split), wl) is None or G == len(every)
+        gp = group_pairs(wl, G, split)
         assert len(gp) == G and all(len(g) == len(every) // G for g in gp)
         seen = [tuple(t) for g in gp for t in g]
         assert len(seen) == len(set(seen)) and set(seen) == every
-        cg, rg, sg = rows_split(layer_dims(wl), G)
+        cg, rg, sg = rows_split(layer_dims(wl), G, split)
         assert cg * rg * sg == G and chunks % cg == wl["R"] % rg == wl["S"] % sg == 0
-        assert groups_of(layer_dims(wl), G)[2] == chunks // cg == max(len({t[0] for t in g}) for g in gp)
+        assert groups_of(layer_dims(wl), G, split)[2] == chunks // cg == max(len({t[0] for t in g}) for g in gp)
 
 
-@pytest.mark.parametrize("wl, G", [(L64, 4), (L128, 4), (L128, 6), (L128, 9), (L128, 24), (R2, 6), (R3, 3)])
-def test_the_mapping_levels_are_the_groups_pairs(wl, G):
+@pytest.mark.parametrize("wl, G, split", [(L64, 4, ""), (L128, 4, ""), (L128, 6, ""), (L128, 9, ""), (L128, 12, ""), (R2, 6, ""), (R3, 3, ""),
+                                          (L128, 3, "1x1x3"), (L128, 6, "2x1x3"), (L(64, 48, 8, 8, 3, 3), 3, "1x3x1"), (L128, 2, "")])
+def test_the_mapping_levels_are_the_groups_pairs(wl, G, split):
     """The pairs rebuilt from the specification's mapping alone: SARows the inner digit of each reduction dimension, ABuf
     the outer one, ABuf's loop order the order of the passes."""
-    p = dict(BASE, groups=G, cols=1, masters_per_afeed=1)
+    p = dict(BASE, groups=G, cols=1, masters_per_afeed=1) if not split else dict(FLOW, groups=G, cols=1, split=split, m_groups=2)
     s = T.spec(p, wl, BOARD, D.evaluate(T, p, wl, BOARD, {})["record"])
     f = {lv["name"]: lv for lv in s["mapping"]["levels"]}
     space = {d: f["SARows"]["factors"].get(d, 1) // (16 if d == "C" else 1) for d in "CRS"}
@@ -184,12 +219,16 @@ def test_the_mapping_levels_are_the_groups_pairs(wl, G):
             when = {"C": 0, "R": 0, "S": 0, **dict(zip(f["ABuf"]["order"], t))}
             group.append([when[d] * space[d] + i for d, i in zip("CRS", at)])
         out.append(group)
-    assert out == group_pairs(wl, G) == [i["pairs"] for m in s["modules"] if m["kind"] == "afeed" for i in m["instances"]]
+    assert out == group_pairs(wl, G, split) == [i["pairs"] for m in s["modules"] if m["kind"] == "afeed" for i in m["instances"]]
 
 
 # ------------------------------------------------------------------ the specification
 @pytest.mark.parametrize("wl, p", [(L64, dict(BASE, stream_last=True)), (L128, dict(ND, p_w=2, wline=4, link_bits=128)),
-                                   (L512, dict(FLOW, wline=8, p_w=4)), (L128, dict(ND, reduce="chain")), (L512, dict(ND, groups=9, cols=5))])
+                                   (L512, dict(FLOW, wline=8, p_w=4)), (L128, dict(ND, reduce="chain")), (L512, dict(ND, groups=9, cols=5)),
+                                   (L512, dict(FLOW, cols=3, m_groups=4, p_w=8, p_out=2)), (L128, dict(FLOW, groups=6, cols=2, m_groups=2, split="2x1x3")),
+                                   (L128, dict(FLOW, groups=4, cols=6, port_loaders=True)),
+                                   (L512, dict(FLOW, groups=4, cols=3, m_groups=2, p_w=4, p_out=2, port_loaders=True)),
+                                   (L512, dict(FLOW, cols=6, col_positions=2, afeed_memory="parity", p_out=4)), (L128, dict(FLOW, cols=6, col_positions=2, afeed_memory="parity", port_loaders=True))])
 def test_the_specification_is_whole_and_consistent(wl, p):
     s = json.loads(json.dumps(T.spec(p, wl, BOARD)))
     names = [n for n, _ in s["topology"]["instances"]]
@@ -203,9 +242,28 @@ def test_the_specification_is_whole_and_consistent(wl, p):
     assert len(s["axi"]) == s["predicted"]["resources"]["bundles"] == bundles_of(p)
     size = {b["name"]: b["bytes"] for b in s["host_buffers"]}
     weights = sum(size[a["buffer"]] for a in s["axi"] if a["port"] == "dw")
-    assert weights == T.hw_channels(wl["M"], p["cols"]) * wl["C"] * wl["R"] * wl["S"] * 4
+    assert weights == T.hw_channels(wl["M"], T.out_cols(p)) * wl["C"] * wl["R"] * wl["S"] * 4
     assert s["point"]["key"] == T.key(p) and s["clock"]["kernel_mhz"] == s["predicted"]["clock_mhz"]
     assert {k: s["point"]["params"].get(k, T.KNOB_DEFAULTS.get(k)) for k in p} == p
+
+
+@pytest.mark.parametrize("K, p_w, p_out", [(2, 1, 1), (3, 4, 2), (2, 2, 4)])
+def test_a_set_of_groups_has_its_own_drains_and_shares_the_feeders(K, p_w, p_out):
+    """Group module g*K + k: feeder g sends it the activations, and the drains k*cols ... add it up, in the order of the reduction."""
+    p = dict(FLOW, groups=4, cols=4, m_groups=K, p_w=p_w, p_out=p_out)
+    s = T.spec(p, L512, BOARD)
+    count = {m["kind"]: m["count"] for m in s["modules"]}
+    assert count == {"afeed": 4, "grp": 4 * K, "wpace": 4 * K, "wfeed": p_w, "drain": 4 * K, "merge": p_out, "writer": p_out}
+    links = {(f["from"].split(".")[0], f["to"]) for f in s["fifos"]}
+    for u in range(4 * K):
+        assert (f"afeed{u // K}", f"grp{u}.a") in links
+        for d in range(4 * K):
+            assert ((f"grp{u}", f"drain{d}.s{u // K}") in links) == (d // 4 == u % K)
+    r, one = T.resources(p, L512, BOARD), T.resources(dict(p, m_groups=1, cols=4 * K), L512, BOARD)
+    assert r["dsp"] == one["dsp"] and r["bram"] == one["bram"] and r["bundles"] == one["bundles"]
+    # the same mapping in smaller modules: the same passes, and nothing but the groups' own logic, their FIFOs and the feeders' outputs more
+    assert T.core(p, L512, 250)["n_pass"] == T.core(dict(p, m_groups=1, cols=4 * K), L512, 250)["n_pass"]
+    assert 0 < r["lut"] - one["lut"] < 4 * (K - 1) * 3_000
 
 
 def test_the_simulated_layer_gets_the_designs_own_clock_and_floorplan():
@@ -222,3 +280,21 @@ def test_a_mapping_that_is_not_the_hardwares_is_refused():
     record["levels"][0]["factors"]["M"] *= 2
     with pytest.raises(ValueError, match="the hardware runs"):
         T.spec(BASE, L128, BOARD, record)
+
+
+def test_every_word_of_the_flow_is_taken():
+    """A word left in a FIFO would be the first of the kernel's next run: the drains take all that the groups send."""
+    from targets.rowsplit import flow as F
+    odd = 0
+    for npos in (50, 98, 392, 1568):
+        for nin in (1, 2, 4, 8):
+            for npass in (9, 18, 36):
+                for units in (1, 3, 5):
+                    if units > 1 and F.slow_levels(nin) is None:
+                        continue
+                    a = (npos, nin, npass, units)
+                    sent = npass * (npos // 2) + F.lead(npos, nin, units) - 1 - 2 + F.flush(*a) - F.late(nin, units)
+                    taken = F.lead(npos, nin, units) + npass * (npos // 2) + F.drain_flush(*a)
+                    assert taken - sent == 2 and ((npass + 1) * (npos // 2) + F.tail_words(*a)) % 2 == 0
+                    odd += F.spare(*a)
+    assert odd, "no case with a spare word"

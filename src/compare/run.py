@@ -6,10 +6,12 @@
 FactorFlow has chosen, and never sees this. Needs a booking of the card's host, like the card step: the two designs take
 turns, after a warm-up round that does not count, and every output is checked. The comparison answers two questions:
 
-    better overall   faster than AutoSA, with a smaller time x share of the board (FactorFlow's own objective)
+    better overall   faster than AutoSA, with a smaller time / free part of the board (FactorFlow's own objective)
     the aim          as fast as AutoSA or faster, with no more LUT, registers, BRAM or DSP
 
-The memory channels are shown and count in the share, but not in the aim.
+The share of the board is the largest of a design's shares, each of the part of the resource that FactorFlow lets a design use
+(AMD's guidelines, FactorFlow/boards). The memory channels and the wires between the regions are shown and count in it, but not in
+the aim. The wires inside a region count in FactorFlow's objective too, but no report gives them.
 
 Exit code: 0 better overall, 1 not, 2 there is nothing to compare with or the runs failed.
 """
@@ -36,7 +38,7 @@ def autosa_run(folder) -> str:
     """AutoSA's turn number $i; prints AUTOSA|number|verdict|time of its first kernel after loading, as for the
     design|mean time of the kernels after it."""
     f = shlex.quote(str(folder))
-    return f"""{f}/host_program {f}/kernel0.xclbin 10 > autosa$i.log 2>&1
+    return f"""timeout {card.LIMIT_S} {f}/host_program {f}/kernel0.xclbin 10 > autosa$i.log 2>&1
 if grep -aq '^RESULT: EXACT' autosa$i.log; then verdict=exact; else verdict=wrong; fi
 echo "AUTOSA|$i|$verdict|$(grep -a '^first run' autosa$i.log | sed 's/.*= *//; s/ .*//')|\
 $(grep -a '^kernel time' autosa$i.log | sed 's/.*) = *//; s/ .*//')\""""
@@ -66,7 +68,7 @@ def compare(record, other, times) -> tuple:
     ours = {"time_ms": times[0], **record["routed"]["resources"], "bundles": len(record["topology"]["axi"])}
     his = {**other, "time_ms": times[1]}
     board = get_board(record["board"]["name"])
-    score = [objective_of(d, d["time_ms"], board) for d in (ours, his)]
+    score = [objective_of(d, d["time_ms"], board, wires=w) for d, w in ((ours, record["routed"]["wires"]), (his, other["wires"]))]
     show = lambda v: f"{v:,.4f}" if isinstance(v, float) and v < 100 else f"{v:,}"          # noqa: E731
     row = lambda name, a, b: f"{name:<14}{show(a):>12}{show(b):>12}{a / b:>18.3f}"          # noqa: E731
     more = [name for name, key in RESOURCES if ours[key] > his[key]]
@@ -81,12 +83,13 @@ def compare(record, other, times) -> tuple:
         lines.append(row("  repeated", *times[2:]))
     lines += [row(name, ours[key], his[key]) for name, key in RESOURCES]
     lines.append(row("channels", ours["bundles"], his["bundles"]))
-    names = {**{key: name for name, key in RESOURCES}, "bundles": "channels"}
-    lines += [f"{'share of board':<14}" + "".join(f"{s['share']:>12.1%}" for s in score) + f"{score[0]['share'] / score[1]['share']:>18.3f}",
+    lines.append(f"{'wires between':<14}" + "".join(f"{s['shares']['boundary wires']:>12.1%}" for s in score))
+    names = {**{key: name for name, key in RESOURCES}, "bundles": "channels", "boundary wires": "wires"}
+    lines += [f"{'usable share':<14}" + "".join(f"{s['share']:>12.1%}" for s in score) + f"{score[0]['share'] / score[1]['share']:>18.3f}",
               f"{'  set by':<14}" + "".join(f"{names[s['binding_resource']]:>12}" for s in score),
-              row("time x share", *(round(s["score"], 4) for s in score)), "",
+              row("time / free", *(round(float(s["score"]), 4) for s in score)), "",
               f"Better overall: {'yes' if better else 'no'}. {his['time_ms'] / ours['time_ms']:.3f}x the speed, and "
-              f"{score[1]['score'] / score[0]['score']:.3f}x better in time x share.",
+              f"{score[1]['score'] / score[0]['score']:.3f}x better in time / free board.",
               "The aim, as fast or faster with no more LUT, registers, BRAM or DSP: "
               + ("reached." if aim else "not reached: " + ", ".join(
                   ["slower"] * (ours["time_ms"] > his["time_ms"]) + ([f"more {', '.join(more)}"] if more else [])) + ".")]

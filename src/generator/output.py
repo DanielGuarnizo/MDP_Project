@@ -4,8 +4,11 @@ For every output beat index the merge passes on one beat of each column in turn,
 [group of output channels][output beat][column], the order of the golden output (layer_data.py)."""
 
 
-def merge_c_code(*, cols, n_mb, positions) -> str:
-    """The merge's C. positions: output positions of a column in one group of output channels, a multiple of 16."""
+def merge_c_code(*, cols, n_mb, positions, share=1) -> str:
+    """The merge's C. positions: output positions of a column in one group of output channels, a multiple of 16.
+    share: the columns whose words fill a beat together, 16/share positions each."""
+    if share > 1:
+        return _shared_beats(cols, n_mb * positions * share // 16, share)
     C = (["/* merge: 8 drain fifos -> 1 fifo. Breaks the 32-to-1 convergence on the",
           "   writer into 4 local groups. Order is preserved: for each k this emits",
           "   i0[k]..i7[k] back to back, so the writer sees the same sequence. */",
@@ -20,6 +23,23 @@ def merge_c_code(*, cols, n_mb, positions) -> str:
           "void top_level(" + ", ".join(f"ib_t *i{c}" for c in range(cols)) + ", ib_t *o)", "{",
           "    #pragma GCC nounroll", "    for (int k = 0; k < NMB * NBO; k++) {"]
     C += [f"        o[k * FAN + {c}] = i{c}[k];" for c in range(cols)]
+    return "\n".join(C + ["    }", "}"]) + "\n"
+
+
+def _shared_beats(cols, words, share) -> str:
+    """Every beat holds a word of `share` columns side by side: no word is packed or kept here. If the columns don't
+    fill the last beat of a step, zeros do."""
+    bits, beats = 512 // share, -(-cols // share)
+    C = [f"/* merge: {cols} drain fifos -> 1 fifo. {share} columns give {bits} bits each of an output beat,",
+         f"   {beats} beats a step. */", f"#define NWORDS {words}",
+         f"typedef unsigned _BitInt({bits}) ib_t;", "typedef unsigned _BitInt(512) ob_t;", ""]
+    C += [f"#pragma HLS interface port = i{c} mode = fifo depth = 32" for c in range(cols)]
+    C += ["#pragma HLS interface port = o mode = fifo depth = 32",
+          "void top_level(" + ", ".join(f"ib_t *i{c}" for c in range(cols)) + ", ob_t *o)", "{",
+          "    #pragma GCC nounroll", "    for (int k = 0; k < NWORDS; k++) {"]
+    for b in range(beats):
+        part = [f"((ob_t)i{c}[k] << {bits * (c % share)})" for c in range(b * share, min(cols, (b + 1) * share))]
+        C.append(f"        o[k * {beats} + {b}] = " + " | ".join(part) + ";")
     return "\n".join(C + ["    }", "}"]) + "\n"
 
 

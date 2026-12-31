@@ -9,9 +9,10 @@ import shutil
 import machine
 from steps import Refused, need, new_folder
 
-from bambu import testbench, xilinx_cores
+from bambu import testbench
 
 HERE = pathlib.Path(__file__).resolve().parent
+STARTS = 2                  # runs of the kernel after one reset, in Verilator: xsim, much slower, does one
 LATENCIES = (21, 100)       # cycles of the memory: one near the card's at 100 MHz, one that slow requests must survive
 HOURS = 3600
 
@@ -37,24 +38,24 @@ def verilator(folder) -> list:
     out = []
     for lat in LATENCIES:
         run = folder / f"verilator_latency{lat}.log"
-        code = machine.run(f"./obj_dir/Vtestbench +LAT={lat}", folder, run, timeout=12 * HOURS)
+        code = machine.run(f"./obj_dir/Vtestbench +LAT={lat} +STARTS={STARTS}", folder, run, timeout=12 * HOURS)
         out.append(_result("Verilator", lat, code, run))
     shutil.rmtree(folder / "obj_dir")
     return out
 
 
-def xsim(folder, cores, part) -> list:
+def xsim(folder, cores, tcl, part) -> list:
+    """cores: the names of the kernel's AMD cores; tcl: the commands that create them."""
     settings = [machine.fact("vivado_settings")]
     models = ""
     if cores:
-        (folder / "cores.tcl").write_text(f"create_project -force cores cores -part {part}\n" + xilinx_cores.create_tcl(cores)
-                                          + "generate_target {simulation} [get_ips]\n")
+        (folder / "cores.tcl").write_text(f"create_project -force cores cores -part {part}\n" + tcl + "generate_target {simulation} [get_ips]\n")
         code = machine.run("vivado -mode batch -nojournal -nolog -source cores.tcl", folder, folder / "cores.log", settings=settings)
         need(code == 0, f"Vivado does not create the cores' models:\n{machine.tail(folder / 'cores.log')}")
         models = " ".join(f"cores/cores.gen/sources_1/ip/{c}/sim/{c}.v" for c in cores)
     # the cores' libraries are compiled in the Vivado installation, their version in their name
     build = f"""set -e
-LIBS=$(ls $XILINX_VIVADO/data/xsim/ip | grep -E '^(floating_point_v7_1|xbip_utils|axi_utils|xbip_pipe|xbip_dsp48_wrapper|mult_gen)_' | sed 's/^/-L /')
+LIBS=$(ls $XILINX_VIVADO/data/xsim/ip | grep -E '^(floating_point_v7_1|xbip_utils|axi_utils|xbip_pipe|xbip_dsp48_wrapper|mult_gen|axi_infrastructure)_' | sed 's/^/-L /')
 xvlog -sv top_level.v axi_memory.v testbench.v clock.v {models} $XILINX_VIVADO/data/verilog/src/glbl.v
 xelab --mt 8 clock glbl -s kernel -timescale 1ns/1ps -O2 $LIBS -L unisims_ver -L unimacro_ver -L secureip -L xpm
 """
@@ -69,6 +70,7 @@ xelab --mt 8 clock glbl -s kernel -timescale 1ns/1ps -O2 $LIBS -L unisims_ver -L
 
 def _result(simulator, latency, code, log) -> dict:
     text = log.read_text(errors="replace")
+    need(code != 124, f"{simulator}, memory latency {latency}: not finished within its time limit, so nothing is known about the kernel ({log})")
     m = re.search(r"RESULT words=(\d+) wrong=(\d+) cycles=(\d+)", text)
     if code != 0 or not m or int(m.group(2)):
         lines = [x for x in text.splitlines() if re.search(r"RESULT|MISMATCH|ILLEGAL|rror", x)]

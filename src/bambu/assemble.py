@@ -4,6 +4,10 @@ All logic is Bambu's: the modules, and its own FIFO on every link between them. 
 reads every port from the generated Verilog. A FIFO port of a module is three signals (<p>_din, <p>_full_n, <p>_write
 on the producer's side, <p>_dout, <p>_empty_n, <p>_read on the consumer's), which are the FIFO's own.
 
+Where FactorFlow asks for registers on the links, one that passes from region to region gets a register in each of them, both
+ways, and a FIFO that counts the words on their way (far_link.v). The start and the reset, which would else reach the whole chip
+in one cycle, then come to each module through registers of its own.
+
 Every Bambu run writes its own copy of the helper modules, so the modules of each file get a prefix: the name of the
 file's first instance. The initial contents of its memories (*.mem) get the same prefix.
 """
@@ -14,6 +18,7 @@ from steps import need
 
 CONTROL = ("clock", "reset", "start_port", "done_port")
 FIFO = pathlib.Path(__file__).with_name("dataflow_fifo.v")
+FAR = pathlib.Path(__file__).with_name("far_link.v")
 MODULE = re.compile(r"^module\s+([A-Za-z_][\w$]*).*?^endmodule", re.S | re.M)
 
 
@@ -68,13 +73,15 @@ def assemble(modules, topology, out) -> str:
     parts, seen = [], set()
     sources = {p: _prefixed(files[m], p, out) for m, p in prefix.items()}
     sources["dataflow_fifo"] = FIFO.read_text()
+    if any("regions" in f for f in topology["links"]):
+        sources["far_link"] = FAR.read_text()
     for name in sorted(sources, key=lambda n: n + ".v"):
         for m in MODULE.finditer(sources[name]):
             if m.group(1) not in seen:
                 seen.add(m.group(1))
                 parts.append(m.group(0))
     parts.append(_top({i: files[m] for i, m in topology["instances"]}, {i: prefix[m] for i, m in topology["instances"]},
-                      topology["links"]))
+                      topology["links"], topology.get("control_registers", 0)))
     return "// Bambu's modules and the FIFOs between them, joined by src/bambu/assemble.py\n\n" + "\n\n".join(parts) + "\n"
 
 
@@ -89,7 +96,7 @@ def _prefixed(module, prefix, out) -> str:
     return text
 
 
-def _top(instances, prefix, links) -> str:
+def _top(instances, prefix, links, control=0) -> str:
     """The top: its AXI masters m_axi_gmem0.. and base addresses dram_0.. in the order of the instances."""
     names, n = {}, 0                                # (instance, port) -> the top's port
     for i, m in instances.items():
@@ -108,6 +115,12 @@ def _top(instances, prefix, links) -> str:
             direction, width = m.declared[p]
             V.append(f"  {direction} {width + ' ' if width else ''}{names[i, p]};")
     V.append("")
+    if control:                                     # the reset and the start of each module, through registers of its own: the FIFOs it reads take its reset
+        for i in instances:
+            V += [f'  (* keep = "true", shreg_extract = "no" *) reg [{control - 1}:0] {i}_reset_q, {i}_start_q;',
+                  f"  always @(posedge clock) begin {i}_reset_q <= {{{i}_reset_q[{control - 2}:0], reset}}; "
+                  f"{i}_start_q <= {{{i}_start_q[{control - 2}:0], start_port}}; end"]
+        V.append("")
     wires = {}                                      # (instance, FIFO port) -> the link's wires
     for f in links:
         (pi, pp), (ci, cp) = f["from"].split("."), f["to"].split(".")
@@ -116,10 +129,11 @@ def _top(instances, prefix, links) -> str:
         need(bits == other, f"link {f['from']} -> {f['to']}: {bits} bits into {other}")
         V += [f"  wire [{bits - 1}:0] {wire}_din, {wire}_dout;",
               f"  wire {wire}_write, {wire}_read, {wire}_full_n, {wire}_empty_n;",
+              *(_far(f, wire, bits) if "regions" in f else [
               f"  dataflow_fifo #(.QUEUESIZE_LOG({max(2, (f['depth'] - 1).bit_length())}), .BITSIZE_din({bits}), .BITSIZE_dout({bits}))",
-              f"    {wire}_i (.clock(clock), .reset(reset),",
+              f"    {wire}_i (.clock(clock), .reset({f'{ci}_reset_q[{control - 1}]' if control else 'reset'}),",
               f"      .din({wire}_din), .write({wire}_write), .full_n({wire}_full_n),",
-              f"      .dout({wire}_dout), .read({wire}_read), .empty_n({wire}_empty_n));"]
+              f"      .dout({wire}_dout), .read({wire}_read), .empty_n({wire}_empty_n));"])]
     V.append("")
     # A module pulses its done for one cycle, each at another time: every pulse is held until all have come. The
     # kernel's done must be a pulse too, or Vitis takes the end of one run for the end of the next.
@@ -131,7 +145,8 @@ def _top(instances, prefix, links) -> str:
     V += [f"      if ({i}_done) {i}_done_q <= 1'b1;" for i in instances]
     V += ["      if (all_done) done_reported <= 1'b1;", "    end", "  end", "  assign done_port = all_done & ~done_reported;", ""]
     for i, m in instances.items():
-        pins = [".clock(clock)", ".reset(reset)", ".start_port(start_port)", f".done_port({i}_done)"]
+        reset, start = (f"{i}_reset_q[{control - 1}]", f"{i}_start_q[{control - 1}]") if control else ("reset", "start_port")
+        pins = [".clock(clock)", f".reset({reset})", f".start_port({start})", f".done_port({i}_done)"]
         pins += [f".{p}({names[i, p]})" for p in m.axi + m.addresses]
         pins += [".cache_reset(cache_reset)"] if m.has_cache_reset else []
         for side in (("_din", "_write", "_full_n"), ("_dout", "_read", "_empty_n")):
@@ -141,3 +156,22 @@ def _top(instances, prefix, links) -> str:
                     pins += [f".{signals[s]}({wires[i, port]}{s})" for s in side]
         V.append(f"  {prefix[i]}_top_level {i}_i (" + ",\n      ".join(pins) + ");")
     return "\n".join(V + ["endmodule"]) + "\n"
+
+
+def _far(link, wire, bits) -> list:
+    """A link with a register in every region it passes: link["regions"], from its writer's to its reader's."""
+    n = len(link["regions"])
+    need(n > 1, f"link {link['from']} -> {link['to']} stays in one region: it needs no registers")
+    at = [wire] + [f"{wire}_r{k}" for k in range(1, n)] + [f"{wire}_in"]        # the wires before each register, and the FIFO's
+    V = []
+    for k in range(n):
+        up, down = at[k], at[k + 1]
+        V += [f"  wire [{bits - 1}:0] {down}_din;", f"  wire {down}_write, {down}_full_n;",
+              f"  link_register #(.BITS({bits}), .FIRST({int(k == 0)}))",
+              f"    {wire}_r{k}_i (.clock(clock), .reset(reset),",
+              f"      .up_din({up}_din), .up_write({up}_write), .up_full_n({up}_full_n),",
+              f"      .din({down}_din), .write({down}_write), .full_n({down}_full_n));"]
+    return V + [f"  far_fifo #(.QUEUESIZE_LOG({max(5, (link['depth'] - 1).bit_length())}), .BITS({bits}), .REGISTERS({n}))",
+                f"    {wire}_i (.clock(clock), .reset(reset),",
+                f"      .din({at[-1]}_din), .write({at[-1]}_write), .full_n({at[-1]}_full_n),",
+                f"      .dout({wire}_dout), .read({wire}_read), .empty_n({wire}_empty_n));"]

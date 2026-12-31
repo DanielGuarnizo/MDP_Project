@@ -8,7 +8,7 @@ set IP   [file join $HERE build ip]
 file mkdir $IP
 create_project -force project [file join $HERE build package] -part $PART
 
-# the floating-point cores the kernel instantiates
+# AMD's cores that the kernel instantiates: floating-point units, registers of the memory ports
 if {[file exists [file join $SRC cores.tcl]]} {
   source [file join $SRC cores.tcl]
   foreach core [get_ips] { generate_target {synthesis} [get_ips $core] }

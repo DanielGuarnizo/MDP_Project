@@ -1,6 +1,7 @@
 """FactorFlow's floorplan -> the Tcl that applies it before placement.
 
-FactorFlow assigns every module to one of the card's SLRs. A FIFO goes with the module that reads it. The cells are
+FactorFlow assigns every module to one of the card's SLRs. A FIFO goes with the module that reads it; the registers of a
+link that has them, one to each region it passes. The cells are
 added to the regions the platform itself uses for its SLRs, and a cell that is not there stops the build.
 
 Synthesis must keep each of those cells whole. Left alone it moves logic across their boundaries, up into the kernel,
@@ -36,9 +37,14 @@ def fifo(link) -> str:
     return f"f_{link['from'].replace('.', '_')}__{link['to'].replace('.', '_')}"
 
 
+def registers(link) -> list:
+    """[(cell, region)] of the registers of a link."""
+    return [(f"{fifo(link)}_r{k}", slr) for k, slr in enumerate(link.get("regions", ()))]
+
+
 def whole(topology, verilog) -> str:
     """The kernel's Verilog, with every module and FIFO that the floorplan places kept whole in synthesis."""
-    names = {n for n, _ in topology["instances"]} | {fifo(f) for f in topology["links"]}
+    names = {n for n, _ in topology["instances"]} | {n for f in topology["links"] for n in (fifo(f), *(r for r, _ in registers(f)))}
     marked = []
 
     def mark(m):
@@ -61,7 +67,8 @@ def tcl(assignment, topology, verilog) -> str:
     out = PROCEDURE
     for slr in sorted(set(assignment.values())):
         modules = [n for n in instances if assignment[n] == slr]
-        fifos = [fifo(f) for f in topology["links"] if assignment[f["to"].split(".")[0]] == slr]
+        fifos = [fifo(f) for f in topology["links"] if assignment[f["to"].split(".")[0]] == slr] \
+            + [n for f in topology["links"] for n, at in registers(f) if at == slr]
         missing = [n for n in modules + fifos if f" {n}_i (" not in verilog]
         need(not missing, f"the kernel has no cells {missing[:5]}")
         out += "".join(f"_fp_put {slr} {{{' '.join(names)}}}\n" for names in (modules, fifos) if names)

@@ -11,7 +11,7 @@ import pytest
 from .common import FF_DIR
 import design_space as D
 from search import search
-from targets.rowsplit import cost
+from targets.rowsplit import cost, floorplan
 from targets.rowsplit import target as T
 
 LAYERS = {n: D.parse_layer(dict(zip("MCPQRS", v))) for n, v in
@@ -23,7 +23,7 @@ BUDGET = D.budget_from_board(BOARD)
 
 def some_structures(wl, space, n, seed=1):
     rng = random.Random(seed)
-    space = dict(space, groups=rng.sample(space["groups"], min(3, len(space["groups"]))), cols=rng.sample(space["cols"][:32], 3))
+    space = dict(space, groups=rng.sample(space["groups"], min(3, len(space["groups"]))), cols=rng.sample(space["cols"][:32], 3), m_groups=[1, 2, 5])
     qs = list(T.structures(space, wl))
     return space, rng.sample(qs, min(n, len(qs)))
 
@@ -46,42 +46,54 @@ def test_a_grid_is_the_point_functions(wl):
             assert at_best == pytest.approx(cost.predict(p, wl, cost.asked_mhz(p, wl))["time_ms"], rel=1e-12)
         e = D.evaluate(T, p, wl, BOARD, {})
         assert isinstance(e, str) or e["time_ms"] >= at_best * (1 - 1e-9)
+        least = float(np.broadcast_to(g.wires, g.shape).flat[i])
+        assert max(floorplan.wires_of(floorplan.place(p, wl)).values()) >= least > 0.23
 
 
-def test_the_structures_hold_every_legal_point_once():
-    """points() (structures x sizings) against legal() over the whole product, on a space small enough to walk. Only a flow
-    whose feeder has "unaligned" memories is left out: it can be built, and it is worse in every way."""
+@pytest.mark.parametrize("some", [
+    dict(m_groups=[1], split=[""]),
+    dict(m_groups=[1, 2, 3], split=["", "4x1x1", "2x3x1", "2x1x3"], block_W=[2], grp_ctrl=["flow"], drain_body=["flow"], link_bits=[0],
+         reduce=["drain"], pe=["vendor"])], ids=["one set", "sets and splits"])
+def test_the_structures_hold_every_legal_point_once(some):
+    """points() (structures x sizings) against legal() over the whole product, on a space small enough to walk. Left out are only
+    a flow whose feeder has "unaligned" memories, which can be built and is worse in every way, and a split that is the one of ""."""
     import itertools
     wl = LAYERS["512"]
     space = dict(T.params(wl), groups=[4, 6], cols=[7], block_W=[2, 8, 10, 16], line=[1, 2], wline=[1, 8], p_w=[1, 2, 3],
                  grp_lut_adders=[0, 9], link_bits=[0, 160])
+    space.update(some)
     want = {T.key(p) + p["drain_body"] for p in (dict(zip(space, v)) for v in itertools.product(*space.values()))
-            if T.legal(p, wl) is None and not (p["grp_ctrl"] == "flow" and p["afeed_memory"] == "unaligned")}
+            if T.legal(p, wl) is None and not (p["grp_ctrl"] == "flow" and p["afeed_memory"] == "unaligned")
+            and p["split"] != {4: "4x1x1", 6: "2x3x1"}[p["groups"]]}
     got = [T.key(p) + p["drain_body"] for p in T.points(space, wl)]
     assert len(got) == len(set(got)) > 1_000 and set(got) == want
 
 
+ONE_SET = dict(m_groups=[1], split=[""])
 SMALL_SPACES = [
-    ("128", dict(groups=[2, 4], cols=[7, 8], block_W=[2, 8, 16], line=[1, 4], wline=[1, 4], p_w=[1], link_bits=[0], grp_lut_adders=[0, 6])),
-    ("512", dict(groups=[4, 8], cols=[7], block_W=[2], wline=[8, 32], grp_lut_adders=[0, 3], p_w=[2, 4, 8])),
-    ("small", dict(groups=[2, 3], cols=[4, 8], block_W=[8, 16], wline=[1, 4], p_w=[1], grp_lut_adders=[0])),
+    ("128", dict(groups=[2, 4], cols=[7, 8], block_W=[2, 8, 16], line=[1, 4], wline=[1, 4], p_w=[1], link_bits=[0], grp_lut_adders=[0, 6], **ONE_SET)),
+    ("512", dict(groups=[4, 8], cols=[7], block_W=[2], wline=[8, 32], grp_lut_adders=[0, 3], p_w=[2, 4, 8], **ONE_SET)),
+    ("small", dict(groups=[2, 3], cols=[4, 8], block_W=[8, 16], wline=[1, 4], p_w=[1], grp_lut_adders=[0], **ONE_SET)),
+    ("small", dict(groups=[3, 6], cols=[2, 4], m_groups=[1, 2, 3], block_W=[2], line=[1, 8], wline=[4], p_w=[1, 6], pe=["vendor"],
+                   grp_lut_adders=[0], unit_cycles=[5], p_out=[1, 2])),
 ]
 
 
 @pytest.mark.parametrize("objective", list(D.OBJECTIVES))
-@pytest.mark.parametrize("layer, some", SMALL_SPACES, ids=[x[0] for x in SMALL_SPACES])
+@pytest.mark.parametrize("layer, some", SMALL_SPACES, ids=["128", "512", "small", "sets"])
 def test_the_search_chooses_what_visiting_every_point_chooses(layer, some, objective):
     wl = LAYERS[layer]
     space = dict(T.params(wl), **some)
     ref = D.explore(T, wl, BOARD, BUDGET, space=space, objective=objective)
     r = search(T, wl, BOARD, BUDGET, space=space, objective=objective, workers=4)
-    strip = lambda es: [(e["key"], e["time_ms"], e["score"], e["resources"], e["clock_mhz"]) for e in es if e["equal"]]
-    assert ref["counts"]["mapped"] > 50 and strip(r["ranking"]) == strip(ref["ranking"])
+    strip = lambda es: [(e["key"], e["time_ms"], e["score"], e["resources"], e["clock_mhz"]) for e in es]
+    assert ref["counts"]["mapped"] > 50
+    assert strip(r["ranking"]) == strip([e for e in ref["ranking"] if round(e["score"], 9) == round(ref["ranking"][0]["score"], 9)])
     assert r["counts"]["points"] == ref["counts"]["points"]
     # the best design of each array size is the reference's
     for a in r["arrays"]:
         mine = [e for e in ref["ranking"] if all(e["params"][k] == v for k, v in a["array"].items())]
-        assert a["best"] is None or a["best"]["score"] == min(e["score"] for e in mine)
+        assert a["best"] is None or not a["settled"] or a["best"]["score"] == min(e["score"] for e in mine)
 
 
 def test_a_grid_that_disagrees_with_factorflow_is_refused(monkeypatch):

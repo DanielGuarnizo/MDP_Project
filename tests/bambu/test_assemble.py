@@ -105,10 +105,11 @@ def test_the_units_become_cores_and_some_adders_use_no_dsp():
     adder = r"\b(grp0___float_adde8m23b_127nih(?:_nodsp)?)\s+(?:#\([^;]*?\)\s*)?\w+\s*\("
     body = lambda t: t[t.index("module grp0_datapath_top_level("):]                         # noqa: E731
     total = len(re.findall(adder, body(out)))
-    mixed = xilinx_cores.without_dsp(out, "grp0", 5)
+    mixed, more = xilinx_cores.without_dsp(out, "grp0", 5)
+    assert more == {xilinx_cores.ADD_NO_DSP}
     names = re.findall(adder, body(mixed))
     assert len(names) == total and sum(n.endswith("_nodsp") for n in names) == 5
-    assert "fp_add_l0_nodsp Add_Subtract 0 false No_Usage" in xilinx_cores.create_tcl([*cores, xilinx_cores.ADD_NO_DSP])
+    assert "fp_add_l0_nodsp Add_Subtract 0 false No_Usage" in xilinx_cores.create_tcl([*cores, *more])
 
 
 @pytest.mark.parametrize("text, expected, why", [
@@ -117,3 +118,19 @@ def test_the_units_become_cores_and_some_adders_use_no_dsp():
 def test_a_unit_that_is_not_bambus_latency_0_one_is_refused(text, expected, why):
     with pytest.raises(Refused, match=why):
         xilinx_cores.insert(text, expected)
+
+
+def test_a_link_between_regions_gets_its_registers_and_each_module_its_own_start_and_reset(modules, tmp_path):
+    plain = assemble.assemble(modules, TOPOLOGY, tmp_path)
+    links = [dict(f, regions=[2, 1, 0]) if k == 0 else f for k, f in enumerate(TOPOLOGY["links"])]
+    far = assemble.assemble(modules, dict(TOPOLOGY, links=links, control_registers=3), tmp_path)
+    assert "link_register" not in plain and "_reset_q" not in plain
+    assert far.count("  link_register #(") == 3 and far.count("  far_fifo #(") == 1
+    assert far.count("  dataflow_fifo #(") == plain.count("  dataflow_fifo #(") - 1
+    for name, _ in TOPOLOGY["instances"]:
+        assert f".reset({name}_reset_q[2]), .start_port({name}_start_q[2])" in far.replace(",\n      ", ", ")
+    near = assemble.assemble(modules, dict(TOPOLOGY, control_registers=3), tmp_path)      # a FIFO inside a region: its reader's reset
+    fifos = [near[i:near.index(";", i)] for i in range(len(near)) if near.startswith("dataflow_fifo #", i)]
+    assert fifos and all("_reset_q[2])" in x and ".reset(reset)" not in x for x in fifos)
+    with pytest.raises(Refused, match="stays in one region"):
+        assemble.assemble(modules, dict(TOPOLOGY, links=[dict(links[0], regions=[1]), *links[1:]]), tmp_path)

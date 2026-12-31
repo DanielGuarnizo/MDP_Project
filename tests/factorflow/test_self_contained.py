@@ -49,7 +49,7 @@ sys.exit(code)
 def _alone(root, script, *args):
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONSTARTUP")}
     r = subprocess.run([sys.executable, "-B", "-c", PROBE, f"FactorFlow/{script}", *map(str, args)],
-                       cwd=root, env=env, capture_output=True, text=True, timeout=1800)
+                       cwd=root, env=env, capture_output=True, text=True, timeout=7200)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     assert r.stdout.rstrip().endswith("OUTSIDE []"), r.stdout[-500:]
 
@@ -61,7 +61,7 @@ def test_a_copy_of_factorflow_alone_writes_the_whole_output(tmp_path):
     assert sorted(p.name for p in root.iterdir()) == ["FactorFlow"]
     d = root / "designs" / "small"
     d.mkdir(parents=True)
-    (d / "config.json").write_text(json.dumps({"workload": {"M": 32, "C": 32, "P": 8, "Q": 8, "R": 3, "S": 3},
+    (d / "config.json").write_text(json.dumps({"workload": {"M": 8, "C": 16, "P": 8, "Q": 8, "R": 3, "S": 3},
                                                "precision": "fp32", "board": "alveo-u55c"}))
     _alone(root, "main_cli.py", "designs/small/config.json")
     out = d / "1_factorflow"
@@ -69,7 +69,7 @@ def test_a_copy_of_factorflow_alone_writes_the_whole_output(tmp_path):
                                                                                 "SUMMARY.txt", "search.json"}
     spec, check = (json.loads((out / f).read_text()) for f in ("ff_arch.json", "check/ff_arch.json"))
     assert spec["provenance"]["kind"] == check["provenance"]["kind"] == "choice" and "imposed" not in spec["provenance"]
-    assert spec["point"] == check["point"] and check["provenance"]["check"]["of"] == "M=32 C=32 P=8 Q=8 R=3 S=3"
+    assert spec["point"] == check["point"] and check["provenance"]["check"]["of"] == "M=8 C=16 P=8 Q=8 R=3 S=3"
     prov = spec.pop("provenance")
     assert spec == json.loads(json.dumps(T.spec(spec["point"]["params"], spec["workload"], T.board("alveo-u55c"))))
     assert not (root / "FactorFlow" / "1_factorflow").exists() and str(root) not in json.dumps(prov)

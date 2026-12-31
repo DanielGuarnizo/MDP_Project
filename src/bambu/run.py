@@ -5,16 +5,17 @@
 
 For the design, and under check/ for the same architecture on a small layer: Bambu 2024.10 compiles every module; the
 rewrites the design asks for are applied to a module's Verilog; the modules and the FIFOs between them are joined into
-one kernel, which gets the Xilinx floating-point cores and the last rewrites. The small kernel is then simulated: every
+one kernel, which gets the Xilinx floating-point cores, the last rewrites and the registers of its memory ports. The small kernel is then simulated: every
 output word must be exact, in Verilator and, in the final form, in xsim. Otherwise this step stops and leaves no record.
 
     top_level.v, *.mem     the kernel, as it goes to the card
-    cores.tcl              the Vivado commands that create its floating-point cores
+    cores.tcl              the Vivado commands that create its AMD cores: floating-point units, port registers
     modules/<module>/      Bambu's output (bambu.v) and the rewritten module (top_level.v)
     input_data/, ff_arch.json      carried on from 2_c
     design.json            the design and the results of the simulations
 """
 import concurrent.futures
+import functools
 import pathlib
 import shutil
 import sys
@@ -23,10 +24,15 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import machine  # noqa: E402
 import steps  # noqa: E402
 from bambu import (assemble, coalesce_registers, fifo_output, fuse_write, hold_enable, one_line_cache,  # noqa: E402
-                   onehot_states, simulate, xilinx_cores, zero_reset)
+                   onehot_states, pipeline_units, simulate, xilinx_cores, zero_reset)
 
 REWRITES = {"coalesce_registers": coalesce_registers.rewrite, "fuse_write": fuse_write.rewrite,
-            "zero_reset": zero_reset.rewrite, "hold_enable": hold_enable.rewrite}
+            "zero_reset": zero_reset.rewrite, "hold_enable": hold_enable.rewrite,
+            **{f"pipeline_units_{n}": functools.partial(pipeline_units.rewrite, cycles=n) for n in pipeline_units.CYCLES}}
+
+
+# Bambu numbers its signals differently in every run, and sometimes gives two of them one name (s_unit_1 + 64, s_unit_16 + 4)
+NAMED_TWICE, TRIES = "is already present in Datapath_i", 5
 
 
 def compile_module(source, folder, m):
@@ -34,7 +40,10 @@ def compile_module(source, folder, m):
     folder.mkdir(parents=True)
     shutil.copyfile(source / "conv.c", folder / "conv.c")
     log = folder / "bambu.log"
-    code = machine.run(m["bambu"], folder, log, path=[machine.fact("bambu_bin")], timeout=4 * 3600)
+    for _ in range(TRIES):
+        code = machine.run(m["bambu"], folder, log, path=[machine.fact("bambu_bin")], timeout=4 * 3600)
+        if code == 0 or NAMED_TWICE not in log.read_text(errors="replace"):
+            break
     verilog = folder / "top_level.v"
     steps.need(code == 0 and verilog.is_file() and verilog.stat().st_size, f"Bambu fails on {folder.name} ({log}):\n{machine.tail(log)}")
     verilog.rename(folder / "bambu.v")
@@ -53,7 +62,8 @@ def compile_module(source, folder, m):
 
 
 def join(record, modules, out) -> tuple:
-    """The rewritten modules -> (the kernel with Bambu's floating-point units, the final kernel, its cores)."""
+    """The rewritten modules -> (the kernel with Bambu's floating-point units, the final kernel, the Tcl that creates its cores,
+    their names)."""
     topology, specs = record["topology"], record["modules"]
     text, _ = one_line_cache.correct(assemble.assemble(modules, topology, out))
     kernel, cores = fifo_output.rewrite(text), []
@@ -65,10 +75,10 @@ def join(record, modules, out) -> tuple:
             first.setdefault(m, instance)
         for name, m in specs.items():
             if m["lut_adders"]:
-                text = xilinx_cores.without_dsp(text, first[name], m["lut_adders"])
-                cores = sorted({*cores, xilinx_cores.ADD_NO_DSP})
+                text, more = xilinx_cores.without_dsp(text, first[name], m["lut_adders"])
+                cores = sorted({*cores, *more})
     final, _ = onehot_states.rewrite(fifo_output.rewrite(text))
-    return kernel, final, cores
+    return kernel, final, xilinx_cores.create_tcl(cores) * bool(cores), cores
 
 
 def build(source, folder) -> dict:
@@ -78,10 +88,10 @@ def build(source, folder) -> dict:
     with concurrent.futures.ThreadPoolExecutor(machine.fact("jobs", "bambu")) as pool:
         for job in [pool.submit(compile_module, source / name, modules / name, m) for name, m in record["modules"].items()]:
             job.result()
-    kernel, final, cores = join(record, modules, folder)
+    kernel, final, tcl, cores = join(record, modules, folder)
     (folder / "top_level.v").write_text(final)
     if cores:
-        (folder / "cores.tcl").write_text(xilinx_cores.create_tcl(cores))
+        (folder / "cores.tcl").write_text(tcl)
     shutil.copytree(source / "input_data", folder / "input_data")
     shutil.copyfile(source / "ff_arch.json", folder / "ff_arch.json")
     print(f"  {folder.name}: {len(record['modules'])} modules compiled and joined, {len(final) / 1e6:.1f} MB of Verilog, "
@@ -97,7 +107,7 @@ def check(folder, record, kernel, final) -> list:
     simulate.prepare(folder / "simulation_verilator", kernel, memories, data, bundles, outputs)
     results = simulate.verilator(folder / "simulation_verilator")
     simulate.prepare(folder / "simulation_xsim", final, memories, data, bundles, outputs)
-    return results + simulate.xsim(folder / "simulation_xsim", record["cores"], part)
+    return results + simulate.xsim(folder / "simulation_xsim", record["cores"], (folder / "cores.tcl").read_text() if record["cores"] else "", part)
 
 
 def step(source, folder):

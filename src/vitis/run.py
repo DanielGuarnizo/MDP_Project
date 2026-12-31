@@ -10,7 +10,7 @@ line; the last line starts with DONE or FAILED when it has ended.
 
     panda.xclbin       the bitstream, at FactorFlow's clock
     host_program       the program that runs it on the card, with accel_config.json and input_data/
-    routed.json        the clock the routed kernel reaches and the four resources
+    routed.json        the clock the routed kernel reaches, the four resources and the wires between the regions
     link.sh, *.tcl, src/, host/    the Vitis project; reports/ and build/ (on the build disk): what Vivado wrote
     design.json        the design, its clock and its resources
 """
@@ -146,12 +146,12 @@ def build(source, folder, status):
 
     status.start("clock and resources")
     asked = record["kernel_mhz"]
-    reached, used = clock.routed(folder, asked), resources.routed(folder)
-    steps.write(folder / "routed.json", {"kernel_mhz": asked, "clock": reached, "resources": used})
+    reached, used, wires = clock.routed(folder, asked), resources.routed(folder), resources.wires(folder)
+    steps.write(folder / "routed.json", {"kernel_mhz": asked, "clock": reached, "resources": used, "wires": wires})
     steps.need(reached["fmax_mhz"] >= asked, f"the routed kernel reaches {reached['fmax_mhz']} MHz, FactorFlow chose {asked} MHz: "
                                              f"its output would be wrong")
     clock.set_clock(folder / "build/panda.xclbin", asked, folder / "panda.xclbin")
-    steps.write(folder / steps.RECORD, {**record, "routed": {"fmax_mhz": reached["fmax_mhz"], "resources": used}})
+    steps.write(folder / steps.RECORD, {**record, "routed": {"fmax_mhz": reached["fmax_mhz"], "resources": used, "wires": wires}})
     status.write(f"DONE {asked} MHz (the routed kernel reaches {reached['fmax_mhz']}), " + ", ".join(f"{v:,} {k}" for k, v in used.items()))
 
 

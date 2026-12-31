@@ -29,6 +29,15 @@ _8X8 = dict(_ALL, groups=8, cols=8, block_W=16, line=2)
 _LEAN = dict(grp_ctrl="nd", wline=4, wline_count=1)
 _FLOW = dict(_ALL, groups=8, block_W=2, wline=8, p_w=8, stream_last=True, grp_ctrl="flow", linear=True, wline_count=1,
              drain_body="flow", grp_coalesce=True, grp_zero_reset=True)
+
+
+def weight_copies_lut(point) -> float:
+    """The LUTs of one flow group from before 2026-12-29 that today's hasn't: Bambu copied every weight for the second position of
+    an iteration, and each multiplier chose between the two (src/generator/compute_group.py)."""
+    N = point.get("col_positions", 1)
+    return point["cols"] * (561 * N - 200 * (N - 1)) if point.get("grp_ctrl") == "flow" else 0
+
+
 MC3, MC2 = 9.999, 6.666            # ns: 3 or 2 periods of the platform's 3.333 ns kernel clock
 
 
@@ -54,6 +63,7 @@ class Build:
     one_hot: bool = True           # Bambu's controllers rewritten one-hot, as every design since November 2026
     note: str = ""
     kernel_us: float = None
+    weight_copies: bool = True     # a flow group from before 2026-12-29: see weight_copies_lut()
 
     @property
     def asked_mhz(self) -> float:
@@ -154,6 +164,124 @@ BUILDS = (
           126.7, None, 426_437, 370_142, 582, 2_404, (307_741, 181_174, 384, 2_400),
           _r((.2608, .3777, .3440), (.2292, .2768, .3601), (.1944, .2344, .3659)), (9_351, 8_620),
           note="a diagnostic, never a result: L128flow's kernel asked for 135 MHz, synthesised module by module"),
+    Build("L128registered", L128, dict(_ALL, groups=2, cols=32, block_W=2, line=32, afeed_memory="parity", wline=64, masters_per_afeed=2,
+                                       stream_last=True, grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True,
+                                       grp_zero_reset=True, grp_lut_adders=3, p_out=2, write_outstanding=32, unit_cycles=5),
+          "vitis_builds/L128_20261226_151141", "not routed", 4.0,
+          None, 7.329, 586_512, 917_405, 824, 3_844, (492_453, 730_186, 626, 3_840),
+          _r((.1330, .5876, .6347), (.0863, .3036, .8363), (.0000, .5833, .6680)), (9_255, 10_498),
+          note="FactorFlow's free choice of 2026-12-26 at 250 MHz, with units of five cycles and AMD's register slices on the memory "
+               "ports. The router gave up at congestion level 7: a group, all the drains and the weight feeder were in one region, "
+               "which needed 93% of its vertical wires (F342). Its slowest paths were links between regions, the start and the reset"),
+    Build("L512loaders", L512, dict(_ALL, groups=2, cols=7, m_groups=3, block_W=2, line=8, afeed_memory="parity", wline=16, masters_per_afeed=1,
+                                    p_w=6, stream_last=True, grp_ctrl="flow", linear=True, wline_count=1, drain_body="flow", grp_coalesce=True,
+                                    grp_zero_reset=True, grp_lut_adders=9, write_outstanding=32, unit_cycles=5, port_loaders=True,
+                                    link_registers=True), "vitis_builds/full_20261227_034757", "not routed", 4.0,
+          None, 4.713, 471_494, 747_181, 256, 2_020, (349_338, 548_463, 58, 2_016),
+          _r((.2104, .4439, .4334), (.0863, .2202, .0744), (.0000, .3008, .3568)), (10_299, 11_710),
+          note="FactorFlow's free choice of 2026-12-27 at 250 MHz, the first with loaders and with registers on the links. Its regions need 25 to "
+               "30% of their wires, but 21 links of 512 bits meet at one merge: the 32 x 32 tiles around it need 103% (F355). Since then "
+               "several drains can share a memory word, and FactorFlow counts a module's size in its wires (F366)"),
+    Build("L512shared", L512, dict(_ALL, groups=1, cols=10, m_groups=4, block_W=2, line=32, afeed_memory="parity", wline=32, masters_per_afeed=1,
+                                   p_w=4, stream_last=True, grp_ctrl="flow", linear=True, wline_count=1, drain_body="flow", grp_coalesce=True,
+                                   grp_zero_reset=True, write_outstanding=32, unit_cycles=5, port_loaders=True, link_registers=True,
+                                   drains_per_word=4), "vitis_builds/full_20261227_190212", "routed", 4.762,
+          212.82, None, 387_261, 720_467, 255, 2_644, (289_519, 533_702, 57, 2_640),
+          _r((.1908, .3573, .3450), (.0863, .2188, .0744), (.0000, .4036, .4570)), (8_429, 10_106),
+          note="FactorFlow's free choice of 2026-12-27 at 210 MHz, the first with several drains to a memory word (F383)"),
+    Build("L128shared", L128, dict(_ALL, groups=4, cols=8, col_positions=2, block_W=2, line=8, afeed_memory="copies", wline=32, masters_per_afeed=1,
+                                   stream_last=True, grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True, grp_zero_reset=True,
+                                   grp_lut_adders=3, write_outstanding=32, unit_cycles=3, port_loaders=True, link_registers=True,
+                                   drains_per_word=4), "vitis_builds/full_20261227_172827", "routed", 5.0,
+          202.02, None, 519_397, 604_722, 910, 3_844, (432_718, 419_654, 712, 3_840),
+          _r((.3337, .4268, .4359), (.4673, .4732, .4137), (.3111, .3750, .5846)), (12_772, 9_282),
+          note="FactorFlow's free choice of 2026-12-27 at 200 MHz (F382)"),
+    Build("L512fixed", L512, dict(_ALL, groups=1, cols=10, block_W=2, line=32, afeed_memory="parity", wline=32, masters_per_afeed=1,
+                                  p_w=4, stream_last=True, grp_ctrl="flow", linear=True, wline_count=1, drain_body="flow",
+                                  grp_coalesce=True, grp_zero_reset=True, write_outstanding=32, unit_cycles=5, port_loaders=True,
+                                  m_groups=4, link_registers=True, drains_per_word=4),
+          "vitis_builds/full_20261228_123247", "routed", 4.763, 211.96, None,
+          388_853, 720_030, 255, 2_644, (289_363, 533_294, 57, 2_640),
+          _r((.1915, .3571, .3481), (.0863, .2188, .0744), (.0000, .4036, .4570)), (8_427, 10_109),
+          card=(210, 1.2230, 5, "F389"),
+          note="FactorFlow's free choice of 2026-12-27: L512shared with its drains' words corrected, the first to reach the aim for 512 channels"),
+    Build("L128fixed", L128, dict(_ALL, groups=4, cols=8, block_W=2, line=8, afeed_memory="copies", wline=32, masters_per_afeed=1,
+                                  stream_last=True, grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True,
+                                  grp_zero_reset=True, grp_lut_adders=3, write_outstanding=32, unit_cycles=3, port_loaders=True,
+                                  col_positions=2, link_registers=True, drains_per_word=4),
+          "vitis_builds/full_20261228_123318", "routed", 5.001, 202.76, None,
+          519_513, 604_743, 910, 3_844, (432_939, 419_654, 712, 3_840),
+          _r((.3439, .4171, .4355), (.4673, .4732, .4137), (.3111, .3750, .5846)), (12_755, 9_283),
+          card=(200, 0.8204, 5, "F389"),
+          note="FactorFlow's free choice of 2026-12-27: L128shared with its drains' words corrected"),
+    Build("L64fixed", L64, dict(_ALL, groups=4, cols=8, block_W=2, line=16, afeed_memory="parity", wline=4, masters_per_afeed=1,
+                                stream_last=True, grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True,
+                                grp_zero_reset=True, grp_lut_adders=3, p_out=2, write_outstanding=32, unit_cycles=3,
+                                port_loaders=True, col_positions=2, link_registers=True, drains_per_word=2),
+          "vitis_builds/full_20261228_124859", "routed", 5.001, 200.36, None,
+          565_354, 686_139, 462, 3_844, (474_756, 497_021, 264, 3_840),
+          _r((.3610, .4872, .4541), (.1339, .3065, .2470), (.3111, .3750, .5846)), (13_064, 9_295),
+          card=(200, 0.8962, 5, "F398"), kernel_us=705.9,
+          note="FactorFlow's free choice of 2026-12-27"),
+    Build("L128wires", L128, dict(_ALL, groups=4, cols=8, block_W=2, line=16, afeed_memory="copies", wline=8, masters_per_afeed=1,
+                                  stream_last=True, grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True,
+                                  grp_zero_reset=True, grp_lut_adders=3, p_out=2, write_outstanding=32, unit_cycles=3,
+                                  port_loaders=True, m_groups=2, link_registers=True, drains_per_word=4),
+          "vitis_builds/full_20261229_013552", "routed", 5.001, 201.13, None,
+          518_751, 725_829, 490, 3_844, (423_207, 536_958, 292, 3_840),
+          _r((.2798, .3799, .5361), (.1815, .4732, .0744), (.1556, .3333, .7721)), (13_564, 14_400),
+          card=(200, 0.7970, 5, "F397"), kernel_us=641.5, weight_copies=False,
+          note="FactorFlow's free choice of 2026-12-28, the first with the floorplan of the fewest wires and groups without weight copies"),
+    Build("L64wires", L64, dict(_ALL, groups=4, cols=8, block_W=2, line=16, afeed_memory="copies", masters_per_afeed=1, stream_last=True,
+                                grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True, grp_zero_reset=True, p_out=2,
+                                write_outstanding=32, unit_cycles=3, port_loaders=True, m_groups=2, link_registers=True, drains_per_word=4),
+          "vitis_builds/full_20261229_015136", "routed", 5.001, 201.05, None,
+          523_843, 760_009, 654, 4_228, (434_477, 570_973, 456, 4_224),
+          _r((.2723, .3786, .5568), (.4256, .4732, .0744), (.1722, .4844, .7305)), (14_588, 14_969),
+          card=(200, 0.9194, 5, "F411"), weight_copies=False,
+          note="FactorFlow's free choice of 2026-12-28, by the same version as L128wires"),
+    Build("L64small", L64, dict(_ALL, groups=4, cols=6, block_W=2, line=16, afeed_memory="parity", masters_per_afeed=1, stream_last=True,
+                                grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True, grp_zero_reset=True, p_out=2,
+                                write_outstanding=32, unit_cycles=3, port_loaders=True, col_positions=2, link_registers=True, drains_per_word=4),
+          "vitis_builds/full_20261229_135126", "routed", 5.001, 203.25, None,
+          429_274, 606_742, 430, 3_172, (329_829, 416_763, 232, 3_168),
+          _r((.1956, .3455, .4491), (.1726, .2202, .2470), (.0000, .2943, .7383)), (12_291, 12_118),
+          card=(200, 1.1640, 5, "F424"), kernel_us=946.6, weight_copies=False,
+          note="FactorFlow's free choice of 2026-12-29 with time over the free part of the board as its objective: the smallest kernel for 64 channels. "
+               "With L512small and L128small the first version whose three designs reach the aim"),
+    Build("L512small", L512, dict(_ALL, groups=1, cols=10, block_W=2, line=16, afeed_memory="parity", wline=32, masters_per_afeed=1, p_w=4,
+                                  stream_last=True, grp_ctrl="flow", linear=True, wline_count=1, drain_body="flow", grp_coalesce=True,
+                                  grp_zero_reset=True, write_outstanding=32, unit_cycles=5, port_loaders=True, m_groups=4, link_registers=True,
+                                  drains_per_word=4),
+          "vitis_builds/full_20261229_140517", "routed", 4.763, 212.54, None,
+          364_514, 701_128, 255, 2_644, (266_295, 514_592, 57, 2_640),
+          _r((.1946, .3113, .3345), (.0863, .2188, .0744), (.0000, .2526, .6081)), (8_410, 11_793),
+          card=(210, 1.2456, 5, "F424"), kernel_us=1_008.5, weight_copies=False,
+          note="the same version's free choice for 512 channels"),
+    Build("L128small", L128, dict(_ALL, groups=4, cols=8, block_W=2, line=16, afeed_memory="copies", wline=8, masters_per_afeed=1, stream_last=True,
+                                  grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True, grp_zero_reset=True, grp_lut_adders=3,
+                                  write_outstanding=32, unit_cycles=3, port_loaders=True, m_groups=2, link_registers=True, drains_per_word=8),
+          "vitis_builds/full_20261229_172421", "routed", 5.001, 201.05, None,
+          513_129, 714_287, 490, 3_844, (420_716, 529_188, 292, 3_840),
+          _r((.2761, .3824, .5245), (.2664, .3884, .0744), (.1611, .3385, .7617)), (13_046, 15_072),
+          card=(200, 0.8374, 5, "F425"), kernel_us=681.7, weight_copies=False,
+          note="the same version's free choice for 128 channels"),
+    Build("L64wide", L64, dict(_ALL, groups=4, cols=16, block_W=2, line=32, afeed_memory="parity", masters_per_afeed=1, stream_last=True,
+                               grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True, grp_zero_reset=True, p_out=4,
+                               write_outstanding=32), "vitis_builds/L64_20261226_011853", "routed", 8.697,
+          115.64, None, 592_091, 623_118, 426, 4_228, (508_672, 422_758, 228, 4_224),
+          _r((.5510, .5526, .2572), (.1711, .3036, .1592), (.4333, .6458, .3242)), (11_445, 7_245),
+          card=(115, 1.3880, 5, "F328"),
+          note="FactorFlow's free choice of 2026-12-26, the first with the whole time and the whole board in its objective. 92% of the "
+               "CLBs of two regions are taken, and more LUTs than usual hold two functions (F326)"),
+    Build("L128wide", L128, dict(_ALL, groups=8, cols=10, block_W=2, line=8, afeed_memory="copies", wline=4, masters_per_afeed=1, p_w=2,
+                                 stream_last=True, grp_ctrl="flow", linear=True, wline_count=1, drain_body="flow", grp_coalesce=True,
+                                 grp_zero_reset=True, grp_lut_adders=3, p_out=2, write_outstanding=32),
+          "vitis_builds/L128_20261226_023429", "routed", 8.697,
+          115.0, None, 676_825, 603_453, 430, 4_804, (581_850, 388_232, 232, 4_800),
+          _r((.5674, .5248, .4644), (.2158, .2202, .2039), (.5833, .4688, .5482)), (12_548, 9_898),
+          note="FactorFlow's free choice of 2026-12-26 with the whole time and the whole board in its objective. The router left 37 "
+               "paths up to 0.041 ns too slow; the optimisation after routing closed them"),
     Build("L64parity", L64, dict(_ALL, groups=4, cols=8, block_W=2, line=32, afeed_memory="parity", masters_per_afeed=1, stream_last=True,
                                  grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True, grp_zero_reset=True, grp_lut_adders=3,
                                  p_out=2, write_outstanding=32), "vitis_builds/L64_20261225_065127", "routed", 8.697,

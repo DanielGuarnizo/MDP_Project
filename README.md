@@ -11,9 +11,6 @@ FactorFlow, our extended version of the analytical mapper, reads the layer and d
 accelerator: the mapping and the architecture together. Every later step only builds what
 FactorFlow decided.
 
-**The rules of the project are in the project notes**: the goal, how the code must be organised,
-and a list of what does not follow the rules yet. Read it before changing anything.
-
 ## Set up
 
 ```bash

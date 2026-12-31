@@ -144,6 +144,7 @@ def tools(monkeypatch, tmp_path):
     monkeypatch.setattr(run, "FREE_GB", 0)
     monkeypatch.setattr(clock, "routed", lambda folder, mhz: {"fmax_mhz": state["fmax"]})
     monkeypatch.setattr(resources, "routed", lambda folder: {"lut": 400000, "ff": 1, "bram": 2.5, "dsp": 3})
+    monkeypatch.setattr(resources, "wires", lambda folder: {"boundary wires": 0.5})
     monkeypatch.setattr(clock, "set_clock", lambda source, mhz, target: target.write_text(str(mhz)))
     return state
 
@@ -209,3 +210,12 @@ def test_a_build_whose_jobs_stop_is_ended(tmp_path):
     assert not run.stalled(log)
     assert machine.run("sleep 300", tmp_path, tmp_path / "x.log", stalled=lambda _: True) == 125
 
+
+def test_the_wires_are_those_of_the_boundary_crossed_most(tmp_path):
+    f = tmp_path / resources.REGIONS
+    f.parent.mkdir(parents=True)
+    f.write_text("| SLR2 <-> SLR1 | 8743 |       | 23040 | 37.95 |\n| SLR1 <-> SLR0 | 10001 |       | 23040 | 43.41 |\n")
+    assert resources.wires(tmp_path) == {"boundary wires": 0.4341}
+    f.write_text("")
+    with pytest.raises(steps.Refused, match="no row of a boundary"):
+        resources.wires(tmp_path)

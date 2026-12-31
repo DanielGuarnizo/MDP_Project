@@ -31,13 +31,33 @@ proc set_clock_uncertainty {args} { puts "uncertainty $args" }
 @pytest.mark.parametrize("mhz, cycles, uncertainty, required", [(100, 3, 0, 10.0), (110, 3, 0.909, 9.091), (115, 3, 1.304, 8.696), (120, 3, 1.667, 8.333),
                                                                 (85, 4, 1.569, 11.765), (150, 2, 0, 6.667)])
 def test_the_target_is_the_period_of_factorflows_clock(mhz, cycles, uncertainty, required):
-    assert clock.timing(mhz) == {"requirement_ns": required, "cycles": cycles, "uncertainty_ns": uncertainty}
+    t = clock.timing(mhz)
+    assert (t["requirement_ns"], t["cycles"], t["uncertainty_ns"]) == (required, cycles, uncertainty)
     out = _run(clock.constraints(mhz))
     assert out[:2] == [f"multicycle {cycles} -setup -from {clock.CLOCK} -to {clock.CLOCK}", f"multicycle {cycles - 1} -hold -from {clock.CLOCK} -to {clock.CLOCK}"]
     asked = [float(x.split()[2]) for x in out if x.startswith("uncertainty")]
     assert len(asked) == (uncertainty > 0) and abs(cycles * 1000 / 300 - sum(asked) - 1000 / mhz) < 0.001
     assert out[-1] == f"KERNEL CLOCK: {cycles} cycles of 3.33333 ns, required {required:.3f} ns"
     assert f"{required:.3f} ns" in clock.describe(mhz)
+
+
+@pytest.mark.parametrize("mhz", range(20, 300, 5))
+def test_a_held_unit_gets_two_periods(mhz):
+    out = _run("proc get_cells {args} { return {a b c} }\nproc set_max_delay {args} { puts \"at most $args\" }\n" + clock.constraints(mhz, 3))
+    (ns,) = [float(x.split()[2]) for x in out if x.endswith(f"-from {clock.CLOCK} -through {{a b c}} -to {clock.CLOCK}")]
+    assert abs(ns - clock.timing(mhz)["uncertainty_ns"] - 2000 / mhz) < 0.002
+    assert "-through" not in clock.constraints(mhz)
+    with pytest.raises(AssertionError, match="expected 4 units held for two cycles, got 3"):
+        _run("proc get_cells {args} { return {a b c} }\n" + clock.constraints(mhz, 4))
+
+
+@pytest.mark.parametrize("mhz", range(20, 300, 5))
+def test_the_buffers_addresses_get_two_periods(mhz):
+    out = _run("proc get_cells {args} { return {a b} }\nproc set_max_delay {args} { puts \"at most $args\" }\n" + clock.constraints(mhz, 0, True))
+    (ns,) = [float(x.split()[2]) for x in out if x.endswith(f"-from {{a b}} -to {clock.CLOCK}")]
+    assert abs(ns - clock.timing(mhz)["uncertainty_ns"] - 2000 / mhz) < 0.002
+    with pytest.raises(AssertionError, match="found no register of a buffer's address"):
+        _run("proc get_cells {args} { return {} }\n" + clock.constraints(mhz, 0, True))
 
 
 @pytest.mark.parametrize("mhz", [97, 0, -100, 300, None])
@@ -85,6 +105,8 @@ def test_the_routed_clock_is_the_period_less_the_slack(tmp_path):
     assert clock.routed(_build(tmp_path), 100)["fmax_mhz"] == 100.58          # the 64-channel design of 2026-11-15
     assert clock.routed(_build(tmp_path, wns="-0.500"), 100)["fmax_mhz"] == 95.24
     assert clock.routed(_build(tmp_path, wns="0.000", uu="1.667", logged="8.333"), 120)["fmax_mhz"] == 120
+    held = _build(tmp_path, wns="-1.000", requirement="11.667", uu="1.667", logged="5.000")       # the worst path has two periods
+    assert clock.routed(held, 200)["fmax_mhz"] == 166.67 and clock.routed(held, 200)["requirement_ns"] == 5
 
 
 @pytest.mark.parametrize("mhz, build, why", [

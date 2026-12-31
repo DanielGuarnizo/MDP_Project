@@ -2,6 +2,7 @@
 program with its configuration and data, and the script that links it all."""
 import json
 import pathlib
+import re
 import shutil
 
 import machine
@@ -31,7 +32,8 @@ def write(source, folder, record, spec):
     (src / "top_level.v").write_text(floorplan.whole(record["topology"], verilog))
     for f in [*source.glob("*.mem"), *source.glob("cores.tcl")]:
         shutil.copyfile(f, src / f.name)
-    (folder / "kernel_clock.tcl").write_text(clock.constraints(record["kernel_mhz"]))
+    (folder / "kernel_clock.tcl").write_text(clock.constraints(
+        record["kernel_mhz"], held_units(verilog, record["topology"]), any("regions_crossed" in a for a in record["topology"]["axi"])))
     assignment = spec["predicted"].get("floorplan", {}).get("assignment")
     need(assignment, "ff_arch.json has no floorplan (predicted.floorplan.assignment)")
     (folder / "floorplan.tcl").write_text(floorplan.tcl(assignment, record["topology"], verilog))
@@ -51,6 +53,18 @@ def write(source, folder, record, spec):
     shutil.copytree(source / "input_data", folder / "input_data")
     shutil.copyfile(source / "ff_arch.json", folder / "ff_arch.json")
     return platform
+
+
+def held_units(verilog, topology) -> int:
+    """The units of the kernel whose operands hold for two cycles (src/bambu/pipeline_units.py): in each module, times its
+    instances."""
+    count = {}
+    for m in re.findall(r"^\s*(\w+?)___float_\w+_held\s+\w+\s*\(", verilog, re.M):
+        count[m] = count.get(m, 0) + 1
+    first, total = {}, 0                            # a module bears the name of its first instance
+    for instance, m in topology["instances"]:
+        total += count.get(first.setdefault(m, instance), 0)
+    return total
 
 
 def _link(platform, banks) -> str:

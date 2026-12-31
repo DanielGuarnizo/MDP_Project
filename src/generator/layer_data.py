@@ -7,6 +7,8 @@ The input and the weights are random (fixed seed). Buffer dram_<k> is the memory
                    lies on master b % m at index b // m.
   dram_{m*G + f}   weight feeder f: for every pass, for every group it feeds, for every column, the 16 weights of the
                    pass's (chunk, r, s) pair
+                   (m_groups = K sets of groups: group u is group u // K of the reduction, in set u % K, which computes its
+                   own cols output channels, k * cols .. of each cols * K)
   the last ones    the output, one buffer for each writer (as many columns each, in column order), 16 positions a beat, in
                    the order [group of output channels][beat][column]
 
@@ -17,6 +19,9 @@ is not associative, so only this order gives the same bits.
 
 The hardware may compute more than the layer: a padded grid, or a sequence of positions rounded up (linear); and
 whole groups of output channels. The input is padded with zeros, and layer_output() keeps the layer's values.
+
+With output positions on the columns, N = col_positions columns share an output channel: column m * N + n holds, of channel m,
+the pairs of positions 2(i*N + n), 2(i*N + n) + 1 for i = 0, 1, ...; [column] above is that index.
 """
 import numpy as np
 
@@ -67,20 +72,23 @@ def convolve(x, w, group_pairs, reduce, passes=None):
 
 
 def make(layer, *, cols, n_mb, group_pairs, masters, feeders, rows, row_len, linear_positions=0, reduce="drain",
-         flow=False, writers=1):
+         flow=False, writers=1, m_groups=1, col_positions=1, row_width=0, share=1):
     """-> ({buffer: bytes}, [the output bytes of each writer], max |output - the exact convolution|).
 
     layer: M, C, P, Q, R, S. rows x row_len: the output grid the hardware computes. linear_positions: positions of the
     row-major sequence it computes instead of whole rows (0: the grid). flow: the flow drain leaves the first values
-    of the next group of output channels in the positions of a group's last beat that lie past the sequence."""
+    of the next group of output channels in the positions of a group's last beat that lie past the sequence.
+    row_width: pixels of a row of the input as the feeders hold it, if it is padded. share: the columns whose words fill
+    an output beat together."""
     M, C, P, Q, R, S = (layer[k] for k in ("M", "C", "P", "Q", "R", "S"))
     rng = np.random.default_rng(SEED)
     x0 = rng.uniform(-1, 1, (C, P + R - 1, Q + S - 1)).astype(np.float32)
     w0 = rng.uniform(-1, 1, (M, C, R, S)).astype(np.float32)
-    H, W = rows + R - 1, row_len + S - 1
+    H, W = rows + R - 1, row_width or row_len + S - 1
     x = np.zeros((C, H, W), np.float32)
     x[:, :P + R - 1, :Q + S - 1] = x0
-    M_hw = cols * n_mb
+    K, outs = m_groups, cols * m_groups             # outs: the output channels computed at once
+    M_hw = outs * n_mb
     w = np.concatenate([w0, np.zeros((M_hw - M, C, R, S), np.float32)]) if M_hw > M else w0
 
     bufs = {}
@@ -91,40 +99,54 @@ def make(layer, *, cols, n_mb, group_pairs, masters, feeders, rows, row_len, lin
         for i in range(masters):
             bufs[f"dram_{masters * g + i}"] = _bytes(raw[i::masters])
     G, n_pairs = len(group_pairs), len(group_pairs[0])
-    beats = np.zeros((n_mb * n_pairs, G, cols, LANES), np.float32)
+    beats = np.zeros((n_mb * n_pairs, G * K, cols, LANES), np.float32)
     for mb in range(n_mb):
         for j in range(n_pairs):
-            for g in range(G):
-                c, r, s = group_pairs[g][j]
-                beats[mb * n_pairs + j, g] = w[mb * cols:(mb + 1) * cols, c * LANES:(c + 1) * LANES, r, s]
-    fed = G // feeders
+            for u in range(G * K):
+                c, r, s = group_pairs[u // K][j]
+                first = mb * outs + u % K * cols
+                beats[mb * n_pairs + j, u] = w[first:first + cols, c * LANES:(c + 1) * LANES, r, s]
+    fed = G * K // feeders
     for f in range(feeders):
         bufs[f"dram_{masters * G + f}"] = _bytes(beats[:, f * fed:(f + 1) * fed])
 
+    x, N = x[:, :, :row_len + S - 1], col_positions
     out = convolve(x, w, group_pairs, reduce)
-    n = linear_positions or rows * row_len
-    n_beats = -(-n // BEAT)
-    seq = np.zeros((M_hw, n_beats * BEAT), np.float32)
-    seq[:, :n] = out.reshape(M_hw, -1)[:, :n]
-    if flow and n_beats * BEAT > n and n_mb > 1:
-        first = convolve(x, w[cols:], group_pairs, reduce, passes=1).reshape(M_hw - cols, -1)
-        seq[:M_hw - cols, n:] = first[:, :n_beats * BEAT - n]
-    golden = [_bytes(a) for a in np.split(seq.reshape(n_mb, cols, n_beats, BEAT).transpose(0, 2, 1, 3), writers, axis=2)]
+    n = (linear_positions or rows * row_len) // N    # of a column
+    word = BEAT // share                             # positions of an output word of a column
+    n_words = -(-n // word)
+    seq = np.zeros((M_hw * N, n_words * word), np.float32)
+    seq[:, :n] = _columns(out, n, N)
+    if flow and n_words * word > n and n_mb > 1:
+        first = _columns(convolve(x, w[outs:], group_pairs, reduce, passes=1), n, N)
+        seq[:(M_hw - outs) * N, n:] = first[:, :n_words * word - n]
+    golden = [np.pad(a, ((0, 0), (0, 0), (0, -a.shape[2] % share), (0, 0)))     # zeros where the columns don't fill a beat
+              for a in np.split(seq.reshape(n_mb, outs * N, n_words, word).transpose(0, 2, 1, 3), writers, axis=2)]
+    golden = [_bytes(a) for a in golden]
     bufs.update((f"dram_{masters * G + feeders + k}", bytes(len(g))) for k, g in enumerate(golden))
 
     exact = np.zeros((M, P, Q))
     for r in range(R):
         for s in range(S):
             exact += np.einsum("chw,mc->mhw", x0[:, r:r + P, s:s + Q].astype(np.float64), w0[:, :, r, s].astype(np.float64))
-    got = layer_output(golden, layer, cols=cols, n_mb=n_mb, row_len=row_len)
+    got = layer_output(golden, layer, cols=outs, n_mb=n_mb, row_len=row_len, col_positions=N, share=share)
     return bufs, golden, float(np.max(np.abs(got - exact)))
 
 
-def layer_output(golden, layer, *, cols, n_mb, row_len):
-    """The accelerator's output buffers, one for each writer -> the layer's output [M][P][Q]."""
-    M, P, Q = layer["M"], layer["P"], layer["Q"]
-    parts = [np.frombuffer(g, "<f4").reshape(n_mb, -1, cols // len(golden), BEAT) for g in golden]
-    seq = np.concatenate(parts, axis=2).transpose(0, 2, 1, 3).reshape(n_mb * cols, -1)
+def _columns(out, n, N):
+    """[M][P][Q] -> [column][the n positions it computes]: the pairs of the sequence dealt to the N columns of a channel."""
+    M = len(out)
+    return out.reshape(M, -1)[:, :n * N].reshape(M, n // 2, N, 2).transpose(0, 2, 1, 3).reshape(M * N, n) if N > 1 else \
+        out.reshape(M, -1)[:, :n]
+
+
+def layer_output(golden, layer, *, cols, n_mb, row_len, col_positions=1, share=1):
+    """The accelerator's output buffers, one for each writer -> the layer's output [M][P][Q]. cols: the output channels
+    computed at once, on col_positions columns each, `share` of which fill a beat together."""
+    M, P, Q, N = layer["M"], layer["P"], layer["Q"], col_positions
+    joined = cols * N // len(golden)                 # the columns a writer writes
+    parts = [np.frombuffer(g, "<f4").reshape(n_mb, -1, -(-joined // share) * share, BEAT // share)[:, :, :joined] for g in golden]
+    seq = np.concatenate(parts, axis=2).transpose(0, 2, 1, 3).reshape(n_mb * cols, N, -1, 2).transpose(0, 2, 1, 3).reshape(n_mb * cols, -1)
     at = np.arange(P)[:, None] * row_len + np.arange(Q)
     return np.ascontiguousarray(seq[:M][:, at])
 

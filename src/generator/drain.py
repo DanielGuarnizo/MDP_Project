@@ -257,21 +257,25 @@ def _lean(*, n_pos, passes, n_mb, inputs, W, skip_beats, stream_last, per_iterat
     return C + ["    mb++;", "    if (mb == NMB) return;", "    n = 0; j = 0; k = 0; ps = 0;", "    goto top;", "}"]
 
 
-def _flow(*, n_pos, passes, n_mb, inputs, skip_beats, flush_words) -> list:
+def _flow(*, n_pos, passes, n_mb, inputs, skip_beats, flush_words, output_bits=512, hold_input=False) -> list:
     """The stream: skip_beats leading words of the compute group's empty pipeline, the entries, and flush_words more,
     which empty this pipeline: they count as one more group of output channels before the real ones and one after, and
     are never written out. The accumulator is a delay line, not a memory: the entries pass by in the same order in
     every pass, so a sum is needed a fixed number of iterations after it is made, and a memory's read costs a state.
     The last beat of a group leaves once its first word reaches the bottom of the shift register, already in the next
-    group, so its positions past n_pos hold sums of that group (the host drops them)."""
+    group, so its positions past n_pos hold sums of that group (the host drops them). output_bits: of its words; below
+    512 it writes a part of a beat, which the merge puts beside those of other columns. hold_input: the accumulation's adders
+    have two cycles only if their operands are stored in the state they work in. A tree's sums are; the word of a single
+    input is a copy, stored a state later, unless something is computed from it: so the leading words are made zero."""
     levels = tree_levels(inputs)
     LV = len(levels)
     entries = n_pos // 2                            # a pass
-    rest = entries % 8                              # entries in a group's last output beat (0: it is full)
+    full = output_bits // 64                        # entries of an output word
+    rest = entries % full                           # of a group's last output word (0: it is full)
     C = [f"/* drain{inputs} (flow): one column, {inputs} row-group inputs, 2 positions a word and an iteration,",
          f"   tree of {LV} stages pipelined across iterations, {passes} chunks x {n_mb} M-groups, {n_pos} positions. */",
-         f"#define NPOS {n_pos}", f"#define NCHUNK {passes}", f"#define NMB {n_mb}", f"#define NBO {-(-n_pos // 16)}",
-         "typedef unsigned _BitInt(64) ib_t;", "typedef unsigned _BitInt(512) obeat_t;"] + _ports(inputs)
+         f"#define NPOS {n_pos}", f"#define NCHUNK {passes}", f"#define NMB {n_mb}", f"#define NBO {-(-entries // full)}",
+         "typedef unsigned _BitInt(64) ib_t;", f"typedef unsigned _BitInt({output_bits}) obeat_t;"] + _ports(inputs)
     C += ["void top_level(" + ", ".join([f"ib_t *restrict s{i}" for i in range(inputs)] + ["obeat_t *restrict sout"]) + ")", "{",
           "    union { float f; unsigned u; } c;"]
     C += ["    " + x for x in _tree_registers(levels, 2, "float R{0} = 0;")]
@@ -281,19 +285,20 @@ def _flow(*, n_pos, passes, n_mb, inputs, skip_beats, flush_words) -> list:
           "    " + " ".join(f"int K{o} = 0;" for o in range(1, LV + 1)) + " " + " ".join(f"int F{o} = 1;" for o in range(1, LV)) + " "
           + " ".join(f"int Z{o} = 0;" for o in range(1, LV + 1))
           + (" " + " ".join(f"int Y{o} = 0;" for o in range(1, LV + 1)) if rest else ""),
-          "    " + " ".join(f"ib_t S{m};" for m in range(8)),
+          "    " + " ".join(f"ib_t S{m};" for m in range(full)),
           "    " + " ".join(f"ib_t n{i} = s{i}[0];" for i in range(inputs)),
           f"    int n = 0, k = 0, ps = 0, mb = -1, lim = {skip_beats - 1}, ix = 1, ob = 0, me = 0, wr = 0, wa = 0;",
+          *(["    #pragma GCC nounroll", "    for (; mb <= NMB; mb++) {"] if output_bits < 512 else []),      # a few groups would be unrolled
           "  loop:  /* one iteration: 2 positions enter, every stage advances */", "    {"]
     B = [" ".join(f"ib_t x{i} = n{i}; n{i} = s{i}[ix];" for i in range(inputs)) + " ix++;",
          "int fin = ps == 0, zin = (ps == NCHUNK - 1);" + (" int yin = fin & (mb > 0);" if rest else "")]
-    B += [f"c.u = (unsigned)(x{i}{_shift(32 * t)}); float y{i}_{t} = c.f;" for i in range(inputs) for t in range(2)]
+    B += [f"c.u = {'(mb < 0) ? 0u : ' * hold_input}(unsigned)(x{i}{_shift(32 * t)}); float y{i}_{t} = c.f;" for i in range(inputs) for t in range(2)]
     B += _step(levels, 2)
     word = "(ib_t)u0 | ((ib_t)u1 << 32)"
     B += ["ib_t rd = A0;   /* the previous pass's sum of the entry one stage from its accumulate */",
           " ".join(f"A{m} = A{m + 1};" for m in range(entries - 2)) + f" A{entries - 2} = {word};",
-          " ".join(f"S{m} = S{m + 1};" for m in range(7)) + f" S7 = {word};",
-          f"wr = (Z{LV} & ((K{LV} & 7) == 7))" + (f" | (Y{LV} & (K{LV} == {8 - rest - 1}))" if rest else "") + ";",
+          (" ".join(f"S{m} = S{m + 1};" for m in range(full - 1)) + f" S{full - 1} = {word};").lstrip(),
+          (f"wr = (Z{LV} & ((K{LV} & {full - 1}) == {full - 1}))" if full > 1 else f"wr = Z{LV}") + (f" | (Y{LV} & (K{LV} == {full - rest - 1}))" if rest else "") + ";",
           "wa = ob; ob = ob + wr;"]
     B += _read_ahead("fin" if LV == 1 else f"F{LV - 1}", 2)
     B += _tree_registers(levels, 2, "R{0} = N{0};")
@@ -302,8 +307,9 @@ def _flow(*, n_pos, passes, n_mb, inputs, skip_beats, flush_words) -> list:
     return C + ["    " + s for s in B] + [
         "    }", "    if (wr | me) goto ev;", "    goto loop;",       # one branch: a second test is a state of its own
         "  ev:    /* one output beat of the last pass, or a group's end */",
-        "    if (wr) sout[wa] = " + " | ".join(["(obeat_t)S0"] + [f"((obeat_t)S{m} << {64 * m})" for m in range(1, 8)]) + ";",
+        "    if (wr) sout[wa] = " + " | ".join(["(obeat_t)S0"] + [f"((obeat_t)S{m} << {64 * m})" for m in range(1, full)]) + ";",
         "    if (!me) goto loop;",
         "         /* a group's last entry entered: the leading words, an M-group, the flush */",
-        "    mb++;", "    if (mb > NMB) return;",
-        f"    n = 0; k = 0; ps = 0; lim = (mb == NMB) ? {flush_words - 1} : {passes * entries - 1};", "    goto loop;", "}"]
+        *(["    mb++;", "    if (mb > NMB) return;"] if output_bits == 512 else []),
+        f"    n = 0; k = 0; ps = 0; lim = (mb == NMB{' - 1' if output_bits < 512 else ''}) ? {flush_words - 1} : {passes * entries - 1};",
+        "    goto loop;" if output_bits == 512 else "    }", "}"]

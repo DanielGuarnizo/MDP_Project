@@ -1,4 +1,4 @@
-"""The rules of the repository that a program can check (the project notes)."""
+"""The rules of the repository that a program can check."""
 import ast
 import re
 import sys

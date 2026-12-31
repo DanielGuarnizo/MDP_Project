@@ -21,6 +21,9 @@ CASES = {
     "512 flow": ((512, 512, 7, 7, 3, 3), FLOW),
     "128 flow": ((128, 128, 28, 28, 3, 3), dict(FLOW, groups=4, cols=10, line=4, wline=4, p_w=1)),
     "512 chain": ((512, 512, 7, 7, 3, 3), dict(ND, groups=4, cols=8, block_W=16, line=1, wline=8, masters_per_afeed=2, p_w=2, stream_last=False, reduce="chain")),
+    "512 two sets, eight chunks": ((512, 512, 7, 7, 3, 3), dict(FLOW, groups=4, cols=9, m_groups=2, line=16, wline=32, afeed_memory="copies",
+                                                                unit_cycles=5)),
+    "128 another split": ((128, 128, 28, 28, 3, 3), dict(FLOW, groups=6, cols=4, m_groups=2, split="2x1x3", p_w=4, p_out=2)),
     "taps split": ((48, 32, 30, 20, 3, 3), dict(ND, groups=6, cols=8, block_W=8, line=1, wline=1, masters_per_afeed=2, p_w=1, stream_last=False)),
 }
 # What a spec says about the LAYER: its size, how often each loop runs, the host's data and the prediction. Everything else is
@@ -56,7 +59,8 @@ def test_the_check_layer_is_the_same_accelerator(name):
     ca, cb = core(p, wl, 100), core(p, small, 100)
     for k in ("n_mb", "ppg", "nch", "blocks", "out_beats"):
         assert min(ca[k], 2) == min(cb[k], 2), k
-    assert T.hw_channels(wl["M"], p["cols"]) - wl["M"] == T.hw_channels(small["M"], p["cols"]) - small["M"]
+    assert small != wl
+    assert T.hw_channels(wl["M"], T.out_cols(p)) - wl["M"] == T.hw_channels(small["M"], T.out_cols(p)) - small["M"]
     # within the time a simulation may take, or the smallest layer that still checks this accelerator, which says so
     hours = T.check_hours(p, small)
     assert small == wl or f"about {hours:.1f} hours in xsim" in rule

@@ -7,7 +7,7 @@ import pytest
 from tests.bambu.common import bambu, controller, datapath, states
 
 from bambu import coalesce_registers, fuse_write, hold_enable, onehot_states, zero_reset
-from bambu.bambu_verilog import drivers
+from bambu.bambu_verilog import block, drivers
 
 GROUP = bambu("compute_group_nd_1x8")
 
@@ -40,6 +40,21 @@ def test_coalesce_leaves_a_pair_it_cannot_prove():
     both = GROUP[:at] + re.sub(rf"(\n(\s+)wrenable_reg_{k} = 1'b1;)", rf"\1\n\2wrenable_reg_{d} = 1'b1;", GROUP[at:])
     out, report = coalesce_registers.rewrite(both)
     assert "merged 45 of 46" in report[0] and f"coal_we_reg_{k}" not in out and f"coal_we_reg_{d}" not in out
+
+
+def test_coalesce_reads_the_original_of_a_copy_only_while_both_are_the_same():
+    """The flow group's weights: Bambu copies each for the second position. The original changes after it."""
+    flow = bambu("compute_group_flow_weights")
+    out, report = coalesce_registers.rewrite(flow)
+    assert _operand_multiplexers(flow) == 248 and _operand_multiplexers(out) == 0
+    assert "merged 152 of 184 register pairs, read the original of 32 copies" in report[0]
+    assert controller(out) == controller(flow)
+    dp = coalesce_registers.Datapath(flow[slice(*block(flow, "module datapath_top_level("))])
+    weight, copy = next((a, b) for o in dp.operands() for a, b in ((o.reg0, o.reg1), (o.reg1, o.reg0)) if coalesce_registers._copies(dp, a, b))
+    at = flow.index("module controller_top_level(")         # the original changes when the copy is taken: they differ then
+    early = flow[:at] + re.sub(rf"(\n(\s+)wrenable_{copy} = 1'b1;)", rf"\1\n\2wrenable_{weight} = 1'b1;", flow[at:])
+    out, report = coalesce_registers.rewrite(early)
+    assert "read the original of 31 copies, removed 246 of 248" in report[0]
 
 
 def test_fuse_write_puts_the_write_in_the_state_that_computes_the_beat():

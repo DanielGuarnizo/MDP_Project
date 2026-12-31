@@ -5,8 +5,11 @@ import pytest
 from . import common  # noqa: F401  (puts FactorFlow on sys.path)
 from targets.rowsplit import cost as K
 from targets.rowsplit import floorplan
+from targets.rowsplit import flow as F
+from targets.rowsplit import hardware as HW
 from targets.rowsplit import target as T
 from targets.rowsplit.hardware import link_words, positions
+from tests.results.builds import weight_copies_lut
 
 
 def L(*dims):
@@ -163,6 +166,89 @@ def test_the_flows_feeder(form, measured):
     assert load == pytest.approx(measured[3], rel=0.01), "the first word leaves some 60 cycles after the load"
 
 
+# the feeders of the designs of L512, L64 and L128 for 1, 2 and 4 sets, routed alone: outputs: (LUT, registers)
+FEEDER_OUTPUTS = {"copies": {1: (3_552, 11_250), 2: (3_561, 11_257), 4: (3_581, 11_263)},
+                  "parity": {1: (9_817, 38_488), 2: (9_827, 38_495), 4: (10_864, 38_501)},
+                  "parity, two ports": {1: (15_738, 71_435), 2: (15_748, 71_442), 4: (16_784, 71_448)}}
+
+
+@pytest.mark.parametrize("form", FEEDER_OUTPUTS)
+def test_a_feeder_for_several_sets(form):
+    """An output more costs its control wires: the data is one register for all."""
+    runs, memory = FEEDER_OUTPUTS[form], form.split(",")[0]
+    p = dict(FLOW, cols=2, p_w=1, masters_per_afeed=1 + ("two" in form), line=8 if memory == "copies" else 32, afeed_memory=memory)
+    one = K.module_sizes(p, L512)["afeed"]
+    for sets, measured in runs.items():
+        size = K.module_sizes(dict(p, m_groups=sets), L512)["afeed"]
+        assert size[1:3] == one[1:3]
+        assert size[0] - one[0] == pytest.approx(measured[0] - runs[1][0], abs=10)
+        assert size[3] - one[3] == pytest.approx(measured[1] - runs[1][1], abs=5)
+
+
+# with N pairs of positions on the columns, one port, requests of 32 beats, each synthesised alone: {(form, N,
+# layer): (LUT, registers, block RAM)}
+WIDE_FEEDER = {("parity", 2, "128"): (12_199, 39_460, 58), ("copies", 2, "128"): (7_957, 33_736, 114),
+               ("copies", 4, "128"): (10_220, 33_875, 228)}
+
+
+@pytest.mark.parametrize("form, measured", WIDE_FEEDER.items(), ids=str)
+def test_the_feeder_of_several_pairs_a_word(form, measured):
+    memory, N, layer = form
+    p = dict(FLOW, groups=4, p_w=4, cols=16 // N, col_positions=N, masters_per_afeed=1, line=32, afeed_memory=memory)
+    lut, _, bram, ff = K.module_sizes(p, {"64": L64, "128": L128}[layer])["afeed"]
+    assert bram == measured[2] and lut == pytest.approx(measured[0], rel=0.02) and ff == pytest.approx(measured[1], rel=0.01)
+
+
+def test_the_gap_after_a_row_makes_the_turn_of_a_word_smaller():
+    """Four pairs a word, the ports in loaders of their own, routed alone: with every turn 17,067 LUTs, 12,893 registers and 116
+    block RAM; with a gap after each row, which leaves 3 turns, 10,864, 12,732 and 116."""
+    p = dict(FLOW, groups=4, p_w=4, cols=4, col_positions=4, masters_per_afeed=1, line=16, afeed_memory="parity", port_loaders=True)
+    assert (HW.row_gap(p, L64), HW.turns(p, L64)) == (6, 3)
+    lut, _, bram, ff = K.module_sizes(p, L64)["afeed"]
+    assert bram == 116 and lut == pytest.approx(10_864, rel=0.02) and ff == pytest.approx(12_732, rel=0.05)
+    assert K._afeed(p, 58 * 58, 8)[0] - 122 - 2_378 == pytest.approx(17_067, rel=0.02)
+    assert HW.row_gap(dict(p, col_positions=2, cols=8), L64) == 0                    # 3 turns of 4 places save no level
+
+
+# groups of 16 columns, 5-cycle units, synthesised alone: {(channels, pairs of positions, layer): (LUT, registers)}. The registers of
+# the multipliers' operands apart: Vivado merges equal ones in some groups (11,296, 16,384 and 4,096 are left of 16,384), which isn't explained
+GROUPS = {(16, 1, "128"): (86_060, 114_887 - 11_296), (8, 2, "128"): (84_534, 109_728 - 16_384), (4, 4, "64"): (83_635, 95_405 - 4_096)}
+
+
+@pytest.mark.parametrize("shape, measured", GROUPS.items(), ids=str)
+def test_a_group_whose_columns_share_weights(shape, measured):
+    cols, N, layer = shape
+    p = dict(FLOW, groups=4, p_w=4, cols=cols, col_positions=N, unit_cycles=5, grp_lut_adders=3)
+    lut, dsp, _, ff = K.module_sizes(p, {"64": L64, "128": L128}[layer])["grp"]
+    assert dsp == 896 and lut + weight_copies_lut(p) - K.PACER_LUT - K.fifo_lut(512) == pytest.approx(measured[0], rel=0.025)
+    assert ff - K.PACER_FF - 16_384 == pytest.approx(measured[1], rel=0.015)
+
+
+@pytest.mark.parametrize("change, wl, measured", [
+    (dict(groups=4, cols=8, col_positions=2, p_w=1, unit_cycles=3, grp_lut_adders=3), L128, (79_715, 896)),
+    (dict(groups=1, cols=10, m_groups=4, p_w=4, unit_cycles=5, grp_lut_adders=0), L512, (46_115, 620))], ids=str)
+def test_a_group_without_copies_of_its_weights(change, wl, measured):
+    """As it has been generated since 2026-12-29, synthesised alone: its units, and almost nothing beside them."""
+    lut, dsp, _, _ = K.module_sizes(dict(FLOW, **change), wl)["grp"]
+    assert dsp == measured[1] and lut - K.PACER_LUT - K.fifo_lut(512) == pytest.approx(measured[0], rel=0.02)
+
+
+# whole flow kernels after their synthesis: what differs from FLOW, the layer, (LUT, registers)
+KERNELS = [(dict(cols=10, grp_lut_adders=3, line=8, wline=4, p_w=2, p_out=2), L128, (581_850, 388_232)),
+           (dict(groups=4, cols=10, grp_lut_adders=6, line=8, wline=4, p_w=1, unit_cycles=3), L128, (303_695, 310_259)),
+           (dict(groups=2, cols=7, m_groups=3, grp_lut_adders=9, line=8, wline=16, p_w=6, unit_cycles=5, port_loaders=True, link_registers=True,
+                 afeed_memory="parity"), L512, (349_338, 548_463))]
+
+
+@pytest.mark.parametrize("change, wl, measured", KERNELS, ids=str)
+def test_whole_kernels_after_synthesis(change, wl, measured):
+    p = dict(FLOW, masters_per_afeed=1, afeed_memory="copies", write_outstanding=32); p.update(change)
+    d = K.whole_device(p, wl)
+    copies = p["groups"] * p.get("m_groups", 1) * weight_copies_lut(p)
+    assert d["lut"] / (1 - K.PAIRED_LUT) + copies - K.platform_lut(d["bundles"]) == pytest.approx(measured[0], rel=0.015)
+    assert d["ff"] - K.PLATFORM_FF - K.PLATFORM_FF_PER_PORT * d["bundles"] == pytest.approx(measured[1], rel=0.02)
+
+
 def test_the_memory_of_whole_words():
     assert [K.word_bram(n) for n in (324, 648, 1_024, 1_800, 3_364, 5_000)] == [14.5, 14.5, 14.5, 28.5, 57, 114]
 
@@ -180,6 +266,61 @@ def test_flow_kernels_with_a_memory_that_confirms_writes_late(shape, runs):
     for (read, write), measured in runs.items():
         c = dict(K.core(p, wl, read / (K.ROUND_LATENCY_NS * 1e-3)), t_write=write)
         assert c["n_main"] + K.tail(p, wl, c) == pytest.approx(measured, rel=0.026)
+
+
+# the adders of a flow drain that src/bambu/pipeline_units.py gives registers inside, by the drain's inputs: compiled by Bambu
+LATE_ADDERS = {2: 2, 4: 4, 6: 8, 8: 8, 12: 14, 16: 16, 18: 20, 24: 26, 32: 32, 36: 38}
+
+
+def test_the_slow_levels_of_a_drains_tree():
+    """The first level's adders, one an input (two positions), and the last two where a level with an odd number of sums
+    carries one up to them. A kernel with 6 inputs is wrong in simulation if only the first level is counted."""
+    for n, adders in LATE_ADDERS.items():
+        assert F.slow_levels(n) == (1 if adders == n else 2) and adders - n in (0, 2)
+        assert F.late(n, 5) == 10 + 4 * F.slow_levels(n) and F.late(n, 1) == 0
+    assert F.slow_levels(1) == 0 and F.late(1, 5) == 10
+    assert not [n for n in (3, 5, 7, 9, 14, 22) if F.slow_levels(n) is not None], "one adder of a level would be late, the others not"
+
+
+# small kernels with sets of output channels, and with a split of its own: parameters, layer, the cycles in Verilator at a
+# read latency of 21 and of 100
+SETS_FLOW = dict(FLOW, p_w=1, afeed_memory="copies", grp_lut_adders=0)
+SLOW = dict(unit_cycles=5, grp_lut_adders=3)
+SETS = {"two sets": (dict(groups=2, cols=2, m_groups=2), (8, 64, 7, 7, 3, 3), 4_280, 12_099),
+        "two sets, slow units": (dict(SLOW, groups=2, cols=2, m_groups=2, p_w=2, p_out=2), (7, 64, 7, 7, 3, 3), 4_304, 11_493),
+        "three sets": (dict(SLOW, groups=4, cols=1, m_groups=3, p_w=4, masters_per_afeed=1, line=2, afeed_memory="parity"),
+                       (6, 64, 6, 7, 3, 3), 2_060, 4_983),
+        "six groups, slow units": (dict(SLOW, groups=6, cols=1, p_w=3), (2, 64, 7, 7, 3, 3), 3_116, 10_305),
+        "two sets, chunks and columns of the kernel split": (dict(SLOW, groups=6, cols=2, m_groups=2, split="2x1x3", p_w=3, p_out=2),
+                                                             (8, 64, 7, 7, 3, 3), 3_118, 10_307),
+        "the rows split": (dict(groups=3, cols=2, split="1x3x1", p_w=3), (4, 48, 7, 7, 3, 3), 4_550, 15_294)}
+
+
+@pytest.mark.parametrize("name", SETS)
+def test_flow_kernels_with_sets_and_splits(name):
+    q, dims, near, far = SETS[name]
+    p, wl = {**SETS_FLOW, **q}, L(*dims)
+    assert T.legal(p, wl) is None
+    assert T.simulated_cycles(p, wl, 21) == pytest.approx(near, rel=0.02)
+    assert T.simulated_cycles(p, wl, 100) == pytest.approx(far, rel=0.02)
+
+
+# whole kernels with N pairs of positions on the columns, simulated (Verilator, no registers at the ports): what differs from
+# WIDE, the layer, {memory latency: cycles}
+WIDE = dict(FLOW, groups=2, p_w=1, grp_lut_adders=3, unit_cycles=5, masters_per_afeed=1, afeed_memory="parity")
+WIDE_KERNELS = [
+    (dict(groups=4, cols=2, col_positions=2, masters_per_afeed=2, unit_cycles=1), L(4, 64, 7, 7, 3, 3), {21: 1_975, 100: 6_399}),
+    (dict(groups=4, cols=2, col_positions=2, masters_per_afeed=2), L(4, 64, 7, 7, 3, 3), {21: 2_003, 100: 6_427}),
+    (dict(cols=2, col_positions=2, line=32), L(4, 32, 14, 14, 3, 3), {21: 3_153, 100: 3_975}),
+    (dict(cols=3, col_positions=2, line=8, afeed_memory="copies"), L(5, 32, 9, 8, 3, 3), {21: 1_596, 100: 2_838}),
+    (dict(cols=4, col_positions=2, line=8, wline=64, p_w=2, p_out=2), L(8, 64, 7, 7, 3, 3), {21: 2_485, 100: 4_776})]
+
+
+@pytest.mark.parametrize("change, wl, runs", WIDE_KERNELS, ids=str)
+def test_kernels_whose_columns_share_the_positions(change, wl, runs):
+    for latency, measured in runs.items():
+        assert T.simulated_cycles(dict(WIDE, **change), wl, latency) == pytest.approx(measured, rel=0.013)
+
 
 # ------------------------------------------------------------------ resources
 def test_the_modules_against_their_synthesis():
@@ -213,7 +354,7 @@ def test_the_weight_feeders_cache_costs_memory_or_registers():
     a, b = (K.whole_device(dict(p, wline_count=n), L512) for n in (4, 1))
     assert a["bram"] - b["bram"] == 8 * 16 * 8 and core(p, L512)["n_w"] == core(dict(p, wline_count=1), L512)["n_w"]
     four, one = K.whole_device(dict(BASE, p_w=4), L128), K.whole_device(BASE, L128)
-    assert four["lut"] - one["lut"] == pytest.approx(3 * (K.WFEED_LUT[1][0] + K.PLATFORM_LUT_PER_PORT + K.TOP_LUT_PER_PORT))
+    assert four["lut"] - one["lut"] == pytest.approx((1 - K.PAIRED_LUT) * 3 * (K.WFEED_LUT[1][0] + K.PLATFORM_LUT_PER_PORT + K.TOP_LUT_PER_PORT))
     assert (four["bundles"], four["bram"]) == (one["bundles"] + 3, one["bram"])
 
 
@@ -238,6 +379,20 @@ def test_the_clock_follows_the_levels_of_the_adder_loop():
     assert [K.asked_mhz(p, L128) for p in (nd, merged, FLOW)] == [95, 105, 115], "the step still reached if the law is wrong by its error"
 
 
+def test_drains_that_share_a_memory_word_send_parts_of_it():
+    """The same outputs over links of 512/n bits: no drain fills a whole word, and the merge only places the parts."""
+    n_pos, cols = 50, 21
+    p = {n: dict(FLOW, cols=cols, drains_per_word=n) for n in (1, 2, 4, 8)}
+    assert {n: HW.output_words(p[n], n_pos) for n in p} == {1: (512, 4, 21), 2: (256, 7, 11), 4: (128, 13, 6), 8: (64, 25, 3)}
+    sizes = {n: K.module_sizes(p[n], L128) for n in p}
+    # placed and routed alone with 21 drains: 10,884, 10,857, 5,471 and 2,777 registers
+    assert [sizes[n]["merge"][3] for n in p] == pytest.approx([10_884, 10_857, 5_471, 2_777], rel=0.06)
+    # a drain, against one that fills whole words: 512, 768 and 896 registers less
+    assert [sizes[1]["drain"][3] - sizes[n]["drain"][3] for n in p] == [0, 512, 768, 896]
+    lut = [K.resources(p[n], L128)["lut"] for n in p]
+    assert lut == sorted(lut, reverse=True) and len(set(lut)) == 4
+
+
 def test_the_array_waits_for_the_outputs_its_ports_cannot_write():
     """After every group of output channels but the last, whose writes are in the tail anyway: for what the FIFOs can't hold
     beyond the last pass, or because the port needs longer for a group than its passes take."""
@@ -247,9 +402,11 @@ def test_the_array_waits_for_the_outputs_its_ports_cannot_write():
     group, held = 32 * 49 * each, 32 * 32 * each
     assert group - held > c["pass_t"] and group < c["ppg"] * c["pass_t"]
     tails = [K.tail(dict(p, p_out=n), L128, c) for n in (1, 4)]
-    assert tails[0] - tails[1] == pytest.approx((c["n_mb"] - 1) * (group - held - c["pass_t"]) + 3 / 4 * group)
+    last = c["pass_t"] + K.drain_cycles(p, c["n_col"], 1) - c["drain_pass"]             # all the writes of a group are in its last pass
+    assert tails[0] - tails[1] == pytest.approx((c["n_mb"] - 1) * (group - held - last) + 3 / 4 * group)
     crowded = dict(c, ppg=1)
-    assert K.tail(p, L128, crowded) - K.tail(p, L128, c) == pytest.approx((c["n_mb"] - 1) * held), "the port writes without a pause"
+    assert K.tail(p, L128, crowded) - K.tail(p, L128, c) == pytest.approx((c["n_mb"] - 1) * (held + last - c["pass_t"])), \
+        "the port writes without a pause"
     assert K.tail(dict(p, write_outstanding=32), L128, c) < tails[0]
 
 
@@ -257,7 +414,7 @@ def test_an_output_port_costs_a_merge_a_writer_and_a_channel():
     p = dict(FLOW, cols=16)
     one, two = (K.whole_device(dict(p, p_out=n), L128) for n in (1, 2))
     assert two["bundles"] == one["bundles"] + 1 and (two["bram"], two["dsp"]) == (one["bram"], one["dsp"])
-    assert two["lut"] - one["lut"] == pytest.approx(K.WRITER_LUT + K.fifo_lut(512) + K.PLATFORM_LUT_PER_PORT + K.TOP_LUT_PER_PORT)
+    assert two["lut"] - one["lut"] == pytest.approx((1 - K.PAIRED_LUT) * (K.WRITER_LUT + K.fifo_lut(512) + K.PLATFORM_LUT_PER_PORT + K.TOP_LUT_PER_PORT))
     assert "do not divide" in T.legal(dict(p, cols=15, p_out=2), L128) and T.legal(dict(p, p_out=2), L128) is None
 
 

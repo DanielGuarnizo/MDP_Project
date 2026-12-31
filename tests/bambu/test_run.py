@@ -12,7 +12,8 @@ from generator import run as generator
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("name", ["flow_small", "one_group_padded_beats"])
+@pytest.mark.parametrize("name", ["flow_small", "flow_slow_units", "flow_one_group_slow_units", "flow_sets_slow_units", "flow_positions_on_columns",
+                                  "one_group_padded_beats"])
 def test_a_small_design_is_exact_in_both_simulators(tmp_path, name):
     try:
         machine.fact("bambu_bin")

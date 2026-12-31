@@ -8,7 +8,7 @@ import pytest
 
 from tests.common import SPECS, module, spec
 
-from generator import drain, ports, read_spec
+from generator import drain, ports, read_spec, weight_feeder
 from steps import Refused
 
 MD5 = json.loads((pathlib.Path(__file__).parent / "c_md5.json").read_text())
@@ -100,7 +100,27 @@ def test_the_groups_compute_what_the_mapping_gives_them(name):
             for c in range(chunks) for r in range(rows("R")) for q in range(rows("S"))]
     data = read_spec.read(s)["data"]
     assert data["group_pairs"] == want
-    assert (data["cols"], data["n_mb"]) == (f["SACols"].get("M", 1), f["DRAM"].get("M", 1))
+    assert (data["cols"], data["m_groups"], data["n_mb"]) == (f["SACols"].get("M", 1), f["SARows"].get("M", 1), f["DRAM"].get("M", 1))
+
+
+def test_a_feeder_pushes_the_same_words_into_all_its_outputs():
+    """In one statement, so in one state of Bambu's controller; and nothing else differs from a feeder with one output."""
+    s = spec("flow_sets")
+    c = read_spec.read(s)["modules"]["afeed"]["c"]
+    del module(s, "afeed")["params"]["outputs"]
+    one = read_spec._c_code("afeed", module(s, "afeed"), s, {})["afeed"][0]
+    assert c.count("o0[") == c.count("o1[") == c.count(" = o1[") == 2
+    c = re.sub(r"#pragma HLS interface port = o1 .*\n", "", c).replace(", obeat_t *restrict o1", "")
+    assert re.sub(r"\bo0\b", "o", re.sub(r" = o1\[[^]]*\]", "", c)) == one
+
+
+@pytest.mark.parametrize("passes, zeros, ordered", [(12, 60, True), (24, 96, True), (31, 62, True), (32, 160, True), (12, 61, False),
+                                                    (18, 54, False), (24, 60, False), (2_088, 54, False)])
+def test_the_pacers_loops_are_not_merged(passes, zeros, ordered):
+    """Compiled by Bambu and simulated alone: without the volatile, a pacer whose last loop could be merged with its loop of
+    passes sends the weights too late; with it, every word is in its place."""
+    c = weight_feeder.pacer_c_code(cols=1, n_pass=passes, words_per_pass=25, tail_words=zeros - 25)
+    assert c.replace("volatile beat_t *o", "beat_t *o") != c if ordered else "volatile" not in c
 
 
 def test_the_writer_and_the_feeder_follow_the_specification():

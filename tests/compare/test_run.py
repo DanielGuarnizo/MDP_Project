@@ -8,24 +8,25 @@ import steps
 from compare import autosa, run
 
 LAYER = {"M": 128, "C": 128, "P": 28, "Q": 28, "R": 3, "S": 3}
+WIRES = {"boundary wires": 0.41}
 ROUTED = {"lut": 421057, "ff": 430875, "bram": 454, "dsp": 2116}
 AUTOSA = autosa.design_for(LAYER)
 
 
 def _record(kind="choice", layer=LAYER, **resources):
     return {"design": "4g8c", "kind": kind, "layer": layer, "kernel_mhz": 100, "buffers": {"dram_0": 1}, "time_ms": 3.085,
-            "board": {"name": "alveo-u55c"}, "topology": {"axi": [{}] * 10}, "routed": {"resources": {**ROUTED, **resources}}}
+            "board": {"name": "alveo-u55c"}, "topology": {"axi": [{}] * 10}, "routed": {"resources": {**ROUTED, **resources}, "wires": WIRES}}
 
 
 def test_faster_with_no_more_of_anything_reaches_the_aim():
     better, text = run.compare(_record(), AUTOSA, (3.085, 3.260))
     assert better and "Better overall: yes. 1.057x the speed" in text and "DSP: reached." in text
-    assert all(x in text for x in ("421,057", "526,922", "31.2%", "49.6%", "channels"))
+    assert all(x in text for x in ("421,057", "526,922", "41.0%", "46.1%", "71.9%", "channels"))
 
 
 def test_faster_with_more_of_one_resource_is_better_overall_but_not_the_aim():
     better, text = run.compare(_record(lut=584778, ff=602282, bram=758, dsp=3172), AUTOSA, (1.872, 3.260))
-    assert better and "2.363x better in time x share" in text and "not reached: more LUT." in text
+    assert better and "2.224x better in time / free board" in text and "not reached: more LUT." in text
 
 
 @pytest.mark.parametrize("times, resources", [((3.3, 3.26), {}),                       # slower, on a smaller share

@@ -37,15 +37,20 @@ def c_code(*, groups, cols, n_pass, line, line_count, feeders) -> str:
 
 def pacer_c_code(*, cols, n_pass, words_per_pass, tail_words) -> str:
     """The pacer's C. Its loops write a word every one or two cycles and take two cycles to come round, so a pass is never
-    slower than the compute group, which takes a word every two cycles. Their size doesn't depend on the pass."""
+    slower than the compute group, which takes a word every two cycles. Their size doesn't depend on the pass.
+
+    Bambu's compiler unrolls the loop of the zeros at the end by up to five, and if as many rounds are left as there are
+    passes, it merges the two loops. That is right for an array but not for a FIFO: each pass then sends some of these zeros.
+    volatile keeps the order. (Up to 58 zeros the loop is unrolled whole, and nothing is left to merge.)"""
     end = words_per_pass + tail_words
+    ordered = "volatile " if end % n_pass == 0 and end > 54 else ""
     count = "int last = k == {}; k++; n++; if (last) break;".format
     return "\n".join([
         "/* wpace: one row group's weights -> the flow grp's w port, one word a position pair:",
         f"   {cols} weight words, then {words_per_pass - cols} zeros a pass; {end} zeros at the end. */",
         f"#define NPASS {n_pass}", "typedef unsigned _BitInt(512) beat_t;",
         "#pragma HLS interface port = w mode = fifo depth = 32", "#pragma HLS interface port = o mode = fifo depth = 32",
-        "void top_level(beat_t *w, beat_t *o)", "{",
+        f"void top_level(beat_t *w, {ordered}beat_t *o)", "{",
         "    int n = 0, k = 0, ps = 0;   /* words written, words of the pass, passes */",
         "    #pragma GCC nounroll", "    for (;;) {",
         "        #pragma GCC nounroll", f"        for (;;) {{ o[n] = w[n]; {count(cols - 1)} }}",

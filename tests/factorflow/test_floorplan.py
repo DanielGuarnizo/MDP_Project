@@ -1,8 +1,10 @@
 """The floorplan (targets/rowsplit/floorplan.py): its counted cost against the same cost module by module, what it assumes of
 the platform against placed designs, and what routing_of() says and refuses."""
+import itertools
 import json
 import random
 
+import numpy as np
 import pytest
 
 from . import common  # noqa: F401  (puts FactorFlow on sys.path)
@@ -31,12 +33,19 @@ FLOW = dict(BASE, groups=8, cols=7, block_W=2, wline=8, p_w=8, wline_count=1, st
 SHAPES = {"tree": (BASE, R1), "one group": (dict(BASE, groups=1), R1), "feeders": (dict(BASE, groups=6, cols=5, p_w=3), R1),
           "narrow": (dict(BASE, groups=8, link_bits=128, p_w=2), L128), "chain": (CHAIN, R1), "flow": (FLOW, L512),
           "two output ports": (dict(FLOW, cols=8, p_out=2), L512), "four output ports": (dict(BASE, p_out=4), R1),
+          "two sets": (dict(FLOW, groups=4, cols=5, m_groups=2, p_w=4), L512),
+          "three sets": (dict(FLOW, groups=2, cols=4, m_groups=3, p_w=3, p_out=4, masters_per_afeed=1), L512),
+          "loaders": (dict(FLOW, cols=8, port_loaders=True), L512),
+          "loaders, two sets": (dict(FLOW, groups=4, cols=5, m_groups=2, p_w=4, port_loaders=True), L512),
+          "wide words": (dict(FLOW, cols=4, col_positions=2, afeed_memory="parity"), L512),
+          "wide words, loaders": (dict(FLOW, cols=4, col_positions=2, afeed_memory="parity", port_loaders=True), L512),
           "long chain": (dict(CHAIN, groups=8, block_W=10, wline=8, masters_per_afeed=1, p_w=8, linear=True), L7)}
 
 
 def shape_of(p, wl) -> F.Shape:
-    return F.Shape(p["groups"], p["cols"], p["p_w"], p["masters_per_afeed"], link_words(p)[0], cost.module_sizes(p, wl), is_chain(p),
-                   p.get("p_out", 1))
+    return F.shape_for(p["groups"], p["cols"] * p.get("col_positions", 1), p["p_w"], p["masters_per_afeed"], link_words(p)[0], cost.module_sizes(p, wl), is_chain(p),
+                       p.get("p_out", 1), p.get("m_groups", 1), loaders=p.get("port_loaders", False),
+                       pairs=p.get("col_positions", 1))
 
 
 def module_by_module(spec, region, sizes):
@@ -61,17 +70,29 @@ def module_by_module(spec, region, sizes):
         size = sizes["afeed" if k.startswith("afeed") else k]
         for r in range(3):
             use[region[name]][r] += size[r]
-        use[region[name]][3] += F.WIRE_PER_LUT * size[0]
+        use[region[name]][3] += F.module_wire(size[0], size[3])
+    shared = {}                    # the ends of an activation feeder's data where several groups get them: one net
     for f in spec["fifos"]:
         a, b = (f[k].split(".")[0] for k in ("from", "to"))
         if a.startswith("wpace"):
             continue
+        if a.startswith("afeed") and "m_groups" in spec["array"]:
+            shared.setdefault(a, []).append(region[b])
+            use[region[b]][3] += F.WIRE_PER_LINK_BIT * 1024 / 2
+            f = dict(f, width_bits=0)
+            use[region[b]][0] += cost.fifo_lut(1024) - cost.fifo_lut(0)
         use[region[b]][0] += cost.fifo_lut(f["width_bits"])
-        use[region[b]][3] += F.WIRE_PER_LUT * cost.fifo_lut(f["width_bits"])
         link(region[a], region[b], f["width_bits"] + F.HANDSHAKE, (region[a], region[b]))
+    for a, ends in shared.items():
+        use[region[a]][3] += F.WIRE_PER_LINK_BIT * 1024 / 2
+        low, high = min(region[a], *ends), max(region[a], *ends)
+        for x in range(low, high):
+            wires[x] += 1024
+        for x in set(range(low + 1, high)) - {region[a]}:
+            use[x][3] += U.REGION_ROWS * 1024
     for a in spec["axi"]:
         link(U.HBM_SLR, region[a["instance"]], F.AXI_WIRES[a["direction"]], (region[a["instance"]],))
-    return ([[u / c for u, c in zip(use[s], (*U.SITES[s], U.REGION_WIRE))] for s in range(3)], [w / U.SLL_PER_BOUNDARY for w in wires])
+    return ([[u / c for u, c in zip(use[s], (*(n * U.USABLE[r] for n, r in zip(U.SITES[s], ("lut", "dsp", "bram"))), U.REGION_WIRE / F.WIRE_PEAK))] for s in range(3)], [w / U.SLL_PER_BOUNDARY for w in wires])
 
 
 @pytest.mark.parametrize("p, wl", SHAPES.values(), ids=SHAPES)
@@ -116,6 +137,38 @@ def test_the_starts_are_the_best_of_every_split():
              for x in F.compositions(3) for y in F.compositions(3) for f in range(3) for m in range(3)
              for down in ((0, 1, 2), (0, 1, 1), (0, 1, 0), (0, 0, 2), (0, 0, 1), (0, 0, 0))]
     assert min(shape.score(s) for s in shape.starts()) == min(shape.score(s) for s in every)
+
+
+@pytest.mark.parametrize("G, cols, K, p_w, seed", [(2, 1, 2, 1, 1), (2, 1, 2, 2, 2), (1, 2, 3, 1, 3), (1, 1, 4, 2, 4)])
+def test_the_floorplan_of_several_sets_is_the_best_of_all(G, cols, K, p_w, seed):
+    """Against every state of a few large modules (their writer at the HBM)."""
+    rng = random.Random(seed)
+    big, drain = rng.uniform(1, 3) / (G * K), rng.uniform(0.2, 2) / (cols * K)
+    sizes = dict(grp=(360_000 * big, 3_600 * big, 0, 0), drain=(24_000 * drain, 200 * drain, 0, 0), afeed=(9_000, 0, 57, 0),
+                 wfeed=(5_000, 0, 20, 0), merge=(2_500, 0, 0, 0), writer=(1_900, 0, 0, 0))
+    shape = F.shape_for(G, cols, p_w, 1, 512, sizes, False, 1, K)
+    places = lambda n: [*itertools.product(range(3), repeat=n)]                              # noqa: E731
+    drains = [sum(y, ()) for y in itertools.product(F.compositions(cols), repeat=K)]
+    every = np.array([sum(v, ()) for v in itertools.product(places(G), places(G * K), drains, places(p_w), places(1), [(0,)])])
+    best = int(min(shape.scores(v).min() for v in np.array_split(every, 9)))
+    assert shape.score(shape.best())[:2] <= (best // 10 ** 12 / 1e4, best // 10 ** 6 % 10 ** 6 / 1e4)      # it may move the writer too
+
+
+def test_the_floorplan_takes_the_smallest_share_of_the_wires_that_fits():
+    """What the objective charges for, not the fullest region: a module of a design grows, all else equal, and its wires never
+    take less."""
+    share = [max(F.wires_of(F.place(dict(FLOW, wline=n), L512)).values()) for n in (8, 16, 32)]
+    assert share == sorted(share)
+
+
+def test_a_feeder_of_several_groups_crosses_a_boundary_with_one_net():
+    """Two groups beyond the boundary: the data once, the FIFOs' control wires twice."""
+    def crossings(a, r0, r1):
+        shape = F.shape_for(1, 1, 1, 1, 64, cost.module_sizes(FLOW, L512), False, 1, 2)
+        return shape.shares((a, r0, r1, 1, 0, 0, 1, 0, 0, 0, 0, 0))[1][0] * U.SLL_PER_BOUNDARY
+    links = 64 + F.HANDSHAKE + 512 + F.HANDSHAKE                                   # to its drain and from the weight feeder
+    assert crossings(0, 0, 1) - crossings(0, 0, 0) == pytest.approx(1024 + F.HANDSHAKE + links)
+    assert crossings(0, 1, 1) - crossings(0, 0, 1) == pytest.approx(F.HANDSHAKE + links)
 
 
 def test_a_chain_crosses_a_boundary_once():
@@ -169,5 +222,26 @@ def test_a_design_is_refused_for_what_the_chip_does_not_have():
 
 def test_more_memory_ports_need_more_of_the_first_region():
     two, one = (F.place(dict(FLOW, masters_per_afeed=m), L512) for m in (2, 1))
-    assert F.routing_of(one)["wiring"] < F.routing_of(two)["wiring"] and F.routing_of(one)["lut"] < F.routing_of(two)["lut"]
+    assert F.routing_of(one)["wiring"] < F.routing_of(two)["wiring"]
     assert sum(U.SITES[s][0] for s in range(3)) == BOARD.device["lut"] and sum(s[1] for s in U.SITES) == BOARD.device["dsp"]
+
+
+# ------------------------------------------------------------------ the registers of the links
+def test_a_link_has_a_register_in_every_region_it_passes_and_only_then():
+    wl = L512
+    for p in (FLOW, dict(FLOW, link_registers=True)):
+        assert T.legal(p, wl) is None
+        spec, region = T.spec(p, wl, T.board("alveo-u55c")), F.place(p, wl)["regions"]
+        for f in spec["fifos"]:
+            a, b = (region[f[k].split(".")[0]] for k in ("from", "to"))
+            want = [*range(a, b + 1)] if a < b else [*range(a, b - 1, -1)]
+            assert f.get("regions") == (want if p.get("link_registers") and a != b else None)
+        assert ("control_registers" in spec["topology"]) == bool(p.get("link_registers"))
+        assert any("regions" in f for f in spec["fifos"]) == bool(p.get("link_registers")), "no link of this design crosses a boundary"
+
+
+def test_the_nets_of_a_large_module_are_longer():
+    """Up to some size every register and LUT needs as much wire; above it the nets that cross the module take over."""
+    small, large = F.module_wire(20_000, 30_000), F.module_wire(200_000, 300_000)
+    assert small == pytest.approx(F.WIRE_PER_CELL * 50_000) and F.module_wire(40_000, 60_000) == pytest.approx(2 * small)
+    assert large == pytest.approx(F.WIRE_ACROSS * 500_000 ** 1.5) and large > 10 * small

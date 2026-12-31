@@ -9,7 +9,12 @@ else, this proves on Bambu's own controller (every state, every path, every writ
   (2) wherever the unit starts and the multiplexer selects D, the last of the two written on every path to that state
       is D; and the same for K (or neither was written since the reset);
 
-and then keeps only K, written whenever K or D was. The unit reads the same value in every cycle. A pair that fails a
+and then keeps only K, written whenever K or D was.
+
+A second kind of pair: D takes K's own value, for the second position, because Bambu stores what an operation takes out of a
+register. If on every path K is not written between that copy and the unit's read of D, the unit reads K itself, and nothing
+is left that reads D.
+ The unit reads the same value in every cycle. A pair that fails a
 check stays as it is, and the report says why. Only the datapath changes.
 """
 import re
@@ -95,6 +100,51 @@ class Datapath:
         return None
 
 
+def _copies(dp, K, D) -> bool:
+    """D's only input is K's output, all of its bits."""
+    net, bits = dp.insts[D]["ports"]["in1"], width(dp.insts[D])
+    while net in dp.driver:
+        n = dp.driver[net]
+        if n == K:
+            return width(dp.insts[K]) == bits
+        if not is_conv(n, dp.insts[n]) or min(width(dp.insts[n]) or 0, width(dp.insts[n], "out1") or 0) < bits:
+            return False
+        net = dp.insts[n]["ports"]["in1"]
+    return False
+
+
+def _stale(dp, controller, K, D, operands):
+    """Why D may differ from K, which it copies, where a unit reads it, or None."""
+    init, defaults, states = controller
+    equal = {init: {False}}                         # state -> whether D may (not) hold K's value on entering it
+    todo = [init]
+    while todo:
+        s = todo.pop()
+        for env, _ in states.get(s, ()):
+            k, d = (env.get(_enable(x), defaults.get(_enable(x), 0)) for x in (K, D))
+            after = env.get("_next_state", defaults.get("_next_state"))
+            if after is None:
+                return f"{s}: no next state on a path"
+            new = {False} if k != 0 else {True} if d == 1 else set(equal[s])
+            if not new <= equal.setdefault(after, set()):
+                equal[after] |= new
+                todo.append(after)
+    for o in operands:
+        select, starts = dp.insts[o.mux]["ports"]["sel"], dp.starts(o.unit)
+        if starts is None:
+            return "no start port"
+        for s, paths in states.items():
+            for env, _ in paths:
+                if s not in equal or all(env.get(x, defaults.get(x, 0)) == 0 for x in starts):
+                    continue
+                v = env.get(select, defaults.get(select, 0))
+                if v not in (0, 1):
+                    return f"{o.mux}: select unknown in {s}"
+                if (o.reg1 if v == 1 else o.reg0) == D and equal[s] != {True}:
+                    return f"{o.mux} reads {D} in {s}, where {K} may have changed"
+    return None
+
+
 def _enable(reg) -> str:
     return "wrenable_" + reg
 
@@ -151,8 +201,12 @@ def rewrite(t):
     pairs = defaultdict(list)
     for o in operands:
         pairs[frozenset((o.reg1, o.reg0))].append(o)
-    merged, notes = [], []
+    merged, copied, notes = [], [], []
     for pair, ops in pairs.items():
+        copy = [(K, D) for K, D in ((ops[0].reg0, ops[0].reg1), (ops[0].reg1, ops[0].reg0)) if _copies(dp, K, D)]
+        if copy and not _stale(dp, controller, *copy[0], ops):
+            copied.append((*copy[0], ops))
+            continue
         why = dp.obstacle(sorted(pair), ops)
         for K, D in () if why else ((ops[0].reg0, ops[0].reg1), (ops[0].reg1, ops[0].reg0)):
             why = _violation(dp, controller, K, D, ops)
@@ -170,6 +224,7 @@ def rewrite(t):
         assigns += [f"  assign coal_in_{K} = {_enable(D)} ? {in_d} : {in_k};", f"  assign coal_we_{K} = {_enable(K)} | {_enable(D)};"]
         text[reg["span"]] = t[a:b][slice(*reg["span"])].replace(f".in1({in_k})", f".in1(coal_in_{K})", 1) \
             .replace(f".wenable({_enable(K)})", f".wenable(coal_we_{K})", 1)
+    for K, _, ops in merged + copied:
         for o in ops:
             mux, unit = dp.insts[o.mux], dp.insts[o.unit]
             from_k = mux["ports"]["in1" if o.reg1 == K else "in2"]
@@ -178,5 +233,6 @@ def rewrite(t):
             bits += width(mux) or 0
     new = declare(splice(t[a:b], [(s, e, x) for (s, e), x in text.items()]), wires, assigns, "coalesce_registers: merged register pairs")
     return t[:a] + new + t[b:], [
-        f"coalesce_registers: merged {len(merged)} of {len(pairs)} register pairs, removed {sum(len(o) for _, _, o in merged)} "
+        f"coalesce_registers: merged {len(merged)} of {len(pairs)} register pairs, "
+        + (f"read the original of {len(copied)} copies, " if copied else "") + f"removed {sum(len(o) for _, _, o in merged + copied)} "
         f"of {len(operands)} operand multiplexers ({bits} input bits)"] + notes

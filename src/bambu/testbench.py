@@ -31,7 +31,7 @@ def write(folder, kernel, data, bundles, outputs=1):
          f"the kernel's AXI masters are not the design's {bundles}")
     V = ["`timescale 1ns/1ps", "module testbench(input clock);", f"  localparam WORDS = {total};",
          "  reg [31:0] t = 0;", "  always @(posedge clock) t <= t + 1;",
-         "  wire reset = t >= 10;", "  wire start = t == 11;", "  wire done_port;"]
+         "  wire reset = t >= 10;", "  reg again = 0;", "  wire start = t == 11 || again;", "  wire done_port;"]
     for p in axi:
         direction, bits = declared[p]
         V.append(f"  wire [{bits - 1}:0] {p};")
@@ -50,7 +50,7 @@ def write(folder, kernel, data, bundles, outputs=1):
     V.append("  end")
     moves = [f"(m_axi_gmem{k}_rvalid && m_axi_gmem{k}_rready)" for k in range(first)] \
         + [f"(m_axi_gmem{k}_wvalid && m_axi_gmem{k}_wready)" for k in range(first, bundles)]
-    report = "\n".join(f'        $display("MASTER {k} requests=%0d beats=%0d buffer={words[k] // 16}", requests{k}, beats{k});'
+    report = "\n".join(f'        $display("MASTER {k} requests=%0d beats=%0d buffer={words[k] // 16}", requests{k} / run, beats{k} / run);'
                        for k in range(first))
     golden = "\n".join(f"  reg [31:0] golden{k} [0:{words[k] - 1}];\n  initial $readmemh(\"golden{k}.hex\", golden{k});"
                        for k in range(first, bundles))
@@ -59,12 +59,15 @@ def write(folder, kernel, data, bundles, outputs=1):
             wrong = wrong + 1;
             if (wrong <= 8) $display("MISMATCH buffer {k} word %0d: %h, expected %h", i, memory{k}.mem[i], golden{k}[i]);
           end""" for k in range(first, bundles))
+    wipe = "\n".join(f"        for (i = 0; i < {words[k]}; i = i + 1) memory{k}.mem[i] = 32'hdeadbeef;" for k in range(first, bundles))
     V.append(f"""  // done_port is a one-cycle pulse. The memory still takes the last writes after it: wait 1,000 cycles.
 {golden}
   reg finished = 0;
-  integer cycles = 0, idle = 0, after = 0, wrong = 0, i;
+  integer cycles = 0, idle = 0, after = 0, wrong = 0, run = 1, starts = 1, i;
+  initial if (!$value$plusargs("STARTS=%d", starts)) starts = 1;
   wire moved = {" || ".join(moves)};
   always @(posedge clock) if (reset) begin
+    again <= 0;
     if (done_port) finished <= 1;
     if (!finished) begin
       cycles <= cycles + 1;
@@ -78,8 +81,14 @@ def write(folder, kernel, data, bundles, outputs=1):
       if (after == 1000) begin
 {compare}
 {report}
-        $display("RESULT words=%0d wrong=%0d cycles=%0d", WORDS, wrong, cycles);
-        $finish;
+        if (wrong != 0 || run == starts) begin
+          $display("RESULT words=%0d wrong=%0d cycles=%0d starts=%0d", WORDS, wrong, cycles, run);
+          $finish;
+        end
+        // start it again without a reset, as the host does: what a run leaves behind must not reach the next one
+{wipe}
+        run = run + 1;
+        finished <= 0; after <= 0; cycles <= 0; idle <= 0; again <= 1;
       end
     end
   end

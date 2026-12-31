@@ -8,6 +8,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from .common import FF_DIR
@@ -30,7 +31,7 @@ def legal(p, wl):
 def board(name):
     if name != "toyboard":
         raise KeyError(f"unknown board {name!r}")
-    return SimpleNamespace(name="toyboard", device={"lut": 1000}, utilisation_target=0.9,
+    return SimpleNamespace(name="toyboard", device={"lut": 1000}, usable={"lut": 0.9},
                            fixed_limits={"ports": 4})
 
 def key(p):
@@ -86,7 +87,7 @@ def explore(T, toy, budget_over=None, space=None, **kw):
     return T.explore(target, dict(LAYER), bd, T.budget_from_board(bd, budget_over), space=sp, **kw)
 
 
-def test_budget_is_the_whole_device_times_the_utilisation_target(T, toy):
+def test_the_budget_is_what_a_design_can_use_of_the_board(T, toy):
     bd = T.load_target(str(toy)).board("toyboard")
     assert T.budget_from_board(bd) == {"lut": 900, "ports": 4}
     assert T.budget_from_board(bd, {"lut": 500}) == {"lut": 500, "ports": 4}
@@ -110,55 +111,70 @@ def _e(T, key, t, share, lut=0):
     return {"key": key, "time_ms": t, "resources": {"lut": lut}, **T.objective_of(need, t, bd)}
 
 
-def test_the_objective_is_time_times_the_largest_share_above_the_shell(T):
+def test_the_objective_is_the_time_over_what_the_largest_share_leaves_shell_included(T):
     bd = SimpleNamespace(device={"lut": 1000, "ff": 2000, "dsp": 100, "bram": 10, "uram": 5},
                          shell={"lut": 100, "ff": 200}, share_resources=("lut", "ff", "dsp", "bram"))
     e = T.objective_of({"lut": 300, "ff": 1200, "dsp": 20, "bram": 1, "uram": 5, "bundles": 3}, 2.0, bd)
-    assert e["shares"] == {"lut": 0.2, "ff": 0.5, "dsp": 0.2, "bram": 0.1}       # the registers count; what isn't listed doesn't
-    assert (e["share"], e["binding_resource"], e["score"]) == (0.5, "ff", 1.0)
+    assert e["shares"] == {"lut": 0.3, "ff": 0.6, "dsp": 0.2, "bram": 0.1}       # the registers count; what isn't listed doesn't
+    assert (e["share"], e["binding_resource"], e["score"]) == (0.6, "ff", 2.0 / (1 - 0.6))
     bare = SimpleNamespace(device={"lut": 1000})
     assert T.objective_of({"lut": 250, "ports": 1}, 1.0, bare)["share"] == 0.25
     with pytest.raises(T.TargetError):
-        T.objective_of({"lut": 100, "ff": 200, "dsp": 0, "bram": 0}, 1.0, bd)      # nothing beside the shell
+        T.objective_of({"lut": 0, "ff": 0, "dsp": 0, "bram": 0}, 1.0, bd)
+    # nothing left, or less than nothing: no design is worse, whatever its time
+    assert T.objective_of({"lut": 1000}, 1.0, bare)["score"] == T.objective_of({"lut": 1200}, 0.1, bare)["score"] == float("inf")
+    assert list(T.OBJECTIVES[T.OBJECTIVE](np.array([1.0, 2.0, 3.0]), np.array([0.5, 1.0, 1.5]))) == [2.0, float("inf"), float("inf")]
+
+
+@pytest.mark.parametrize("T0, W, n", [(0.0, 1.0, 40), (0.0, 1000.0, 40), (0.25, 1.0, 14.330), (0.25, 10.0, 29.282)])
+def test_every_layer_has_one_best_size(T, T0, W, n):
+    """The formula at the top of design_space.py. A size of 0.01 of the board, the shell 0.2 of it: without a start the best array
+    takes half of what the shell leaves, however long the layer is, and with one it is smaller, the more so the shorter the layer."""
+    B0, u = 0.2, 0.01
+    best = W / T0 * ((1 + (1 - B0) * T0 / (W * u)) ** 0.5 - 1) if T0 else (1 - B0) / (2 * u)
+    assert best == pytest.approx(n, abs=1e-3)
+    bd = SimpleNamespace(device={"lut": 1.0})
+    v = [T.objective_of({"lut": B0 + u * best * x}, T0 + W / (best * x), bd)["score"] for x in (0.25, 0.5, 0.8, 1, 1.25, 1.5, 1.9)]
+    assert v[:4] == sorted(v[:4], reverse=True) and v[3:] == sorted(v[3:]) and len(set(v)) == len(v)
+
+
+def test_units_and_the_shell_change_no_choice(T):
+    """Time in seconds, or the free board counted from what the shell leaves, multiply every score by the same number."""
+    f = T.OBJECTIVES[T.OBJECTIVE]
+    designs = [(4.0, 0.25), (1.04, 0.9), (2.0, 0.51), (1.2, 0.7)]
+    assert all(f(t * 1e-3, s) == pytest.approx(f(t, s) * 1e-3) for t, s in designs)
+    order = sorted(designs, key=lambda d: f(*d))
+    assert order == sorted(designs, key=lambda d: d[0] / ((1 - d[1]) / (1 - 0.2)))
 
 
 def test_the_u55c_counts_everything_a_design_can_run_out_of(T):
     from boards import get_board
     bd = get_board("alveo-u55c")
     assert set(bd.share_resources) == {"lut", "ff", "bram", "dsp", "bundles"}
-    # 25 of the 32 memory channels are the largest share of a design that takes half the LUTs
-    e = T.objective_of({"lut": 756_792, "ff": 721_968, "bram": 710, "dsp": 4_324, "bundles": 25}, 1.0, bd)
-    assert (e["share"], e["binding_resource"]) == (25 / 32, "bundles")
+    # a design can use 70% of the LUTs: 756,792 of them are a larger share of the board than 25 of its 32 memory channels
+    need = {"lut": 756_792, "ff": 721_968, "bram": 710, "dsp": 4_324, "bundles": 25}
+    e = T.objective_of(need, 1.0, bd)
+    assert e["share"] == pytest.approx(756_792 / (0.70 * 1_303_680)) and e["binding_resource"] == "lut"
+    e = T.objective_of({**need, "bundles": 28}, 1.0, bd)
+    assert (e["share"], e["binding_resource"]) == (28 / 32, "bundles")
 
 
-def test_designs_within_the_models_error_are_equal_and_the_balanced_one_is_first(T):
-    assert T.MODEL_ERROR == 0.05
-    es = [_e(T, "small", 4.0, 0.25), _e(T, "fast", 1.04, 1.0), _e(T, "too far", 0.53, 2.0), _e(T, "mid", 2.0, 0.51)]
-    keys = [e["key"] for e in T.rank(es)]
-    # products 1.00, 1.04, 1.06, 1.02: the first, second and fourth are equal; 1.06 is not, fast as it is. "mid" gives up
-    # 2.04 times the smallest share and 1.92 times the least time, "small" 3.85 times the time, "fast" 4 times the share
-    assert keys == ["mid", "small", "fast", "too far"]
-    assert [e["equal"] for e in T.rank(es)] == [True, True, True, False]
-    # the same time and share: less of all the resources together, then the key
+def test_the_smallest_time_per_free_board_is_first(T):
+    es = [_e(T, "small", 4.0, 0.25), _e(T, "full", 0.1, 1.0), _e(T, "best", 1.99, 0.5), _e(T, "fast", 1.0, 0.76)]
+    assert [(e["key"], e["rank"]) for e in T.rank(es)] == [("best", 1), ("fast", 2), ("small", 3), ("full", 4)]
+    # the same score: less of all the resources together, then the key
     a, b, c = _e(T, "z", 1.0, 0.5), _e(T, "y", 1.0, 0.5), _e(T, "w", 1.0, 0.5)
     c["shares"] = {**c["shares"], "another": 0.4}
     assert [e["key"] for e in T.rank([a, b, c])] == ["y", "z", "w"]
-    # the diagnostic objective is time alone
-    assert T.rank([dict(e, score=e["time_ms"]) for e in es], "time")[0]["key"] == "too far"
 
 
 def test_explore_ranks_by_the_objective(T, toy):
     r = explore(T, toy)["ranking"]
-    low = min(e["score"] for e in r)
+    assert [e["score"] for e in r] == sorted(e["score"] for e in r)
     for e in r:
-        assert e["share"] == max(e["shares"].values()) and e["shares"]["lut"] == e["resources"]["lut"] / 1000
-        assert e["score"] == pytest.approx(e["time_ms"] * e["share"])
-        assert e["equal"] == (e["score"] <= low * 1.05)
+        assert e["share"] == max(e["shares"].values()) and e["shares"]["lut"] == e["resources"]["lut"] / 900      # of the 1000, 900 can be used
+        assert e["score"] == pytest.approx(e["time_ms"] / (1 - e["share"]))
         assert e["time_ms"] == pytest.approx((e["latency_cycles"] + 50) / (e["clock_mhz"] * 1e3))
-    equal = [e for e in r if e["equal"]]
-    least = lambda k: min(e[k] for e in equal)                                              # noqa: E731
-    gives_up = [max(e["time_ms"] / least("time_ms"), e["share"] / least("share")) for e in equal]
-    assert gives_up == sorted(gives_up)
     t = explore(T, toy, objective="time")["ranking"]
     # "larger" has the same time and one more LUT; label y has the same time and LUT
     assert [e["key"] for e in t[:4]] == ["mesh8/200MHz/plain/x", "mesh8/200MHz/plain/y", "mesh8/200MHz/larger/x",
@@ -177,7 +193,8 @@ def test_a_target_without_a_grid_is_searched_point_by_point(T, toy):
     target = T.load_target(str(toy))
     bd = target.board("toyboard")
     r = search(target, dict(LAYER), bd, T.budget_from_board(bd))
-    assert [e["key"] for e in r["ranking"]] == [e["key"] for e in explore(T, toy)["ranking"] if e["equal"]]
+    ref = explore(T, toy)["ranking"]
+    assert [e["key"] for e in r["ranking"]] == [e["key"] for e in ref if e["score"] == pytest.approx(ref[0]["score"], abs=1e-9)]
 
 
 # ------------------------------------------------------------------ diagnose.py
@@ -197,7 +214,7 @@ def test_a_diagnostic_run_says_what_it_imposed(tmp_path, toy):
     assert s["kind"] == "diagnostic"
     assert s["imposed"] == {"pinned": {"mesh": ["1", "2"], "clock_mhz": ["150"]}, "budget": {"lut": 850},
                             "objective": "time", "target": "toy.py"}
-    assert s["equal_designs"][0]["params"] == {"mesh": 2, "clock_mhz": 150, "variant": "plain", "label": "x"}
+    assert s["chosen"]["params"] == {"mesh": 2, "clock_mhz": 150, "variant": "plain", "label": "x"}
     assert (out / "SUMMARY.txt").read_text().startswith("DIAGNOSTIC RUN: this is NOT FactorFlow's choice")
     assert not (out / "ff_arch.json").exists()                    # the toy has no spec()
 
@@ -228,4 +245,4 @@ def test_the_wires_count_like_any_resource(T):
     need = {"lut": 400_000, "ff": 400_000, "bram": 500, "dsp": 2_000, "bundles": 6}
     free, tight = (T.objective_of(need, 2.0, bd, wires={"region wires": 0.1, "boundary wires": x}) for x in (0.1, 0.6))
     assert free["binding_resource"] == "lut" and free["score"] == T.objective_of(need, 2.0, bd)["score"]
-    assert (tight["binding_resource"], tight["share"], tight["score"]) == ("boundary wires", 0.6, 1.2)
+    assert (tight["binding_resource"], tight["share"], tight["score"]) == ("boundary wires", 0.6, 2.0 / (1 - 0.6))

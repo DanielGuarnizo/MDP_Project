@@ -27,6 +27,7 @@ import steps  # noqa: E402
 from vitis import clock  # noqa: E402
 
 RUNS = 5
+LIMIT_S = 60        # for the runs of one start of a host program, which take a second: a kernel that hangs would hold the card
 
 
 def ssh(command, timeout=120):
@@ -52,8 +53,9 @@ def one_run(bitstream, buffers) -> str:
     same = " && ".join(f"cmp -s output/{x}.bin {b}/input_data/golden_{x}.bin" for x in buffers)
     field = lambda name: f"$(grep '{name}' run$i.log | sed 's/.*: *//; s/ .*//')"           # noqa: E731
     return f"""rm -rf output; mkdir output
-{b}/host_program {b}/panda.xclbin {b}/accel_config.json {b}/input_data output > run$i.log 2>&1; code=$?
+timeout {LIMIT_S} {b}/host_program {b}/panda.xclbin {b}/accel_config.json {b}/input_data output > run$i.log 2>&1; code=$?
 if {same}; then verdict=exact; else verdict=wrong; fi
+if [ $code = 124 ]; then echo "run $i: no end within {LIMIT_S} s, stopped"; exit 1; fi
 echo "RUN|$i|$verdict|$code|{field('Kernel execution')}|{field('DATA_CLK achieved')}|{field('Kernel repeated')}\""""
 
 

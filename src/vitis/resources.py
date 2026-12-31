@@ -3,7 +3,7 @@ import re
 
 from steps import need
 
-REPORT = "build/vpp/reports/link/imp/impl_1_full_util_routed.rpt"
+REPORT, REGIONS = "build/vpp/reports/link/imp/impl_1_full_util_routed.rpt", "build/vpp/reports/link/imp/impl_1_slr_util_routed.rpt"
 ROWS = {"lut": "CLB LUTs", "ff": "CLB Registers", "bram": "Block RAM Tile", "dsp": "DSPs"}
 
 
@@ -17,3 +17,13 @@ def routed(folder) -> dict:
         need(m, f"{report} has no row {row!r}")
         out[name] = float(m.group(1)) if "." in m.group(1) else int(m.group(1))
     return out
+
+
+def wires(folder) -> dict:
+    """{"boundary wires": the share of its wires that the boundary between two regions crossed most has in use}, the
+    platform's included, by the name FactorFlow's objective gives it."""
+    report = folder / REGIONS
+    need(report.is_file(), f"no routed report of the regions {report}")
+    rows = re.findall(r"^\|\s*SLR\d <-> SLR\d\s*\|\s*(\d+)\s*\|[^|]*\|\s*(\d+)\s*\|", report.read_text(errors="replace"), re.M)
+    need(rows, f"{report} has no row of a boundary")
+    return {"boundary wires": round(max(int(used) / int(of) for used, of in rows), 4)}

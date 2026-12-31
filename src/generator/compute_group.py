@@ -17,6 +17,8 @@ Control (how the loop is written decides how many cycles Bambu's controller spen
           state: 1 cycle a position. The weights of a pass arrive during the pass before (weight_feeder.py's pacer),
           so a dummy pass comes first. The loop's only exit is a zero weight word after the last pair: with a plain
           return the compiler splits the iteration.
+Positions on the columns (flow only): `col_positions` = N columns compute each output channel. An activation word holds N
+pairs, and column m * N + n takes pair n for channel m. The N columns of a channel read one register of weights.
 Chain (nd only): the group also reads the running sums of the groups before it, one beat a block on ci<c>, and adds
 them at the root of its tree, two positions later than without; so the beat leaves one pair later. The place that
 writes a beat also pops the next one of the chain, except after the last block.
@@ -29,55 +31,55 @@ Facts about Bambu 2024.10 this C depends on (each was found by a wrong or slow s
 LANES = 16
 
 
-def c_code(*, cols, n_pos, n_pass, W, link_bits, control, flush_pairs=0, chain=False) -> str:
-    """The C of the group. n_pos: positions a pass; link_bits: bits of one word to the drains (32 x W: one beat a
+def c_code(*, cols, n_pos, n_pass, W, link_bits, control, flush_pairs=0, chain=False, col_positions=1) -> str:
+    """The C of the group. cols: output channels on the columns, each on col_positions of them; n_pos: positions a column
+    computes in a pass; link_bits: bits of one word to the drains (32 x W: one beat a
     block); flush_pairs (flow): pairs run after the last one, which empty the drain's pipeline."""
     flow, nested = control == "flow", control == "nested"
-    beat_bits = 32 * W
+    beat_bits, ports_out = 32 * W, cols * col_positions
     words = beat_bits // link_bits                   # words a block leaves in
     out_t = "lbeat_t" if words > 1 else "cbeat_t"
     C = ["/* grp stage, one position per inner iteration, tree pipelined across iterations. */",
          f"#define N {n_pos}", f"#define NPASS {n_pass}", f"#define NB {n_pos // W}",
          "typedef unsigned _BitInt(512) beat_t;", f"typedef unsigned _BitInt({beat_bits}) cbeat_t;",
-         "typedef unsigned _BitInt(1024) aword_t;"] \
+         f"typedef unsigned _BitInt({1024 * col_positions}) aword_t;"] \
         + ([f"typedef unsigned _BitInt({link_bits}) lbeat_t;"] if words > 1 else []) \
         + ["", f"#pragma HLS interface port = w mode = fifo depth = {32 if flow else 8}",
            "#pragma HLS interface port = a mode = fifo depth = 32"]
-    C += [f"#pragma HLS interface port = o{c} mode = fifo depth = 32" for c in range(cols)]
+    C += [f"#pragma HLS interface port = o{c} mode = fifo depth = 32" for c in range(ports_out)]
     C += [f"#pragma HLS interface port = ci{c} mode = fifo depth = 32" for c in range(cols) if chain]
     ports = ["beat_t *restrict w", "aword_t *restrict a"] if flow else \
         ["volatile beat_t *w" if chain else "beat_t *w", "volatile aword_t *a"]
-    ports += [f"{out_t} *{'restrict ' if flow else ''}o{c}" for c in range(cols)]
+    ports += [f"{out_t} *{'restrict ' if flow else ''}o{c}" for c in range(ports_out)]
     ports += [f"{out_t} *ci{c}" for c in range(cols) if chain]
     C += ["void top_level(" + ", ".join(ports) + ")", "{", "    union { float f; unsigned u; } q;"]
-    C += _registers(cols, W, control, chain)
+    C += _registers(cols, W, control, chain, col_positions)
     if chain:
         C.append(_pop_chain(cols, "    ", ""))       # the previous group's leading beat: zeros
     C.append("    aword_t nw = a[0];   /* prologue: first word (positions 0, 1) */")
-    step = lambda word, half: _step(cols, W, control, chain, word, half)          # noqa: E731
-    pair = step("(beat_t)aw", 0) + step("(beat_t)(aw >> 512)", 1)
+    pair = _step(cols, W, control, chain, 0, col_positions) + _step(cols, W, control, chain, 1, col_positions)
     if nested:
         C += _nested(cols, W, words, pair)
     elif flow:
-        C += _flow(cols, n_pos // 2, n_pass, flush_pairs, pair)
+        C += _flow(cols, n_pos // 2, n_pass, flush_pairs, pair, col_positions)
     else:
         C += _nd(cols, W, words, chain, pair)
     return "\n".join(C) + "\n"
 
 
-def _registers(cols, W, control, chain) -> list:
+def _registers(cols, W, control, chain, N) -> list:
     """The registers carried from iteration to iteration: the products P, the tree levels A, B, C, a delay line D
     (nested) and the block's sums S; then the weights."""
     C = []
-    for c in range(cols):
+    for c in range(cols * N):
         C.append("    " + " ".join(f"float P{c}_{i} = 0;" for i in range(LANES)))
         C.append("    " + " ".join([f"float A{c}_{k} = 0;" for k in range(8)] + [f"float B{c}_{k} = 0;" for k in range(4)]
                                    + [f"float C{c}_{k} = 0;" for k in range(2)]) + " "
                  + (" ".join(f"float D{c}_{t} = 0;" for t in range(W - 4)) + " " if control == "nested" else "")
                  + " ".join(f"unsigned S{c}_{t} = 0;" for t in range(W)))
     for c in range(cols):
-        C.append("    " + (f"beat_t WB{c}, SH{c};   /* the pass's weights, the next pass's */" if control == "flow" else
-                           " ".join(f"float W{c}_{i};" for i in range(LANES))))
+        C.append("    " + " ".join(f"float W{c}_{i}{' = 0' * (control == 'flow')};" for i in range(LANES))
+                 + (f" beat_t SH{c};   /* the pass's weights, the next pass's */" if control == "flow" else ""))
     return C + [f"    float E1{c} = 0, E2{c} = 0; cbeat_t XB{c};" for c in range(cols) if chain]
 
 
@@ -85,17 +87,19 @@ def _shift(bits) -> str:
     return "" if bits == 0 else f" >> {bits}"
 
 
-def _step(cols, W, control, chain, word, half) -> list:
-    """One position (half 0: the even one, 1: the odd): its products, and one level up for every sum in flight."""
+def _step(cols, W, control, chain, half, N) -> list:
+    """One position of every column (half 0: the even one of its pair, 1: the odd): its products, and one level up for every
+    sum in flight."""
     x, I = "ab"[half], " " * 16
-    C = [f"{I}q.u = (unsigned)({word}{_shift(32 * i)}); float y{x}{i} = q.f;" for i in range(LANES)]
-    for c in range(cols):
+    words = [f"(beat_t)(aw >> {512 * k})" if k else "(beat_t)aw" for k in range(half, 2 * N, 2)]     # of each pair of the word
+    y = [f"y{x}" + f"{n}_" * (N > 1) for n in range(N)]
+    C = [f"{I}q.u = (unsigned)({word}{_shift(32 * i)}); float {y[n]}{i} = q.f;" for n, word in enumerate(words) for i in range(LANES)]
+    for c in range(cols * N):
         C.append(f"{I}float s3{c}{x} = C{c}_0 + C{c}_1;")
         C += [f"{I}float nC{c}_{k}{x} = B{c}_{2 * k} + B{c}_{2 * k + 1};" for k in range(2)]
         C += [f"{I}float nB{c}_{k}{x} = A{c}_{2 * k} + A{c}_{2 * k + 1};" for k in range(4)]
         C += [f"{I}float nA{c}_{k}{x} = P{c}_{2 * k} + P{c}_{2 * k + 1};" for k in range(8)]
-        C += [f"{I}q.u = (unsigned)(WB{c}{_shift(32 * i)}); float nP{c}_{i}{x} = y{x}{i} * q.f;" if control == "flow" else
-              f"{I}float nP{c}_{i}{x} = y{x}{i} * W{c}_{i};" for i in range(LANES)]
+        C += [f"{I}float nP{c}_{i}{x} = {y[c % N]}{i} * W{c // N}_{i};" for i in range(LANES)]
         C += _store_sum(c, W, control, chain, half, x, I)
         C += [f"{I}C{c}_{k} = nC{c}_{k}{x};" for k in range(2)]
         C += [f"{I}B{c}_{k} = nB{c}_{k}{x};" for k in range(4)]
@@ -187,15 +191,17 @@ def _nd(cols, W, words, chain, pair) -> list:
         + ["        }", "}"]
 
 
-def _flow(cols, pairs, n_pass, flush_pairs, pair) -> list:
+def _flow(cols, pairs, n_pass, flush_pairs, pair, N) -> list:
     C = [f"    int k = 0, gp = 0; unsigned tot = {(n_pass + 1) * pairs + 2 + flush_pairs};   /* pair of the pass, pairs run, the last pair */",
          "    #pragma GCC nounroll", "    for (;;) {",
          "        #pragma GCC nounroll", "        for (;;) {   /* a pair of positions */"]
-    C += [f"                o{c}[gp] = (cbeat_t)S{c}_0 | ((cbeat_t)S{c}_1 << 32);" for c in range(cols)]
-    C += ["                aword_t aw = nw; nw = a[gp + 1];   /* 2 positions per word; read the next word */",
+    C += [f"                o{c}[gp] = (cbeat_t)S{c}_0 | ((cbeat_t)S{c}_1 << 32);" for c in range(cols * N)]
+    C += [f"                aword_t aw = nw; nw = a[gp + 1];   /* {2 * N} positions per word; read the next word */",
           "                beat_t wn = w[gp];        /* one weight word a pair: column k's of the next pass */"] + pair
-    C += [f"                int lq = k == {pairs - 1}, wz = gp == tot;"]
-    C += [f"                WB{c} = lq ? SH{c} : WB{c}; SH{c} = (k == {c}) ? wn : SH{c};" for c in range(cols)]
+    C += [f"                int lq = k == {pairs - 1}, wz = gp == tot;", "                int lz = lq & ~(unsigned)wn;   /* the word of a pass's last pair is zero: the weights change after it is read */"]
+    for c in range(cols):       # each weight in a register of its own: Bambu copies what it takes out of a wide one
+        C.append("                " + " ".join(f"q.u = (unsigned)(SH{c}{_shift(32 * i)}); W{c}_{i} = lz ? q.f : W{c}_{i};" for i in range(LANES)))
+        C.append(f"                SH{c} = (k == {c}) ? wn : SH{c};")
     return C + ["                k = lq ? 0 : k + 1; gp++;", "                if (wz) break;", "            }",
                 "        beat_t z = w[gp]; tot = (unsigned)z; if (tot == 0) break;   /* wpace's last word: zero */",
                 "        }", "}"]
