@@ -8,7 +8,7 @@ import pytest
 
 from tests.common import SPECS, module, spec
 
-from generator import drain, ports, read_spec, weight_feeder
+from generator import drain, one_state, output, ports, read_spec, weight_feeder
 from steps import Refused
 
 MD5 = json.loads((pathlib.Path(__file__).parent / "c_md5.json").read_text())
@@ -25,6 +25,12 @@ def test_the_c_of_earlier_designs_is_unchanged(name):
 def test_the_ports_are_the_specified_links_and_axi_masters(name):
     plan = read_spec.read(spec(name))
     ports.check(plan["modules"], plan["topology"])
+
+
+def test_no_counter_of_a_loop_of_one_state_has_17_to_23_bits():
+    """With one Bambu 2024.10 gives the loop a second state."""
+    c = one_state._counters(a=1, b=2 ** 16 - 1, c=2 ** 16, d=2 ** 23 - 1, e=2 ** 24 - 1, f=2 ** 24)
+    assert re.findall(r"_BitInt\((\d+)\)", c) == ["1", "16", "24", "24", "24", "25"]
 
 
 # ---------------------------------------------------------------- the loops FactorFlow counted cycles for
@@ -64,7 +70,7 @@ def test_the_loops_have_the_specified_bounds(name):
     if "wpace" in c:                    # counted by its exits: the weights of a pass, the pass, the end; and the passes
         p, first = module(s, "wpace")["params"], module(s, "wpace")["loops"]["main"][0]
         assert [int(n) + 1 for n in re.findall(r"k == (\d+);", c["wpace"])] == [p["cols"], p["words_per_pass"],
-                                                                             p["words_per_pass"] + p["tail_words"]]
+                                                                             p["first_words"] + p["tail_words"]]
         assert _number("NPASS", c["wpace"]) == p["n_pass"] == first["bound"]
     grp, d = module(s, "grp"), module(s, "drain")
     control, L = grp["params"].get("control", "nested"), grp["loops"]
@@ -119,8 +125,29 @@ def test_a_feeder_pushes_the_same_words_into_all_its_outputs():
 def test_the_pacers_loops_are_not_merged(passes, zeros, ordered):
     """Compiled by Bambu and simulated alone: without the volatile, a pacer whose last loop could be merged with its loop of
     passes sends the weights too late; with it, every word is in its place."""
-    c = weight_feeder.pacer_c_code(cols=1, n_pass=passes, words_per_pass=25, tail_words=zeros - 25)
+    c = weight_feeder.pacer_c_code(cols=1, n_pass=passes, words_per_pass=25, first_words=5, tail_words=zeros - 5)
     assert c.replace("volatile beat_t *o", "beat_t *o") != c if ordered else "volatile" not in c
+
+
+@pytest.mark.parametrize("pixels, passes", [(288, 18), (288, 19), (3364, 36), (720, 45), (720, 48), (900, 56), (15, 9), (16, 1)])
+def test_the_weights_wait_for_the_pixels_of_their_port(pixels, passes):
+    """The compiler merges two loops of as many rounds: the feeder of 288 beats and 18 passes sent 16 beats of pixels and a pass of
+    weights in turns, and the kernel stopped. The loops never have as many, and every beat is passed on once, in order."""
+    c = weight_feeder.c_code(groups=2, cols=4, n_pass=passes, line=1, line_count=4, feeders=1, stream=True, flow=True, pixels=pixels)
+    (_, rounds), (_, weights) = _loops(c)
+    assert weights == passes != rounds
+    body, rest = c[c.index("for (int k"):c.index("for (int ps")].split("    }\n", 1)
+    each = [int(i) for i in re.findall(r"a\[k \* \d+ \+ (\d+)\] = d\[k \* \d+ \+ \1\];", body)]
+    after = [int(i) for i in re.findall(r"a\[(\d+)\] = d\[\1\];", rest)]
+    assert [k * len(each) + i for k in range(rounds) for i in each] + after == list(range(pixels))
+
+
+@pytest.mark.parametrize("cols, share, writes", [(8, 4, 1), (8, 8, 1), (16, 1, 8), (13, 1, 13), (15, 1, 15), (15, 8, 1), (32, 4, 4)])
+def test_a_merge_that_writes_several_words_a_step_keeps_their_order(cols, share, writes):
+    """Nothing tells Bambu that the writes of one iteration to a FIFO depend on each other: the twelfth word of 13 and of 15 columns left first, in
+    the compiled module and in a whole kernel. A pointer to volatile keeps the order, and costs no cycle and no register."""
+    c = output.merge_c_code(cols=cols, n_mb=2, positions=128, share=share, burst=16)
+    assert c.count("        o[x++] = ") == writes and ("volatile ob_t *restrict o" in c) == (writes > 1)
 
 
 def test_the_writer_and_the_feeder_follow_the_specification():

@@ -585,7 +585,7 @@
     "chunks_per_group": 2,
     "linear_positions": 112,
     "zero_reset": true,
-    "lead_words": 56,
+    "lead_words": 12,
     "pairs_per_iteration": 2,
     "buffer_copies": 2,
     "memory": "copies",
@@ -630,7 +630,8 @@
     "coalesce": true,
     "zero_reset": true,
     "hold_enable": true,
-    "leading_words": 59,
+    "first_pairs": 12,
+    "leading_words": 15,
     "flush_pairs": 4
    }
   },
@@ -675,6 +676,7 @@
     "cols": 10,
     "words_per_pass": 56,
     "n_pass": 54,
+    "first_words": 12,
     "tail_words": 8
    }
   },
@@ -733,7 +735,7 @@
     "n_pos": 112,
     "passes_per_group": 18,
     "n_mb": 3,
-    "skip_beats": 59,
+    "skip_beats": 15,
     "stream_last": true,
     "output_beats_per_group": 7,
     "partial": true,

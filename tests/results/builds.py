@@ -17,6 +17,11 @@ Every number is from the build's own reports, in the folder `where` of the build
                       one from the DSPs of each region when they tell the groups and the drains apart
   card                (MHz it ran at, median ms, how many runs, the engineering log's entry); every run was correct
   kernel_us           the kernel alone on the card, from its control registers, without the host's start: 31 runs within 2 us
+  direct              (MHz, mean ms, how many runs, the engineering log's entry): the same as card, but started through the kernel's own registers, as
+                      the flow does since 2026-12-30, and measured in turns with AutoSA's design for the same layer
+  card_amps           ((MHz, A), ...): the current of the core supply by the card's own sensor, the median of 30 s without a pause (2026-12-31)
+  core_amps           an estimate, not a measurement: the current of the chip's core supply in Vivado's power report of the routed design
+                      (0V85_VCCINT, Total), with its own guess that a register changes in one cycle of eight
 """
 from __future__ import annotations
 
@@ -63,7 +68,11 @@ class Build:
     one_hot: bool = True           # Bambu's controllers rewritten one-hot, as every design since November 2026
     note: str = ""
     kernel_us: float = None
+    core_amps: float = None
+    direct: tuple = None
+    card_amps: tuple = ()
     weight_copies: bool = True     # a flow group from before 2026-12-29: see weight_copies_lut()
+    whole_first_pass: bool = True  # a flow kernel from before 2026-12-30: see whole_first_pass() of tests/factorflow/common.py
 
     @property
     def asked_mhz(self) -> float:
@@ -188,14 +197,14 @@ BUILDS = (
                                    drains_per_word=4), "vitis_builds/full_20261227_190212", "routed", 4.762,
           212.82, None, 387_261, 720_467, 255, 2_644, (289_519, 533_702, 57, 2_640),
           _r((.1908, .3573, .3450), (.0863, .2188, .0744), (.0000, .4036, .4570)), (8_429, 10_106),
-          note="FactorFlow's free choice of 2026-12-27 at 210 MHz, the first with several drains to a memory word (F383)"),
+          core_amps=21.7, note="FactorFlow's free choice of 2026-12-27 at 210 MHz, the first with several drains to a memory word (F383)"),
     Build("L128shared", L128, dict(_ALL, groups=4, cols=8, col_positions=2, block_W=2, line=8, afeed_memory="copies", wline=32, masters_per_afeed=1,
                                    stream_last=True, grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True, grp_zero_reset=True,
                                    grp_lut_adders=3, write_outstanding=32, unit_cycles=3, port_loaders=True, link_registers=True,
                                    drains_per_word=4), "vitis_builds/full_20261227_172827", "routed", 5.0,
           202.02, None, 519_397, 604_722, 910, 3_844, (432_718, 419_654, 712, 3_840),
           _r((.3337, .4268, .4359), (.4673, .4732, .4137), (.3111, .3750, .5846)), (12_772, 9_282),
-          note="FactorFlow's free choice of 2026-12-27 at 200 MHz (F382)"),
+          core_amps=25.7, note="FactorFlow's free choice of 2026-12-27 at 200 MHz (F382)"),
     Build("L512fixed", L512, dict(_ALL, groups=1, cols=10, block_W=2, line=32, afeed_memory="parity", wline=32, masters_per_afeed=1,
                                   p_w=4, stream_last=True, grp_ctrl="flow", linear=True, wline_count=1, drain_body="flow",
                                   grp_coalesce=True, grp_zero_reset=True, write_outstanding=32, unit_cycles=5, port_loaders=True,
@@ -204,7 +213,7 @@ BUILDS = (
           388_853, 720_030, 255, 2_644, (289_363, 533_294, 57, 2_640),
           _r((.1915, .3571, .3481), (.0863, .2188, .0744), (.0000, .4036, .4570)), (8_427, 10_109),
           card=(210, 1.2230, 5, "F389"),
-          note="FactorFlow's free choice of 2026-12-27: L512shared with its drains' words corrected, the first to reach the aim for 512 channels"),
+          core_amps=22.8, note="FactorFlow's free choice of 2026-12-27: L512shared with its drains' words corrected, the first to reach the aim for 512 channels"),
     Build("L128fixed", L128, dict(_ALL, groups=4, cols=8, block_W=2, line=8, afeed_memory="copies", wline=32, masters_per_afeed=1,
                                   stream_last=True, grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True,
                                   grp_zero_reset=True, grp_lut_adders=3, write_outstanding=32, unit_cycles=3, port_loaders=True,
@@ -213,7 +222,7 @@ BUILDS = (
           519_513, 604_743, 910, 3_844, (432_939, 419_654, 712, 3_840),
           _r((.3439, .4171, .4355), (.4673, .4732, .4137), (.3111, .3750, .5846)), (12_755, 9_283),
           card=(200, 0.8204, 5, "F389"),
-          note="FactorFlow's free choice of 2026-12-27: L128shared with its drains' words corrected"),
+          core_amps=25.7, note="FactorFlow's free choice of 2026-12-27: L128shared with its drains' words corrected"),
     Build("L64fixed", L64, dict(_ALL, groups=4, cols=8, block_W=2, line=16, afeed_memory="parity", wline=4, masters_per_afeed=1,
                                 stream_last=True, grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True,
                                 grp_zero_reset=True, grp_lut_adders=3, p_out=2, write_outstanding=32, unit_cycles=3,
@@ -222,7 +231,7 @@ BUILDS = (
           565_354, 686_139, 462, 3_844, (474_756, 497_021, 264, 3_840),
           _r((.3610, .4872, .4541), (.1339, .3065, .2470), (.3111, .3750, .5846)), (13_064, 9_295),
           card=(200, 0.8962, 5, "F398"), kernel_us=705.9,
-          note="FactorFlow's free choice of 2026-12-27"),
+          core_amps=27.1, note="FactorFlow's free choice of 2026-12-27"),
     Build("L128wires", L128, dict(_ALL, groups=4, cols=8, block_W=2, line=16, afeed_memory="copies", wline=8, masters_per_afeed=1,
                                   stream_last=True, grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True,
                                   grp_zero_reset=True, grp_lut_adders=3, p_out=2, write_outstanding=32, unit_cycles=3,
@@ -231,7 +240,7 @@ BUILDS = (
           518_751, 725_829, 490, 3_844, (423_207, 536_958, 292, 3_840),
           _r((.2798, .3799, .5361), (.1815, .4732, .0744), (.1556, .3333, .7721)), (13_564, 14_400),
           card=(200, 0.7970, 5, "F397"), kernel_us=641.5, weight_copies=False,
-          note="FactorFlow's free choice of 2026-12-28, the first with the floorplan of the fewest wires and groups without weight copies"),
+          core_amps=28.4, note="FactorFlow's free choice of 2026-12-28, the first with the floorplan of the fewest wires and groups without weight copies"),
     Build("L64wires", L64, dict(_ALL, groups=4, cols=8, block_W=2, line=16, afeed_memory="copies", masters_per_afeed=1, stream_last=True,
                                 grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True, grp_zero_reset=True, p_out=2,
                                 write_outstanding=32, unit_cycles=3, port_loaders=True, m_groups=2, link_registers=True, drains_per_word=4),
@@ -239,7 +248,7 @@ BUILDS = (
           523_843, 760_009, 654, 4_228, (434_477, 570_973, 456, 4_224),
           _r((.2723, .3786, .5568), (.4256, .4732, .0744), (.1722, .4844, .7305)), (14_588, 14_969),
           card=(200, 0.9194, 5, "F411"), weight_copies=False,
-          note="FactorFlow's free choice of 2026-12-28, by the same version as L128wires"),
+          core_amps=28.2, note="FactorFlow's free choice of 2026-12-28, by the same version as L128wires"),
     Build("L64small", L64, dict(_ALL, groups=4, cols=6, block_W=2, line=16, afeed_memory="parity", masters_per_afeed=1, stream_last=True,
                                 grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True, grp_zero_reset=True, p_out=2,
                                 write_outstanding=32, unit_cycles=3, port_loaders=True, col_positions=2, link_registers=True, drains_per_word=4),
@@ -247,7 +256,7 @@ BUILDS = (
           429_274, 606_742, 430, 3_172, (329_829, 416_763, 232, 3_168),
           _r((.1956, .3455, .4491), (.1726, .2202, .2470), (.0000, .2943, .7383)), (12_291, 12_118),
           card=(200, 1.1640, 5, "F424"), kernel_us=946.6, weight_copies=False,
-          note="FactorFlow's free choice of 2026-12-29 with time over the free part of the board as its objective: the smallest kernel for 64 channels. "
+          core_amps=28.1, card_amps=((200, 31.7),), note="FactorFlow's free choice of 2026-12-29 with time over the free part of the board as its objective: the smallest kernel for 64 channels. "
                "With L512small and L128small the first version whose three designs reach the aim"),
     Build("L512small", L512, dict(_ALL, groups=1, cols=10, block_W=2, line=16, afeed_memory="parity", wline=32, masters_per_afeed=1, p_w=4,
                                   stream_last=True, grp_ctrl="flow", linear=True, wline_count=1, drain_body="flow", grp_coalesce=True,
@@ -257,7 +266,7 @@ BUILDS = (
           364_514, 701_128, 255, 2_644, (266_295, 514_592, 57, 2_640),
           _r((.1946, .3113, .3345), (.0863, .2188, .0744), (.0000, .2526, .6081)), (8_410, 11_793),
           card=(210, 1.2456, 5, "F424"), kernel_us=1_008.5, weight_copies=False,
-          note="the same version's free choice for 512 channels"),
+          core_amps=22.0, card_amps=((210, 27.1),), note="the same version's free choice for 512 channels"),
     Build("L128small", L128, dict(_ALL, groups=4, cols=8, block_W=2, line=16, afeed_memory="copies", wline=8, masters_per_afeed=1, stream_last=True,
                                   grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True, grp_zero_reset=True, grp_lut_adders=3,
                                   write_outstanding=32, unit_cycles=3, port_loaders=True, m_groups=2, link_registers=True, drains_per_word=8),
@@ -265,7 +274,40 @@ BUILDS = (
           513_129, 714_287, 490, 3_844, (420_716, 529_188, 292, 3_840),
           _r((.2761, .3824, .5245), (.2664, .3884, .0744), (.1611, .3385, .7617)), (13_046, 15_072),
           card=(200, 0.8374, 5, "F425"), kernel_us=681.7, weight_copies=False,
-          note="the same version's free choice for 128 channels"),
+          core_amps=27.6, card_amps=((200, 37.5),), note="the same version's free choice for 128 channels"),
+    Build("L64fused", L64, dict(_ALL, groups=4, cols=8, block_W=2, line=1, afeed_memory="copies", masters_per_afeed=1, stream_last=True,
+                                grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True, grp_zero_reset=True, p_out=4,
+                                write_outstanding=32, port_loaders=True, port_streams=True, m_groups=4, link_registers=True, drains_per_word=8,
+                                fused_sum=True, drain_blocks=True, narrow_links=True, narrow_pixels=True, shared_ports=True, weights_on_demand=True),
+          "dataflow/r15/L64/4_bitstream", "routed", 3.705, 272.13, None,
+          519_957, 656_259, 782, 3_076, (370_644, 460_455, 584, 3_072),
+          _r((.2435, .4029, .5529), (.5952, .4583, .1101), (.0667, .2500, .6888)), (10_104, 10_908), weight_copies=False, whole_first_pass=False,
+          core_amps=44.2, card_amps=((270, 54.8),), note="FactorFlow's free choice of 2026-12-30: the first build whose PEs add the exact products in one operation, with a position every cycle"),
+    Build("L64one", L64, dict(_ALL, groups=4, cols=8, block_W=2, line=1, masters_per_afeed=1, p_w=2, stream_last=True, grp_ctrl="flow", linear=True,
+                              drain_body="flow", grp_coalesce=True, grp_zero_reset=True, p_out=4, write_outstanding=32, port_loaders=True,
+                              port_streams=True, m_groups=4, link_registers=True, drains_per_word=8, fused_sum=True, narrow_links=True,
+                              shared_ports=True, weights_on_demand=True, one_state=True, one_state_ports=True),
+          "dataflow/r17/final/L64/4_bitstream", "routed", 3.391, 296.75, None,
+          475_909, 548_882, 554, 3_076, (None, 355_031, 356, 3_072),
+          _r((.2044, .3251, .5684), (.0863, .5208, .2173), (.0667, .2500, .6888)), (9_859, 9_197), weight_copies=False, whole_first_pass=False,
+          core_amps=59.4, card_amps=((295, 48.6), (235, 41.0)), direct=(295, 0.2016, 5, "F454"), note="FactorFlow's free choice of 2026-12-30, with loops of one state: the first build that meets the highest clock FactorFlow asks for"),
+    Build("L512one", L512, dict(_ALL, groups=8, cols=10, block_W=2, line=1, masters_per_afeed=1, p_w=8, stream_last=True, grp_ctrl="flow", linear=True,
+                                drain_body="flow", grp_coalesce=True, grp_zero_reset=True, write_outstanding=32, port_loaders=True,
+                                port_streams=True, m_groups=2, link_registers=True, drains_per_word=8, fused_sum=True, narrow_links=True,
+                                shared_ports=True, weights_on_demand=True, one_state=True, one_state_ports=True),
+          "dataflow/r17/final/L512/4_bitstream", "routed", 3.391, 289.37, None,
+          537_823, 625_545, 268, 3_844, (None, 424_141, 70, 3_840),
+          _r((.2113, .4028, .6271), (.1198, .1897, .0893), (.0833, .3906, .7826)), (12_754, 12_244), weight_copies=False, whole_first_pass=False,
+          core_amps=68.4, card_amps=((285, 58.7),), direct=(285, 0.1680, 5, "F454"), note="FactorFlow's free choice of 2026-12-30. It asked for 295 MHz and the card gets 285. The slowest paths are in all 16 groups (61 to 83% "
+                               "wire) and between the two registers of links from region to region (97% wire)"),
+    Build("L128one", L128, dict(_ALL, groups=6, cols=13, block_W=2, line=1, masters_per_afeed=1, p_w=2, stream_last=True, grp_ctrl="flow", linear=True,
+                                drain_body="flow", grp_coalesce=True, grp_zero_reset=True, p_out=2, write_outstanding=32, port_loaders=True,
+                                port_streams=True, m_groups=2, link_registers=True, drains_per_word=2, fused_sum=True, narrow_links=True,
+                                shared_ports=True, weights_on_demand=True, one_state=True, one_state_ports=True),
+          "dataflow/r20/final/L128/4_bitstream", "routed", 3.391, 293.53, None,
+          516_969, 599_535, 566, 3_844, None,
+          _r((.2673, .3926, .5320), (.0863, .4077, .3482), (.2222, .3125, .7305)), (11_731, 10_786), weight_copies=False, whole_first_pass=False,
+          core_amps=63.3, card_amps=((290, 53.3),), direct=(290, 0.1685, 5, "F461"), note="FactorFlow's free choice of 2026-12-31. It asked for 295 MHz and the card gets 290"),
     Build("L64wide", L64, dict(_ALL, groups=4, cols=16, block_W=2, line=32, afeed_memory="parity", masters_per_afeed=1, stream_last=True,
                                grp_ctrl="flow", linear=True, drain_body="flow", grp_coalesce=True, grp_zero_reset=True, p_out=4,
                                write_outstanding=32), "vitis_builds/L64_20261226_011853", "routed", 8.697,

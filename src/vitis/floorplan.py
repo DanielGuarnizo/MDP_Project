@@ -1,7 +1,7 @@
 """FactorFlow's floorplan -> the Tcl that applies it before placement.
 
-FactorFlow assigns every module to one of the card's SLRs. A FIFO goes with the module that reads it; the registers of a
-link that has them, one to each region it passes. The cells are
+FactorFlow assigns every module to one of the card's SLRs. A FIFO goes with the module that reads it, and what a memory port reads
+with the module that writes its requests; the registers of a link that has them, one to each region it passes. The cells are
 added to the regions the platform itself uses for its SLRs, and a cell that is not there stops the build.
 
 Synthesis must keep each of those cells whole. Left alone it moves logic across their boundaries, up into the kernel,
@@ -38,13 +38,27 @@ def fifo(link) -> str:
 
 
 def registers(link) -> list:
-    """[(cell, region)] of the registers of a link."""
-    return [(f"{fifo(link)}_r{k}", slr) for k, slr in enumerate(link.get("regions", ()))]
+    """[(cell, region)] of the registers of a link, of what sends its words in pieces at the writer's end, unless the writer has them so, and of what
+    gives them to a reader that takes them on demand. None: its FIFO's region.
+    What sends the bursts of a writer to all their readers is beside the writer: senders(). And their registers are the readers' together: shared()."""
+    regions = link.get("regions", ())
+    return [(f"{fifo(link)}_p", regions[0] if regions else None)] * ("pieces" in link and "burst" not in link and "in_pieces" not in link) \
+        + [(f"{fifo(link)}_r{k}", slr) for k, slr in enumerate(regions)] + [(f"{fifo(link)}_given", None)] * ("on_demand" in link)
+
+
+def senders(topology) -> dict:
+    """{cell: the instance beside which it sits} of what sends the bursts of a writer to all their readers."""
+    return {f"f_{f['from'].replace('.', '_')}_p": f["from"].split(".")[0] for f in topology["links"] if f.get("burst", 1) > 1}
+
+
+def shared(topology) -> dict:
+    """{cell: region} of the registers that the readers of a writer's bursts share, one in each region that one of their links passes."""
+    return {f"f_{f['from'].replace('.', '_')}_t{r}": r for f in topology["links"] if "burst" in f for r in f.get("regions", ())}
 
 
 def whole(topology, verilog) -> str:
     """The kernel's Verilog, with every module and FIFO that the floorplan places kept whole in synthesis."""
-    names = {n for n, _ in topology["instances"]} | {n for f in topology["links"] for n in (fifo(f), *(r for r, _ in registers(f)))}
+    names = {n for n, _ in topology["instances"]} | {n for f in topology["links"] for n in (fifo(f), *(r for r, _ in registers(f)))} | set(senders(topology)) | set(shared(topology))
     marked = []
 
     def mark(m):
@@ -65,10 +79,18 @@ def tcl(assignment, topology, verilog) -> str:
     need(set(assignment) == set(instances), f"FactorFlow's floorplan and the kernel differ in "
                                             f"{sorted(set(assignment) ^ set(instances))[:5]}")
     out = PROCEDURE
-    for slr in sorted(set(assignment.values())):
-        modules = [n for n in instances if assignment[n] == slr]
-        fifos = [fifo(f) for f in topology["links"] if assignment[f["to"].split(".")[0]] == slr] \
-            + [n for f in topology["links"] for n, at in registers(f) if at == slr]
+    asks = {f["to"].split(".")[0]: f["from"].split(".")[0] for f in topology["links"] if f["to"].endswith(".requests")}
+
+    def home(link):
+        """The SLR of a link's FIFO."""
+        reader = link["to"].split(".")[0]
+        return assignment[asks.get(reader, reader)]
+    passed = {at for f in topology["links"] for _, at in registers(f)} - {None}           # a region can have nothing but registers
+    for slr in sorted({*assignment.values(), *passed}):
+        modules = [n for n in instances if assignment[n] == slr] + [cell for cell, n in senders(topology).items() if assignment[n] == slr]
+        fifos = [fifo(f) for f in topology["links"] if home(f) == slr] \
+            + [n for f in topology["links"] for n, at in registers(f) if (home(f) if at is None else at) == slr] \
+            + [cell for cell, at in shared(topology).items() if at == slr]
         missing = [n for n in modules + fifos if f" {n}_i (" not in verilog]
         need(not missing, f"the kernel has no cells {missing[:5]}")
         out += "".join(f"_fp_put {slr} {{{' '.join(names)}}}\n" for names in (modules, fifos) if names)

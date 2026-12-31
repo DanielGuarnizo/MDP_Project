@@ -10,8 +10,9 @@ difference makes this step fail.
     design.json            the design, the runs, and the mean time
     run<n>.log, output/    the host program's output, and the memory after the last run
 
-The folder of the design must be visible from the card's host. The time is the host program's: from starting the kernel
-to its end. The card is not reset: a reset can take it off the bus until the host reboots.
+The folder of the design must be visible from the card's host. The time is the host program's: from writing the buffers' addresses
+and the start into the kernel's registers until it reads there that the kernel has ended. The card is not reset: a reset can take it
+off the bus until the host reboots.
 """
 import os
 import pathlib
@@ -76,8 +77,8 @@ def read_runs(text) -> list:
 def step(source, folder):
     record, xclbin, xrt = steps.read(source / steps.RECORD), source / "panda.xclbin", machine.fact("card", "xrt")
     declared = clock.declared_mhz(xclbin)
-    steps.need(declared == record["kernel_mhz"],
-               f"{xclbin} runs at {declared:g} MHz, FactorFlow chose {record['kernel_mhz']} MHz")
+    steps.need(declared == record["routed"]["runs_at_mhz"],
+               f"{xclbin} runs at {declared:g} MHz, the design's record says {record['routed']['runs_at_mhz']} MHz")
     code, out = ssh("hostname")
     steps.need(code == 0, f"the card's host {machine.fact('card', 'host')} does not answer: {out.strip()[:200]}\n"
                           f"The booking may have ended, or the ssh agent holds no key (ssh-add -l)")

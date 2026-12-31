@@ -1,0 +1,2009 @@
+{
+ "schema": "ff-arch/1",
+ "family": "row-split-pipe",
+ "board": {
+  "name": "alveo-u55c",
+  "part": "xcu55c-fsvh2892-2L-e"
+ },
+ "workload": {
+  "M": 66,
+  "C": 64,
+  "P": 7,
+  "Q": 7,
+  "R": 3,
+  "S": 3,
+  "N": 1,
+  "Pstride": 1,
+  "Qstride": 1,
+  "Rdilation": 1,
+  "Sdilation": 1
+ },
+ "precision": "fp32",
+ "pe": {
+  "kind": "vendor",
+  "splice": {}
+ },
+ "clock": {
+  "kernel_mhz": 295,
+  "bambu": {
+   "release": "2024.10",
+   "device": "xcu55c-2Lfsvh2892-VVD",
+   "hls_clock_period_ns": "8.0",
+   "flags": "bambu conv.c --top-fname=top_level --generate-interface=INFER --compiler=I386_CLANG16 --clock-period=8.0 --device-name=xcu55c-2Lfsvh2892-VVD -O3 --range-analysis-mode=skip --disable-function-proxy",
+   "grp_units": "--pipelining=__float -C=__float_mule8m23b_127nih={nmul},__float_adde8m23b_127nih={nadd}",
+   "drain_units": "--pipelining=__float -C=__float_adde8m23b_127nih={adders}",
+   "one_state": "\"--extra-gcc-options=-mllvm -memssa-check-limit=100000 -mllvm -disable-licm-promotion -mllvm -enable-load-pre=false\""
+  }
+ },
+ "array": {
+  "groups": 1,
+  "cols": 11,
+  "lanes": 16,
+  "macs": 528,
+  "rows_split": {
+   "C": 16,
+   "R": 1,
+   "S": 1
+  },
+  "block_W": 2,
+  "m_groups": 3
+ },
+ "schedule": {
+  "n_pos": 50,
+  "n_mb": 2,
+  "pairs_per_group": 36,
+  "n_pass": 72
+ },
+ "index_map": {
+  "group": "g = (c_g*1 + r_g)*1 + s_g, c_g < 1, r_g < 1, s_g < 1",
+  "pair": "pass j of group g: (ct, rt, st) = unravel(j, (4, 3, 3)), chunk = ct*1 + c_g, r = rt*1 + r_g, s = st*1 + s_g",
+  "lane": "lane i of a group computes input channel 16*chunk + i",
+  "column": "column c of set k, in output-channel group mb, computes output channel mb*33 + k*11 + c, and drain k*11 + c adds it up",
+  "set": "compute group u = g*3 + k is group g of set k, k < 3; afeed g feeds the 3 groups g*3 ... with the same words",
+  "position": "n = p*7 + q; block b = n // 2; output beat k = n // 16"
+ },
+ "modules": [
+  {
+   "kind": "afeed",
+   "count": 1,
+   "instances": [
+    {
+     "name": "afeed0",
+     "group": 0,
+     "module": "afeed",
+     "chunks": [
+      0,
+      1,
+      2,
+      3
+     ],
+     "pairs": [
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       1
+      ],
+      [
+       0,
+       0,
+       2
+      ],
+      [
+       0,
+       1,
+       0
+      ],
+      [
+       0,
+       1,
+       1
+      ],
+      [
+       0,
+       1,
+       2
+      ],
+      [
+       0,
+       2,
+       0
+      ],
+      [
+       0,
+       2,
+       1
+      ],
+      [
+       0,
+       2,
+       2
+      ],
+      [
+       1,
+       0,
+       0
+      ],
+      [
+       1,
+       0,
+       1
+      ],
+      [
+       1,
+       0,
+       2
+      ],
+      [
+       1,
+       1,
+       0
+      ],
+      [
+       1,
+       1,
+       1
+      ],
+      [
+       1,
+       1,
+       2
+      ],
+      [
+       1,
+       2,
+       0
+      ],
+      [
+       1,
+       2,
+       1
+      ],
+      [
+       1,
+       2,
+       2
+      ],
+      [
+       2,
+       0,
+       0
+      ],
+      [
+       2,
+       0,
+       1
+      ],
+      [
+       2,
+       0,
+       2
+      ],
+      [
+       2,
+       1,
+       0
+      ],
+      [
+       2,
+       1,
+       1
+      ],
+      [
+       2,
+       1,
+       2
+      ],
+      [
+       2,
+       2,
+       0
+      ],
+      [
+       2,
+       2,
+       1
+      ],
+      [
+       2,
+       2,
+       2
+      ],
+      [
+       3,
+       0,
+       0
+      ],
+      [
+       3,
+       0,
+       1
+      ],
+      [
+       3,
+       0,
+       2
+      ],
+      [
+       3,
+       1,
+       0
+      ],
+      [
+       3,
+       1,
+       1
+      ],
+      [
+       3,
+       1,
+       2
+      ],
+      [
+       3,
+       2,
+       0
+      ],
+      [
+       3,
+       2,
+       1
+      ],
+      [
+       3,
+       2,
+       2
+      ]
+     ]
+    }
+   ],
+   "variants": [
+    {
+     "module": "afeed",
+     "local_pairs": [
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       1
+      ],
+      [
+       0,
+       0,
+       2
+      ],
+      [
+       0,
+       1,
+       0
+      ],
+      [
+       0,
+       1,
+       1
+      ],
+      [
+       0,
+       1,
+       2
+      ],
+      [
+       0,
+       2,
+       0
+      ],
+      [
+       0,
+       2,
+       1
+      ],
+      [
+       0,
+       2,
+       2
+      ],
+      [
+       1,
+       0,
+       0
+      ],
+      [
+       1,
+       0,
+       1
+      ],
+      [
+       1,
+       0,
+       2
+      ],
+      [
+       1,
+       1,
+       0
+      ],
+      [
+       1,
+       1,
+       1
+      ],
+      [
+       1,
+       1,
+       2
+      ],
+      [
+       1,
+       2,
+       0
+      ],
+      [
+       1,
+       2,
+       1
+      ],
+      [
+       1,
+       2,
+       2
+      ],
+      [
+       2,
+       0,
+       0
+      ],
+      [
+       2,
+       0,
+       1
+      ],
+      [
+       2,
+       0,
+       2
+      ],
+      [
+       2,
+       1,
+       0
+      ],
+      [
+       2,
+       1,
+       1
+      ],
+      [
+       2,
+       1,
+       2
+      ],
+      [
+       2,
+       2,
+       0
+      ],
+      [
+       2,
+       2,
+       1
+      ],
+      [
+       2,
+       2,
+       2
+      ],
+      [
+       3,
+       0,
+       0
+      ],
+      [
+       3,
+       0,
+       1
+      ],
+      [
+       3,
+       0,
+       2
+      ],
+      [
+       3,
+       1,
+       0
+      ],
+      [
+       3,
+       1,
+       1
+      ],
+      [
+       3,
+       1,
+       2
+      ],
+      [
+       3,
+       2,
+       0
+      ],
+      [
+       3,
+       2,
+       1
+      ],
+      [
+       3,
+       2,
+       2
+      ]
+     ]
+    }
+   ],
+   "params": {
+    "one_state": true,
+    "P": 7,
+    "Q": 7,
+    "R": 3,
+    "S": 3,
+    "H": 10,
+    "WD": 9,
+    "n_mb": 2,
+    "masters": 1,
+    "chunks_per_group": 4,
+    "linear_positions": 50,
+    "n_pos": 50,
+    "n_pass": 72
+   }
+  },
+  {
+   "kind": "load",
+   "count": 1,
+   "instances": [
+    {
+     "name": "wload"
+    }
+   ],
+   "params": {
+    "beats": 2736,
+    "burst": 64
+   }
+  },
+  {
+   "kind": "grp",
+   "count": 3,
+   "instances": [
+    {
+     "name": "grp0",
+     "group": 0
+    },
+    {
+     "name": "grp1",
+     "group": 1
+    },
+    {
+     "name": "grp2",
+     "group": 2
+    }
+   ],
+   "params": {
+    "one_state": true,
+    "cols": 11,
+    "lanes": 16,
+    "n_pos": 50,
+    "n_pass": 72,
+    "multipliers": 176,
+    "output_beat_bits": 40,
+    "fused_sum": true,
+    "sized_counters": true
+   }
+  },
+  {
+   "kind": "feed",
+   "count": 1,
+   "instances": [
+    {
+     "name": "wfeed"
+    }
+   ],
+   "params": {
+    "one_state": true,
+    "outputs": 3,
+    "beats_per_pass": 33,
+    "n_pass": 72,
+    "stream": true,
+    "pixel_beats": 360,
+    "pixels_behind": [
+     0,
+     9,
+     18,
+     27
+    ]
+   }
+  },
+  {
+   "kind": "drain",
+   "count": 33,
+   "instances": [
+    {
+     "name": "drain0",
+     "column": 0
+    },
+    {
+     "name": "drain1",
+     "column": 1
+    },
+    {
+     "name": "drain2",
+     "column": 2
+    },
+    {
+     "name": "drain3",
+     "column": 3
+    },
+    {
+     "name": "drain4",
+     "column": 4
+    },
+    {
+     "name": "drain5",
+     "column": 5
+    },
+    {
+     "name": "drain6",
+     "column": 6
+    },
+    {
+     "name": "drain7",
+     "column": 7
+    },
+    {
+     "name": "drain8",
+     "column": 8
+    },
+    {
+     "name": "drain9",
+     "column": 9
+    },
+    {
+     "name": "drain10",
+     "column": 10
+    },
+    {
+     "name": "drain11",
+     "column": 11
+    },
+    {
+     "name": "drain12",
+     "column": 12
+    },
+    {
+     "name": "drain13",
+     "column": 13
+    },
+    {
+     "name": "drain14",
+     "column": 14
+    },
+    {
+     "name": "drain15",
+     "column": 15
+    },
+    {
+     "name": "drain16",
+     "column": 16
+    },
+    {
+     "name": "drain17",
+     "column": 17
+    },
+    {
+     "name": "drain18",
+     "column": 18
+    },
+    {
+     "name": "drain19",
+     "column": 19
+    },
+    {
+     "name": "drain20",
+     "column": 20
+    },
+    {
+     "name": "drain21",
+     "column": 21
+    },
+    {
+     "name": "drain22",
+     "column": 22
+    },
+    {
+     "name": "drain23",
+     "column": 23
+    },
+    {
+     "name": "drain24",
+     "column": 24
+    },
+    {
+     "name": "drain25",
+     "column": 25
+    },
+    {
+     "name": "drain26",
+     "column": 26
+    },
+    {
+     "name": "drain27",
+     "column": 27
+    },
+    {
+     "name": "drain28",
+     "column": 28
+    },
+    {
+     "name": "drain29",
+     "column": 29
+    },
+    {
+     "name": "drain30",
+     "column": 30
+    },
+    {
+     "name": "drain31",
+     "column": 31
+    },
+    {
+     "name": "drain32",
+     "column": 32
+    }
+   ],
+   "params": {
+    "one_state": true,
+    "inputs": 1,
+    "input_beat_bits": 40,
+    "n_pos": 50,
+    "passes_per_group": 36,
+    "n_mb": 2,
+    "output_beats_per_group": 25,
+    "output_bits": 64,
+    "positions_per_word": 2,
+    "fused_sum": true,
+    "closing_word": false,
+    "sized_counters": true
+   }
+  },
+  {
+   "kind": "merge",
+   "count": 1,
+   "instances": [
+    {
+     "name": "merge"
+    }
+   ],
+   "params": {
+    "one_state": true,
+    "inputs": 33,
+    "beats": 250,
+    "drains_per_word": 8,
+    "burst": 64
+   }
+  },
+  {
+   "kind": "writer",
+   "count": 1,
+   "instances": [
+    {
+     "name": "writer"
+    }
+   ],
+   "params": {
+    "beats": 250,
+    "burst": 64
+   }
+  }
+ ],
+ "fifos": [
+  {
+   "from": "wload.a",
+   "to": "memory0.requests",
+   "width_bits": 40,
+   "depth": 32
+  },
+  {
+   "from": "writer.a",
+   "to": "memory1.requests",
+   "width_bits": 40,
+   "depth": 32
+  },
+  {
+   "from": "wfeed.a",
+   "to": "afeed0.d0",
+   "width_bits": 512,
+   "depth": 32,
+   "regions": [
+    0,
+    1
+   ]
+  },
+  {
+   "from": "afeed0.store",
+   "to": "afeed0.look",
+   "width_bits": 512,
+   "depth": 360,
+   "stored": 360
+  },
+  {
+   "from": "afeed0.o",
+   "to": "grp0.a",
+   "width_bits": 512,
+   "depth": 32,
+   "burst": 1,
+   "ahead": 5,
+   "regions": [
+    1,
+    2
+   ]
+  },
+  {
+   "from": "memory0.data",
+   "to": "wfeed.d",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "wfeed.o0",
+   "to": "grp0.w",
+   "width_bits": 512,
+   "depth": 32,
+   "pieces": 2,
+   "regions": [
+    0,
+    1,
+    2
+   ]
+  },
+  {
+   "from": "grp0.next",
+   "to": "grp0.kept",
+   "width_bits": 560,
+   "depth": 11,
+   "shown": 11
+  },
+  {
+   "from": "afeed0.o",
+   "to": "grp1.a",
+   "width_bits": 512,
+   "depth": 32,
+   "burst": 1,
+   "ahead": 5,
+   "regions": [
+    1,
+    2
+   ]
+  },
+  {
+   "from": "wfeed.o1",
+   "to": "grp1.w",
+   "width_bits": 512,
+   "depth": 32,
+   "pieces": 2,
+   "regions": [
+    0,
+    1,
+    2
+   ]
+  },
+  {
+   "from": "grp1.next",
+   "to": "grp1.kept",
+   "width_bits": 560,
+   "depth": 11,
+   "shown": 11
+  },
+  {
+   "from": "afeed0.o",
+   "to": "grp2.a",
+   "width_bits": 512,
+   "depth": 32,
+   "burst": 1,
+   "ahead": 5,
+   "regions": [
+    1,
+    2
+   ]
+  },
+  {
+   "from": "wfeed.o2",
+   "to": "grp2.w",
+   "width_bits": 512,
+   "depth": 32,
+   "pieces": 2,
+   "regions": [
+    0,
+    1,
+    2
+   ]
+  },
+  {
+   "from": "grp2.next",
+   "to": "grp2.kept",
+   "width_bits": 560,
+   "depth": 11,
+   "shown": 11
+  },
+  {
+   "from": "grp0.o0",
+   "to": "drain0.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain0.sout",
+   "to": "merge.i0",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain0.keep",
+   "to": "drain0.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp0.o1",
+   "to": "drain1.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain1.sout",
+   "to": "merge.i1",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain1.keep",
+   "to": "drain1.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp0.o2",
+   "to": "drain2.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain2.sout",
+   "to": "merge.i2",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain2.keep",
+   "to": "drain2.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp0.o3",
+   "to": "drain3.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain3.sout",
+   "to": "merge.i3",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain3.keep",
+   "to": "drain3.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp0.o4",
+   "to": "drain4.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain4.sout",
+   "to": "merge.i4",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain4.keep",
+   "to": "drain4.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp0.o5",
+   "to": "drain5.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain5.sout",
+   "to": "merge.i5",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain5.keep",
+   "to": "drain5.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp0.o6",
+   "to": "drain6.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain6.sout",
+   "to": "merge.i6",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain6.keep",
+   "to": "drain6.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp0.o7",
+   "to": "drain7.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain7.sout",
+   "to": "merge.i7",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain7.keep",
+   "to": "drain7.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp0.o8",
+   "to": "drain8.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain8.sout",
+   "to": "merge.i8",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain8.keep",
+   "to": "drain8.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp0.o9",
+   "to": "drain9.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain9.sout",
+   "to": "merge.i9",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain9.keep",
+   "to": "drain9.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp0.o10",
+   "to": "drain10.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain10.sout",
+   "to": "merge.i10",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain10.keep",
+   "to": "drain10.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp1.o0",
+   "to": "drain11.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain11.sout",
+   "to": "merge.i11",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain11.keep",
+   "to": "drain11.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp1.o1",
+   "to": "drain12.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain12.sout",
+   "to": "merge.i12",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain12.keep",
+   "to": "drain12.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp1.o2",
+   "to": "drain13.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain13.sout",
+   "to": "merge.i13",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain13.keep",
+   "to": "drain13.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp1.o3",
+   "to": "drain14.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain14.sout",
+   "to": "merge.i14",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain14.keep",
+   "to": "drain14.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp1.o4",
+   "to": "drain15.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain15.sout",
+   "to": "merge.i15",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain15.keep",
+   "to": "drain15.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp1.o5",
+   "to": "drain16.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain16.sout",
+   "to": "merge.i16",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain16.keep",
+   "to": "drain16.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp1.o6",
+   "to": "drain17.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain17.sout",
+   "to": "merge.i17",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain17.keep",
+   "to": "drain17.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp1.o7",
+   "to": "drain18.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain18.sout",
+   "to": "merge.i18",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain18.keep",
+   "to": "drain18.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp1.o8",
+   "to": "drain19.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain19.sout",
+   "to": "merge.i19",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain19.keep",
+   "to": "drain19.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp1.o9",
+   "to": "drain20.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain20.sout",
+   "to": "merge.i20",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain20.keep",
+   "to": "drain20.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp1.o10",
+   "to": "drain21.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain21.sout",
+   "to": "merge.i21",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain21.keep",
+   "to": "drain21.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp2.o0",
+   "to": "drain22.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain22.sout",
+   "to": "merge.i22",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain22.keep",
+   "to": "drain22.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp2.o1",
+   "to": "drain23.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain23.sout",
+   "to": "merge.i23",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain23.keep",
+   "to": "drain23.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp2.o2",
+   "to": "drain24.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain24.sout",
+   "to": "merge.i24",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain24.keep",
+   "to": "drain24.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp2.o3",
+   "to": "drain25.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain25.sout",
+   "to": "merge.i25",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain25.keep",
+   "to": "drain25.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp2.o4",
+   "to": "drain26.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain26.sout",
+   "to": "merge.i26",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain26.keep",
+   "to": "drain26.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp2.o5",
+   "to": "drain27.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain27.sout",
+   "to": "merge.i27",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain27.keep",
+   "to": "drain27.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp2.o6",
+   "to": "drain28.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain28.sout",
+   "to": "merge.i28",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain28.keep",
+   "to": "drain28.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp2.o7",
+   "to": "drain29.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain29.sout",
+   "to": "merge.i29",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain29.keep",
+   "to": "drain29.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp2.o8",
+   "to": "drain30.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain30.sout",
+   "to": "merge.i30",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain30.keep",
+   "to": "drain30.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp2.o9",
+   "to": "drain31.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain31.sout",
+   "to": "merge.i31",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain31.keep",
+   "to": "drain31.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "grp2.o10",
+   "to": "drain32.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain32.sout",
+   "to": "merge.i32",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain32.keep",
+   "to": "drain32.back",
+   "width_bits": 32,
+   "depth": 64,
+   "held": 0
+  },
+  {
+   "from": "merge.o",
+   "to": "memory1.data",
+   "width_bits": 513,
+   "depth": 32,
+   "regions": [
+    2,
+    1,
+    0
+   ]
+  },
+  {
+   "from": "memory1.confirmations",
+   "to": "writer.b",
+   "width_bits": 1,
+   "depth": 32
+  }
+ ],
+ "axi": [
+  {
+   "bundle": 0,
+   "instance": "wload",
+   "port": "a",
+   "bundle_name": "memory0",
+   "width_bits": 512,
+   "direction": "read",
+   "streams": "read",
+   "cache": null,
+   "buffer": "dram_0",
+   "hbm_bank": 0
+  },
+  {
+   "bundle": 1,
+   "instance": "writer",
+   "port": "a",
+   "bundle_name": "memory1",
+   "width_bits": 512,
+   "direction": "write",
+   "streams": "write",
+   "cache": null,
+   "buffer": "dram_1",
+   "hbm_bank": 1
+  }
+ ],
+ "host_buffers": [
+  {
+   "name": "dram_0",
+   "bundle": 0,
+   "direction": "in",
+   "bytes": 175104
+  },
+  {
+   "name": "dram_1",
+   "bundle": 1,
+   "direction": "out",
+   "bytes": 16000
+  }
+ ],
+ "topology": {
+  "instances": [
+   [
+    "wload",
+    "v_load"
+   ],
+   [
+    "wfeed",
+    "v_feed"
+   ],
+   [
+    "writer",
+    "v_writer"
+   ],
+   [
+    "merge",
+    "v_merge"
+   ],
+   [
+    "afeed0",
+    "v_afeed"
+   ],
+   [
+    "grp0",
+    "v_grp"
+   ],
+   [
+    "grp1",
+    "v_grp"
+   ],
+   [
+    "grp2",
+    "v_grp"
+   ],
+   [
+    "drain0",
+    "v_drain"
+   ],
+   [
+    "drain1",
+    "v_drain"
+   ],
+   [
+    "drain2",
+    "v_drain"
+   ],
+   [
+    "drain3",
+    "v_drain"
+   ],
+   [
+    "drain4",
+    "v_drain"
+   ],
+   [
+    "drain5",
+    "v_drain"
+   ],
+   [
+    "drain6",
+    "v_drain"
+   ],
+   [
+    "drain7",
+    "v_drain"
+   ],
+   [
+    "drain8",
+    "v_drain"
+   ],
+   [
+    "drain9",
+    "v_drain"
+   ],
+   [
+    "drain10",
+    "v_drain"
+   ],
+   [
+    "drain11",
+    "v_drain"
+   ],
+   [
+    "drain12",
+    "v_drain"
+   ],
+   [
+    "drain13",
+    "v_drain"
+   ],
+   [
+    "drain14",
+    "v_drain"
+   ],
+   [
+    "drain15",
+    "v_drain"
+   ],
+   [
+    "drain16",
+    "v_drain"
+   ],
+   [
+    "drain17",
+    "v_drain"
+   ],
+   [
+    "drain18",
+    "v_drain"
+   ],
+   [
+    "drain19",
+    "v_drain"
+   ],
+   [
+    "drain20",
+    "v_drain"
+   ],
+   [
+    "drain21",
+    "v_drain"
+   ],
+   [
+    "drain22",
+    "v_drain"
+   ],
+   [
+    "drain23",
+    "v_drain"
+   ],
+   [
+    "drain24",
+    "v_drain"
+   ],
+   [
+    "drain25",
+    "v_drain"
+   ],
+   [
+    "drain26",
+    "v_drain"
+   ],
+   [
+    "drain27",
+    "v_drain"
+   ],
+   [
+    "drain28",
+    "v_drain"
+   ],
+   [
+    "drain29",
+    "v_drain"
+   ],
+   [
+    "drain30",
+    "v_drain"
+   ],
+   [
+    "drain31",
+    "v_drain"
+   ],
+   [
+    "drain32",
+    "v_drain"
+   ]
+  ],
+  "output_bundle": 1,
+  "control_registers": 3
+ },
+ "mapping": {
+  "levels": [
+   {
+    "name": "DRAM",
+    "factors": {
+     "M": 2
+    },
+    "order": [
+     "M"
+    ]
+   },
+   {
+    "name": "ABuf",
+    "factors": {
+     "C": 4,
+     "R": 3,
+     "S": 3
+    },
+    "order": [
+     "C",
+     "R",
+     "S"
+    ]
+   },
+   {
+    "name": "Acc",
+    "factors": {
+     "P": 7,
+     "Q": 7
+    },
+    "order": [
+     "P",
+     "Q"
+    ]
+   },
+   {
+    "name": "SACols",
+    "factors": {
+     "M": 11
+    },
+    "order": [
+     "M"
+    ]
+   },
+   {
+    "name": "SARows",
+    "factors": {
+     "C": 16,
+     "M": 3
+    },
+    "order": [
+     "C",
+     "M"
+    ]
+   },
+   {
+    "name": "InRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "WRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "OutRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "Compute",
+    "factors": {},
+    "order": []
+   }
+  ]
+ },
+ "predicted": {
+  "cycles": 5944.55,
+  "time_ms": 0.020151,
+  "clock_mhz": 295,
+  "reached_mhz": 299.3,
+  "factorflow_latency": 4191.599,
+  "fixed_cycles": 1752.95,
+  "resources": {
+   "lut": 224472,
+   "dsp": 820,
+   "bram": 222,
+   "bundles": 2,
+   "ff": 270821
+  },
+  "routing": {
+   "lut": 0.3936,
+   "dsp": 0.3337,
+   "bram": 0.1823,
+   "wiring": 0.2675,
+   "crossings": 0.3092
+  },
+  "floorplan": {
+   "assignment": {
+    "wload": 0,
+    "wfeed": 0,
+    "writer": 0,
+    "merge": 2,
+    "afeed0": 1,
+    "grp0": 2,
+    "grp1": 2,
+    "grp2": 2,
+    "drain0": 2,
+    "drain1": 2,
+    "drain2": 2,
+    "drain3": 2,
+    "drain4": 2,
+    "drain5": 2,
+    "drain6": 2,
+    "drain7": 2,
+    "drain8": 2,
+    "drain9": 2,
+    "drain10": 2,
+    "drain11": 2,
+    "drain12": 2,
+    "drain13": 2,
+    "drain14": 2,
+    "drain15": 2,
+    "drain16": 2,
+    "drain17": 2,
+    "drain18": 2,
+    "drain19": 2,
+    "drain20": 2,
+    "drain21": 2,
+    "drain22": 2,
+    "drain23": 2,
+    "drain24": 2,
+    "drain25": 2,
+    "drain26": 2,
+    "drain27": 2,
+    "drain28": 2,
+    "drain29": 2,
+    "drain30": 2,
+    "drain31": 2,
+    "drain32": 2
+   }
+  }
+ },
+ "point": {
+  "key": "1g11c/W2/l1/lw1/m1/pw1/stream/vendor/flow/lin/co/zr/wo32/ld/rs/mg3/lr/dw8/fused/nl/sp/wd/os/op",
+  "params": {
+   "precision": "fp32",
+   "block_W": 2,
+   "line": 1,
+   "wline": 1,
+   "masters_per_afeed": 1,
+   "p_w": 1,
+   "stream_last": true,
+   "pe": "vendor",
+   "grp_ctrl": "flow",
+   "linear": true,
+   "drain_body": "flow",
+   "grp_coalesce": true,
+   "grp_zero_reset": true,
+   "write_outstanding": 32,
+   "port_loaders": true,
+   "port_streams": true,
+   "m_groups": 3,
+   "link_registers": true,
+   "drains_per_word": 8,
+   "fused_sum": true,
+   "narrow_links": true,
+   "shared_ports": true,
+   "weights_on_demand": true,
+   "one_state": true,
+   "one_state_ports": true,
+   "groups": 1,
+   "cols": 11
+  }
+ },
+ "provenance": {
+  "kind": "test"
+ }
+}

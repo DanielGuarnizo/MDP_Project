@@ -54,13 +54,33 @@ def test_another_order_gives_other_bits():
     assert layer_data.convolve(x, w, pairs, "drain").tobytes() != layer_data.convolve(x, w, pairs[::-1], "drain").tobytes()
 
 
+def test_a_layer_in_strips_has_the_whole_layers_output():
+    """Bit for bit, in as many parts of the buffers, whose gaps are zeros; and every strip finds its own rows of the input."""
+    s = spec("one_state_ports_in_strips")
+    d, L = read_spec.read(s)["data"], s["workload"]
+    n, rows = s["strips"]["count"], s["strips"]["rows"]
+    assert n * rows > L["P"], "the last strip has rows below the layer's"
+    bufs, golden, error = layer_data.make(**d)
+    x = np.random.default_rng(layer_data.SEED).uniform(-1, 1, (L["C"], L["P"] + L["R"] - 1, L["Q"] + L["S"] - 1)).astype(F)
+    rng = np.random.default_rng(layer_data.SEED)
+    rng.uniform(-1, 1, x.shape)
+    w = rng.uniform(-1, 1, (L["M"], L["C"], L["R"], L["S"])).astype(F)
+    sizes = [(b["strip_bytes"], b["strip_data_bytes"]) for b in s["host_buffers"]][-len(golden):]
+    parts = [[g[k * step:k * step + data] for g, (step, data) in zip(golden, sizes)] for k in range(n)]
+    out = np.concatenate([layer_data.layer_output(p, dict(L, P=rows), cols=d["cols"] * d["m_groups"], n_mb=d["n_mb"], row_len=d["row_len"], share=d["share"])
+                          for p in parts], axis=1)
+    assert out[:, :L["P"]].tobytes() == layer_data.convolve(x, w, d["group_pairs"], "drain", fused=True).tobytes() and error < 1e-3
+    for g, (step, data) in zip(golden, sizes):
+        assert step % 4096 == 0 and step >= data and not any(any(g[k * step + data:(k + 1) * step]) for k in range(n))
+
+
 @pytest.mark.parametrize("name", SMALL)
 def test_the_layers_output_is_the_convolution_whatever_the_padding(name):
     d = read_spec.read(spec(name))["data"]
     bufs, golden, error = layer_data.make(**d)
     assert error < 1e-3
-    assert layer_data.layer_output(golden, d["layer"], cols=d["cols"] * d["m_groups"], n_mb=d["n_mb"], row_len=d["row_len"], col_positions=d.get("col_positions", 1)).shape \
-        == tuple(d["layer"][k] for k in "MPQ")
+    assert layer_data.layer_output(golden, d["layer"], cols=d["cols"] * d["m_groups"], n_mb=d["n_mb"], row_len=d["row_len"],
+                                   col_positions=d.get("col_positions", 1), share=d.get("share", 1)).shape == tuple(d["layer"][k] for k in "MPQ")
     assert {n: len(b) for n, b in bufs.items()} == {b["name"]: b["bytes"] for b in spec(name)["host_buffers"]}
 
 
@@ -108,18 +128,45 @@ def test_the_columns_of_a_channel_share_its_positions(N, P, Q):
 @pytest.mark.parametrize("name", SMALL)
 def test_the_feeders_find_their_pixels_and_weights(name):
     """Read the buffers the way the hardware does: buf[slot * H * WD + (p + r) * WD + q + s] of an activation feeder,
-    and the weight feeder's beats in the order of the passes, its groups and the columns."""
+    and the weight feeder's beats in the order of the passes, its groups and the columns; in the flow the groups take turns.
+    A port that the two share has the pixels first, or those of each chunk behind the weights of the first pass that needs them."""
     d = read_spec.read(spec(name))["data"]
     bufs, _, _ = layer_data.make(**d)
-    L, m, H, W = d["layer"], d["masters"], d["rows"] + d["layer"]["R"] - 1, d.get("row_width") or d["row_len"] + d["layer"]["S"] - 1
+    L = d["layer"]
     rng = np.random.default_rng(layer_data.SEED)
     x = rng.uniform(-1, 1, (L["C"], L["P"] + L["R"] - 1, L["Q"] + L["S"] - 1)).astype(F)
     w = rng.uniform(-1, 1, (L["M"], L["C"], L["R"], L["S"])).astype(F)
+    n = d.get("strips", 1)
+    rows = -(-L["P"] // n)                           # of the output, in each strip
+    x = np.pad(x, ((0, 0), (0, n * rows - L["P"]), (0, 0)))
+    for k in range(n):
+        own = {b: v[len(v) // n * k:len(v) // n * (k + 1)] for b, v in bufs.items()}
+        _find_pixels_and_weights(d, dict(L, P=rows), own, x[:, k * rows:(k + 1) * rows + L["R"] - 1], w)
+
+
+def _find_pixels_and_weights(d, L, bufs, x, w):
+    m, H, W = d["masters"], d["rows"] + L["R"] - 1, d.get("row_width") or d["row_len"] + L["S"] - 1
     beats = lambda k: np.frombuffer(bufs[f"dram_{k}"], "<f4").reshape(-1, 16)          # noqa: E731
-    G, K, outs = len(d["group_pairs"]), d["m_groups"], d["cols"] * d["m_groups"]
+    G, K, outs, shared = len(d["group_pairs"]), d["m_groups"], d["cols"] * d["m_groups"], d.get("shared", 0)
+    chunks = len({c for c, _, _ in d["group_pairs"][0]})
+    pixels = -(-chunks * H * W // m)                 # beats of an activation feeder's port
     fed = G * K // d["feeders"]
+    kinds = np.zeros(pixels, bool)                   # of a shared port's beats: is it one of weights?
+    if "behind" in d:
+        first = {}
+        for j, (c, _, _) in enumerate(d["group_pairs"][0]):
+            first.setdefault(c, j)
+        a_pass = np.ones(fed * d["cols"], bool)
+        kinds = np.concatenate([part for j in range(d["n_mb"] * len(d["group_pairs"][0]))
+                                for part in (a_pass, *[np.zeros(pixels // chunks, bool)] * (j in first.values()))])
+        assert list(d["behind"]) == sorted(first.values())
+    def split(f):                                    # a shared port's beats -> its pixels, its weights
+        own = beats(f)
+        weight = np.concatenate([kinds, np.ones(len(own) - len(kinds), bool)])
+        return own[~weight], own[weight]
+    weights = lambda f: split(f)[1] if f < shared else beats(m * G + f - shared)          # noqa: E731
     for g, pairs in enumerate(d["group_pairs"]):
-        per = [beats(m * g + i) for i in range(m)]
+        per = [split(m * g + i)[0] if m * g + i < shared else beats(m * g + i)[:pixels] for i in range(m)]
         buf = np.stack(per, axis=1).reshape(-1, 16)
         for j, ((slot, r, s), (c, _, _)) in enumerate(zip(activation_feeder.local_pairs([tuple(p) for p in pairs]), pairs)):
             for p in range(L["P"]):
@@ -128,5 +175,6 @@ def test_the_feeders_find_their_pixels_and_weights(name):
             for mb in range(d["n_mb"]):
                 for k, col in itertools.product(range(K), range(d["cols"])):
                     out, u = mb * outs + k * d["cols"] + col, g * K + k         # group module u computes output channel out
-                    beat = beats(m * G + u // fed)[((mb * len(pairs) + j) * fed + u % fed) * d["cols"] + col]
+                    own = col * fed + u % fed if d["flow"] else u % fed * d["cols"] + col
+                    beat = weights(u // fed)[(mb * len(pairs) + j) * fed * d["cols"] + own]
                     assert np.array_equal(beat, w[out, 16 * c:16 * c + 16, r, s] if out < L["M"] else np.zeros(16, F))

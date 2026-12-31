@@ -59,10 +59,18 @@ def test_the_project_has_one_register_bank_and_buffer_a_master(verilog, tmp_path
     assert [(b["name"], b["size_bytes"], b["group_id"]) for b in json.loads((p / "accel_config.json").read_text())["buffers"]] \
         == [(k, v, i) for i, (k, v) in enumerate(sizes.items())]
     for f in ("src/top_level.v", "src/panda.v", "src/cores.tcl", "src/afeed0_array_1.mem", "kernel_clock.tcl", "floorplan.tcl",
-              "after_place.tcl", "after_route.tcl", "package_kernel.tcl", "host/src/harness.cpp", "input_data/dram_0.bin", "ff_arch.json"):
+              "fold_constants.tcl", "after_place.tcl", "after_route.tcl", "package_kernel.tcl", "host/src/harness.cpp", "input_data/dram_0.bin", "ff_arch.json"):
         assert (p / f).is_file(), f
-    for hook in ("kernel_clock.tcl", "floorplan.tcl", "after_place.tcl", "after_route.tcl"):
+    for hook in ("kernel_clock.tcl", "fold_constants.tcl", "floorplan.tcl", "after_place.tcl", "after_route.tcl"):
         assert f'$HERE/{hook}"' in link
+
+
+def test_the_host_program_learns_of_the_strips(verilog, tmp_path):
+    assert "start" not in (_write(verilog, tmp_path / "whole") / "accel_config.json").read_text()
+    n = len(steps.read(verilog / "design.json")["buffers"])
+    _change(verilog, "design.json", lambda d: d.update(strips={"count": 4, "bytes": [[4096 * (i + 1), 64] for i in range(n)]}))
+    config = json.loads((_write(verilog, tmp_path / "p") / "accel_config.json").read_text())
+    assert config["starts"] == 4 and [b["start_bytes"] for b in config["buffers"]] == [4096 * (i + 1) for i in range(n)]
 
 
 def test_every_memory_port_goes_to_the_bank_factorflow_chose(verilog, tmp_path):
@@ -122,6 +130,23 @@ def test_a_cell_that_is_not_in_the_kernel_is_refused():
         floorplan.tcl({"a": 0}, t, "module top_level(); endmodule")
 
 
+def test_the_registers_of_a_link_go_to_the_regions_it_passes():
+    """One to each, also where no module sits, and what cuts a word into pieces stays with the module that writes it, once for all its readers. They also
+    share the registers in the regions they pass."""
+    t = {"instances": [["a", "m"], ["b", "m"]],
+         "links": [{"from": "a.o", "to": "b.i", "pieces": 2, "regions": [0, 1, 2]}, {"from": "a.p", "to": "b.j", "pieces": 2}, {"from": "b.o", "to": "a.i"},
+                   {"from": "a.q", "to": "b.k", "pieces": 2, "burst": 2, "regions": [0, 1, 2]}, {"from": "a.q", "to": "a.k", "pieces": 2, "burst": 2},
+                   {"from": "a.w", "to": "b.w", "on_demand": "take"}]}
+    cells = ["a", "b", "f_a_o__b_i", *(f"f_a_o__b_i_{x}" for x in ("p", "r0", "r1", "r2")), "f_a_p__b_j", "f_a_p__b_j_p", "f_b_o__a_i",
+             "f_a_q_p", "f_a_q__b_k", *(f"f_a_q__b_k_r{k}" for k in range(3)), "f_a_q__a_k", "f_a_q_t0", "f_a_q_t1", "f_a_q_t2", "f_a_w__b_w", "f_a_w__b_w_given"]
+    out = floorplan.tcl({"a": 0, "b": 2}, t, "".join(f"  m {c}_i (.clock(clock));\n" for c in cells))
+    put = {n: int(slr) for slr, names in re.findall(r"^_fp_put (\d) \{(.*)\}$", out, re.M) for n in names.split()}
+    assert put == {"a": 0, "b": 2, "f_a_o__b_i": 2, "f_a_o__b_i_p": 0, "f_a_o__b_i_r0": 0, "f_a_o__b_i_r1": 1, "f_a_o__b_i_r2": 2,
+                   "f_a_p__b_j": 2, "f_a_p__b_j_p": 2, "f_b_o__a_i": 0,
+                   "f_a_q_p": 0, "f_a_q__b_k": 2, "f_a_q__b_k_r0": 0, "f_a_q__b_k_r1": 1, "f_a_q__b_k_r2": 2, "f_a_q__a_k": 0, "f_a_q_t0": 0, "f_a_q_t1": 1, "f_a_q_t2": 2,
+                   "f_a_w__b_w": 2, "f_a_w__b_w_given": 2}
+
+
 # ---------------------------------------------------------------- the unattended build
 @pytest.fixture
 def tools(monkeypatch, tmp_path):
@@ -163,8 +188,17 @@ def test_a_build_that_meets_the_clock_ends_with_the_bitstream(verilog, tools):
         run.step(verilog, out)
 
 
+def test_a_kernel_that_reaches_less_runs_at_that(verilog, tools):
+    tools["fmax"] = 99.9
+    out = verilog.parent / "4_bitstream"
+    run.step(verilog, out)
+    assert _last(out).startswith("DONE 95 MHz (FactorFlow chose 100, the routed kernel reaches 99.9)") and (out / "panda.xclbin").read_text() == "95"
+    record = steps.read(out / "design.json")
+    assert (record["kernel_mhz"], record["routed"]["runs_at_mhz"], record["routed"]["fmax_mhz"]) == (100, 95, 99.9)
+
+
 @pytest.mark.parametrize("change, why", [
-    (dict(fmax=99.9), "reaches 99.9 MHz, FactorFlow chose 100 MHz"), (dict(fail="Vitis"), "Vitis failed"),
+    (dict(fail="Vitis"), "Vitis failed"),
     (dict(lose="afeed0_array_1.mem"), "afeed0_array_1.mem")])
 def test_a_build_that_fails_says_so_and_leaves_no_bitstream(verilog, tools, change, why):
     tools.update(change)
@@ -183,6 +217,16 @@ def test_the_resources_are_the_routed_reports(tmp_path):
     f.write_text("| CLB LUTs | 421057 | 0 |\n")
     with pytest.raises(steps.Refused, match="CLB Registers"):
         resources.routed(tmp_path)
+
+
+def test_the_current_is_vivados_estimate_and_optional(tmp_path):
+    f = tmp_path / resources.POWER
+    f.parent.mkdir(parents=True)
+    assert resources.current(tmp_path) == {}
+    f.write_text("| 0V85_VCCINT_IO |  0.850 |  3.655 |  1.910 |\n|    Vccint_io   |  0.850 |  3.052 |  1.700 |\n|    Vccint      |  0.850 |  59.432 |  43.536 |\n")
+    assert resources.current(tmp_path) == {"milliamps": 59432}
+    f.write_text("ERROR: no power\n")
+    assert resources.current(tmp_path) == {}
 
 
 def test_a_build_waits_for_a_slot_and_for_memory(monkeypatch, tmp_path):

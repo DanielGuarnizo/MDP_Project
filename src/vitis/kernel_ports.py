@@ -5,6 +5,7 @@ import re
 from steps import need
 
 BASE = 0x10                                         # register dram_<i> is at BASE + 4 i; the control register at 0
+BANK_BYTES = 512 << 20                              # one HBM bank
 
 
 def read(verilog, bundles) -> list:
@@ -28,13 +29,17 @@ CONTROL = [("input", "", "AWVALID"), ("input", "[7:0] ", "AWADDR"), ("input", ""
            ("output", "", "RVALID")]
 
 
-def wrapper(signals, bundles) -> str:
-    """The Verilog of `panda`: the control slave and the kernel."""
+def wrapper(signals, bundles, banks=()) -> str:
+    """The Verilog of `panda`: the control slave and the kernel. banks: the HBM bank of every master, whose buffers are all in
+    it. The kernel counts in addresses of 32 bits, 4 GB; for a bank above them the rest of the address is the bank's own."""
     drams = [f"dram_{i}" for i in range(bundles)]
+    above = {f"m_axi_gmem{i}_{way}addr": bank * BANK_BYTES >> 32 for i, bank in enumerate(banks) for way in "aw ar".split() if bank * BANK_BYTES >> 32}
+    width = lambda w, n: "[63:0] " if n in above else w + " " if w else ""                       # noqa: E731
     ports = ["  input  ap_clk", "  input  ap_rst_n", "  output ap_done", "  output ap_ready", "  input  cache_reset"] \
         + [f"  {d:<6} {w}s_axi_control_{n}" for d, w, n in CONTROL] \
-        + [f"  {d} {w + ' ' if w else ''}{n}" for d, w, n in signals]
-    pin = lambda names: ",\n".join(f"    .{n}({n})" for n in names)          # noqa: E731
+        + [f"  {d} {width(w, n)}{n}" for d, w, n in signals]
+    pin = lambda names: ",\n".join(f"    .{n}({n}{'[31:0]' if n in above else ''})" for n in names)          # noqa: E731
+    high = "".join(f"  assign {n}[63:32] = 32'd{v};\n" for _, _, n in signals if (v := above.get(n)))
     return f"""`timescale 1ns / 1ps
 // The kernel as Vitis links it: its AXI masters, and the AXI-Lite slave of the host. Written by src/vitis/kernel_ports.py.
 module panda (
@@ -55,7 +60,7 @@ module panda (
   // middle of a run clears the flags that tell its end
   assign ap_ready = sig_done;
   assign ap_done  = sig_done;
-
+{high}
   top_level_translator translator (
     .ap_clk(ap_clk),
     .ap_rst_n(ap_rst_n),

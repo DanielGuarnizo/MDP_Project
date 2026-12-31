@@ -1,9 +1,10 @@
-"""What the routed design uses of the card, from Vivado's own report."""
+"""What the routed design uses of the card, from Vivado's own reports."""
 import re
 
 from steps import need
 
 REPORT, REGIONS = "build/vpp/reports/link/imp/impl_1_full_util_routed.rpt", "build/vpp/reports/link/imp/impl_1_slr_util_routed.rpt"
+POWER = "reports/routed_power.rpt"
 ROWS = {"lut": "CLB LUTs", "ff": "CLB Registers", "bram": "Block RAM Tile", "dsp": "DSPs"}
 
 
@@ -27,3 +28,11 @@ def wires(folder) -> dict:
     rows = re.findall(r"^\|\s*SLR\d <-> SLR\d\s*\|\s*(\d+)\s*\|[^|]*\|\s*(\d+)\s*\|", report.read_text(errors="replace"), re.M)
     need(rows, f"{report} has no row of a boundary")
     return {"boundary wires": round(max(int(used) / int(of) for used, of in rows), 4)}
+
+
+def current(folder) -> dict:
+    """{"milliamps": what the whole chip draws of its core supply}, by the name FactorFlow's objective gives it. An estimate: Vivado guesses
+    how often each signal changes. A build without that report is as good as one with it, and has {}."""
+    report = folder / POWER
+    m = report.is_file() and re.search(r"^\|\s*Vccint\s*\|\s*[\d.]+\s*\|\s*([\d.]+)\s*\|", report.read_text(errors="replace"), re.M)
+    return {"milliamps": round(1000 * float(m.group(1)))} if m else {}

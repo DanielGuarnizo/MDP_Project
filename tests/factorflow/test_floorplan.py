@@ -37,29 +37,34 @@ SHAPES = {"tree": (BASE, R1), "one group": (dict(BASE, groups=1), R1), "feeders"
           "three sets": (dict(FLOW, groups=2, cols=4, m_groups=3, p_w=3, p_out=4, masters_per_afeed=1), L512),
           "loaders": (dict(FLOW, cols=8, port_loaders=True), L512),
           "loaders, two sets": (dict(FLOW, groups=4, cols=5, m_groups=2, p_w=4, port_loaders=True), L512),
+          "registers, two sets": (dict(FLOW, groups=4, cols=5, m_groups=2, p_w=4, port_loaders=True, link_registers=True), L512),
+          "shared registers, three sets": (dict(FLOW, groups=2, cols=4, m_groups=3, p_w=3, port_loaders=True, link_registers=True,
+                                                narrow_pixels=True, weights_on_demand=True), L512),
           "wide words": (dict(FLOW, cols=4, col_positions=2, afeed_memory="parity"), L512),
           "wide words, loaders": (dict(FLOW, cols=4, col_positions=2, afeed_memory="parity", port_loaders=True), L512),
           "long chain": (dict(CHAIN, groups=8, block_W=10, wline=8, masters_per_afeed=1, p_w=8, linear=True), L7)}
 
 
 def shape_of(p, wl) -> F.Shape:
-    return F.shape_for(p["groups"], p["cols"] * p.get("col_positions", 1), p["p_w"], p["masters_per_afeed"], link_words(p)[0], cost.module_sizes(p, wl), is_chain(p),
-                       p.get("p_out", 1), p.get("m_groups", 1), loaders=p.get("port_loaders", False),
-                       pairs=p.get("col_positions", 1))
+    shape, options = F.shape_of(p, wl, cost.module_sizes(p, wl))
+    return F.shape_for(*shape, **options)
 
 
-def module_by_module(spec, region, sizes):
+def module_by_module(spec, region, p, wl):
     """shares(), written independently: every instance, FIFO and memory port of the specification, one after the other."""
     kind = {i["name"]: i.get("module", "grp") if m["kind"] == "grp" else m["kind"] for m in spec["modules"] for i in m["instances"]}
-    use = [[*p, 0.0] for p in U.platform(len(spec["axi"]))]
-    wires = list(U.PLATFORM_SLL)
+    sizes, loaders = cost.module_sizes(p, wl), p.get("port_loaders", False)
+    use = [[*x, 0.0] for x in U.platform(len(spec["axi"]))]
+    wires, (near, far) = list(U.PLATFORM_SLL), F.WIRE_PER_LINK_END[p.get("link_registers", False)]      # rows of a bit, in the region of each of its ends
     for s in range(3):
         use[s][3] = U.PLATFORM_WIRE[s] + (U.PLATFORM_WIRE_PER_BUNDLE * len(spec["axi"]) if s == U.HBM_SLR else 0)
 
     def link(a, b, bits, ends):
-        """Half of what a link takes in each of its ends' regions, all the rows of a region between them, its boundaries."""
+        """What a link takes in each of its ends' regions, all the rows of a region between them, its boundaries."""
         for x in ends:
-            use[x][3] += F.WIRE_PER_LINK_BIT * bits / 2
+            use[x][3] += near * bits
+        for x in {a, b} if a != b else ():
+            use[x][3] += (far - near) * bits
         for x in range(min(a, b) + 1, max(a, b)):
             use[x][3] += U.REGION_ROWS * bits
         for x in range(*sorted((a, b))):
@@ -70,26 +75,30 @@ def module_by_module(spec, region, sizes):
         size = sizes["afeed" if k.startswith("afeed") else k]
         for r in range(3):
             use[region[name]][r] += size[r]
-        use[region[name]][3] += F.module_wire(size[0], size[3])
-    shared = {}                    # the ends of an activation feeder's data where several groups get them: one net
+        use[region[name]][3] += F.module_wire(size[0] + size[3], size[2], "small" if loaders and not k.startswith("grp") else "")
+    shared = {}                    # the ends of an activation feeder's data where several groups get them: one net, or registers they share
+    pixels = 1024 // (1 + p.get("narrow_pixels", False))
     for f in spec["fifos"]:
         a, b = (f[k].split(".")[0] for k in ("from", "to"))
         if a.startswith("wpace"):
             continue
-        if a.startswith("afeed") and "m_groups" in spec["array"]:
+        if a.startswith("afeed") and "m_groups" in spec["array"] and (p.get("narrow_pixels") or not p.get("link_registers")):
             shared.setdefault(a, []).append(region[b])
-            use[region[b]][3] += F.WIRE_PER_LINK_BIT * 1024 / 2
+            use[region[b]][3] += near * pixels + F.SHARED_LINK_ROWS * (pixels + F.HANDSHAKE) * p.get("link_registers", False)
             f = dict(f, width_bits=0)
             use[region[b]][0] += cost.fifo_lut(1024) - cost.fifo_lut(0)
         use[region[b]][0] += cost.fifo_lut(f["width_bits"])
         link(region[a], region[b], f["width_bits"] + F.HANDSHAKE, (region[a], region[b]))
     for a, ends in shared.items():
-        use[region[a]][3] += F.WIRE_PER_LINK_BIT * 1024 / 2
+        use[region[a]][3] += near * pixels
         low, high = min(region[a], *ends), max(region[a], *ends)
+        for x in {low, high} - {region[a]}:
+            use[x][3] += (far - near) * pixels
+            use[region[a]][3] += (far - near) * pixels
         for x in range(low, high):
-            wires[x] += 1024
+            wires[x] += pixels
         for x in set(range(low + 1, high)) - {region[a]}:
-            use[x][3] += U.REGION_ROWS * 1024
+            use[x][3] += U.REGION_ROWS * pixels
     for a in spec["axi"]:
         link(U.HBM_SLR, region[a["instance"]], F.AXI_WIRES[a["direction"]], (region[a["instance"]],))
     return ([[u / c for u, c in zip(use[s], (*(n * U.USABLE[r] for n, r in zip(U.SITES[s], ("lut", "dsp", "bram"))), U.REGION_WIRE / F.WIRE_PEAK))] for s in range(3)], [w / U.SLL_PER_BOUNDARY for w in wires])
@@ -106,7 +115,7 @@ def test_the_counted_cost_is_the_cost_module_by_module(p, wl):
             states[-1] = (*states[-1][:5], rng.randrange(2))
     for state in states:
         fill, crossings = shape.shares(state)
-        want_fill, want_crossings = module_by_module(spec, shape.regions(state), cost.module_sizes(p, wl))
+        want_fill, want_crossings = module_by_module(spec, shape.regions(state), p, wl)
         assert crossings == pytest.approx(want_crossings) and [x for f in fill for x in f] == pytest.approx([x for f in want_fill for x in f])
         inside = [n for n, _ in spec["topology"]["instances"]]
         assert set(inside) <= set(shape.regions(state))
@@ -242,6 +251,6 @@ def test_a_link_has_a_register_in_every_region_it_passes_and_only_then():
 
 def test_the_nets_of_a_large_module_are_longer():
     """Up to some size every register and LUT needs as much wire; above it the nets that cross the module take over."""
-    small, large = F.module_wire(20_000, 30_000), F.module_wire(200_000, 300_000)
-    assert small == pytest.approx(F.WIRE_PER_CELL * 50_000) and F.module_wire(40_000, 60_000) == pytest.approx(2 * small)
+    small, large = F.module_wire(50_000), F.module_wire(500_000)
+    assert small == pytest.approx(F.WIRE_PER_CELL * 50_000) and F.module_wire(100_000) == pytest.approx(2 * small)
     assert large == pytest.approx(F.WIRE_ACROSS * 500_000 ** 1.5) and large > 10 * small

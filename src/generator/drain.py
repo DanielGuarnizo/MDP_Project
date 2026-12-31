@@ -25,6 +25,11 @@ Facts about Bambu 2024.10 this C depends on (each was found by a wrong simulatio
 """
 
 
+from generator import fused_sum
+
+FUSED_WORD = 2 * (fused_sum.SIZE + fused_sum.POWER)     # bits of a pair's two sums and their powers
+
+
 def tree(xs) -> str:
     """The balanced pairwise tree over the expressions xs."""
     while len(xs) > 1:
@@ -257,7 +262,32 @@ def _lean(*, n_pos, passes, n_mb, inputs, W, skip_beats, stream_last, per_iterat
     return C + ["    mb++;", "    if (mb == NMB) return;", "    n = 0; j = 0; k = 0; ps = 0;", "    goto top;", "}"]
 
 
-def _flow(*, n_pos, passes, n_mb, inputs, skip_beats, flush_words, output_bits=512, hold_input=False) -> list:
+FUSED_STAGES = 3               # pairs from the one that brings a position to the one that ends its sum
+
+
+def _fused_registers(inputs) -> list:
+    """By level: P and Q the groups' sums and, last, the one so far; L the largest of some groups' powers, X of all; W the sums at that power,
+    E its exponent; T, U, V."""
+    return [" ".join(f"unsigned long long P{i} = 0, Q{i} = 0, W{i} = 0;" for i in range(inputs + 1)),
+            " ".join(f"unsigned L{i} = 0;" for i in range(len(fused_sum.powers(inputs)))) + " unsigned X = 0, E = 0; unsigned long long T = 0, U = 0, V = 0;"]
+
+
+def _fused_step(inputs, half) -> list:
+    """One position (half 0: the first of its pair, 1: the second) of all sums enters, and all in flight go one level up. Every register
+    is read by one level's units only, so one can serve both positions (src/bambu/coalesce_registers.py). u<half>: the pair's results."""
+    ns, x, largest = range(inputs + 1), "ab"[half], list(enumerate(fused_sum.powers(inputs)))
+    power = [f"(unsigned)(x{i} >> {64 + 8 * half})" for i in ns[:-1]]
+    return [f"unsigned u{half} = f_round(V); unsigned long long v{x} = f_shift(U), u{x} = f_size(T), t{x} = f_add({', '.join(f'W{i}' for i in ns)}, E);",
+            f"unsigned e{x} = f_scale(X), g{x} = f_top({', '.join(f'L{i}' for i, _ in largest)}, P{inputs});",
+            " ".join(f"unsigned l{i}{x} = f_largest({', '.join(power[j] for j in some)});" for i, some in largest),
+            " ".join(f"unsigned long long w{i}{x} = f_align(Q{i}, X), q{i}{x} = f_keep(P{i});" for i in ns),
+            " ".join(f"unsigned long long p{i}{x} = f_sum((unsigned)(x{i}{_shift(32 * half)}), {power[i]});" for i in ns[:-1])
+            + f" unsigned long long p{inputs}{x} = f_before((unsigned)(rd{_shift(32 * half)}) & old);",
+            f"V = v{x}; U = u{x}; T = t{x}; E = e{x}; X = g{x}; " + " ".join(f"L{i} = l{i}{x};" for i, _ in largest) + " " + " ".join(f"W{i} = w{i}{x}; Q{i} = q{i}{x}; P{i} = p{i}{x};" for i in ns)]
+
+
+def _flow(*, n_pos, passes, n_mb, inputs, skip_beats, flush_words, output_bits=512, hold_input=False, fused=False, valid_bit=False,
+          held_sums=0) -> list:
     """The stream: skip_beats leading words of the compute group's empty pipeline, the entries, and flush_words more,
     which empty this pipeline: they count as one more group of output channels before the real ones and one after, and
     are never written out. The accumulator is a delay line, not a memory: the entries pass by in the same order in
@@ -266,49 +296,71 @@ def _flow(*, n_pos, passes, n_mb, inputs, skip_beats, flush_words, output_bits=5
     group, so its positions past n_pos hold sums of that group (the host drops them). output_bits: of its words; below
     512 it writes a part of a beat, which the merge puts beside those of other columns. hold_input: the accumulation's adders
     have two cycles only if their operands are stored in the state they work in. A tree's sums are; the word of a single
-    input is a copy, stored a state later, unless something is computed from it: so the leading words are made zero."""
+    input is a copy, stored a state later, unless something is computed from it: so the leading words are made zero. fused: a word
+    holds the pair's two sums and their powers, and one operation adds them to the pass before's and rounds (fused_sum.py). valid_bit:
+    it writes a word in every iteration, and the bit above says whether that is an output word: only those enter the FIFO
+    (src/bambu/assemble.py). Without it the loop is left to write a word, which costs two cycles. In its last iteration it sends
+    one word more, whatever is in it: the merge reads a word ahead (output.py). held_sums: the accumulator is a FIFO of the
+    module to itself, which starts with so many words: a sum is written an iteration after it is made and read one before its
+    use. Then block RAM can hold it: Bambu's own memory in block RAM costs the loop a state."""
     levels = tree_levels(inputs)
-    LV = len(levels)
+    LV = FUSED_STAGES if fused else len(levels)
     entries = n_pos // 2                            # a pass
+    ahead = entries - (LV if fused else 1)          # the pairs between a sum's end and its use in the next pass
+    pair_t = "pair_t" if fused or held_sums else "ib_t"
     full = output_bits // 64                        # entries of an output word
     rest = entries % full                           # of a group's last output word (0: it is full)
+    short = max(skip_beats, flush_words) > (passes - 1) * entries       # the leading words, or the last ones, count up to a group's last pass
     C = [f"/* drain{inputs} (flow): one column, {inputs} row-group inputs, 2 positions a word and an iteration,",
-         f"   tree of {LV} stages pipelined across iterations, {passes} chunks x {n_mb} M-groups, {n_pos} positions. */",
+         f"   {'one sum' if fused else 'tree'} of {LV} stages pipelined across iterations, {passes} chunks x {n_mb} M-groups, {n_pos} positions. */",
          f"#define NPOS {n_pos}", f"#define NCHUNK {passes}", f"#define NMB {n_mb}", f"#define NBO {-(-entries // full)}",
-         "typedef unsigned _BitInt(64) ib_t;", f"typedef unsigned _BitInt({output_bits}) obeat_t;"] + _ports(inputs)
-    C += ["void top_level(" + ", ".join([f"ib_t *restrict s{i}" for i in range(inputs)] + ["obeat_t *restrict sout"]) + ")", "{",
-          "    union { float f; unsigned u; } c;"]
-    C += ["    " + x for x in _tree_registers(levels, 2, "float R{0} = 0;")]
-    C += ["    float O0 = 0, O1 = 0;",
-          "    " + " ".join(f"ib_t A{m};" for m in range(entries - 1)) + "   /* no reset: SRLs; the first pass ignores them */",
+         *([f"typedef unsigned _BitInt({FUSED_WORD}) ib_t;"] if fused else ["typedef unsigned _BitInt(64) ib_t;"]),
+         *(["typedef unsigned _BitInt(64) pair_t;"] if fused or held_sums else []),
+         f"typedef unsigned _BitInt({output_bits + valid_bit}) obeat_t;", *([fused_sum.drain_functions(inputs)] if fused else [])] + _ports(inputs)
+    if held_sums:
+        C += [f"#pragma HLS interface port = {x} mode = fifo depth = 32" for x in ("back", "keep")]
+    C += ["void top_level(" + ", ".join([f"ib_t *restrict s{i}" for i in range(inputs)] + ["obeat_t *restrict sout"]
+                                       + ["pair_t *restrict back", "pair_t *restrict keep"] * bool(held_sums)) + ")", "{",
+          *(["    " + x for x in _fused_registers(inputs)] if fused else
+            ["    union { float f; unsigned u; } c;", *["    " + x for x in _tree_registers(levels, 2, "float R{0} = 0;")], "    float O0 = 0, O1 = 0;"])]
+    C += ["    pair_t A0;   /* the next sum of the pass before */" if held_sums else
+          "    " + " ".join(f"{pair_t} A{m};" for m in range(ahead)) + "   /* no reset: SRLs; the first pass ignores them */",
           # per stage: K the entry of its pass, F first pass, Z last pass, Y first pass of a group after the first
-          "    " + " ".join(f"int K{o} = 0;" for o in range(1, LV + 1)) + " " + " ".join(f"int F{o} = 1;" for o in range(1, LV)) + " "
+          "    " + " ".join(f"int K{o} = 0;" for o in range(1, LV + 1)) + " " + " ".join(f"int F{o} = 1;" for o in range(1, LV if not fused else 1)) + " "
           + " ".join(f"int Z{o} = 0;" for o in range(1, LV + 1))
           + (" " + " ".join(f"int Y{o} = 0;" for o in range(1, LV + 1)) if rest else ""),
-          "    " + " ".join(f"ib_t S{m};" for m in range(full)),
+          "    " + " ".join(f"{pair_t} S{m};" for m in range(full)),
           "    " + " ".join(f"ib_t n{i} = s{i}[0];" for i in range(inputs)),
           f"    int n = 0, k = 0, ps = 0, mb = -1, lim = {skip_beats - 1}, ix = 1, ob = 0, me = 0, wr = 0, wa = 0;",
           *(["    #pragma GCC nounroll", "    for (; mb <= NMB; mb++) {"] if output_bits < 512 else []),      # a few groups would be unrolled
           "  loop:  /* one iteration: 2 positions enter, every stage advances */", "    {"]
-    B = [" ".join(f"ib_t x{i} = n{i}; n{i} = s{i}[ix];" for i in range(inputs)) + " ix++;",
-         "int fin = ps == 0, zin = (ps == NCHUNK - 1);" + (" int yin = fin & (mb > 0);" if rest else "")]
-    B += [f"c.u = {'(mb < 0) ? 0u : ' * hold_input}(unsigned)(x{i}{_shift(32 * t)}); float y{i}_{t} = c.f;" for i in range(inputs) for t in range(2)]
-    B += _step(levels, 2)
-    word = "(ib_t)u0 | ((ib_t)u1 << 32)"
-    B += ["ib_t rd = A0;   /* the previous pass's sum of the entry one stage from its accumulate */",
-          " ".join(f"A{m} = A{m + 1};" for m in range(entries - 2)) + f" A{entries - 2} = {word};",
+    out = " | ".join(["(obeat_t)S0"] + [f"((obeat_t)S{m} << {64 * m})" for m in range(1, full)])
+    B = [f"sout[ix] = {out} | ((obeat_t)(wr & 1) << {output_bits});   /* the iteration before's */"] if valid_bit else []
+    read = f"{pair_t} rd = A0;   /* the previous pass's sum of the entry {'that enters' if fused else 'one stage from its accumulate'} */"
+    if held_sums:
+        B += [f"keep[ix] = S{full - 1};   /* the iteration before's */", read, "A0 = back[ix];"]
+    B += [" ".join(f"ib_t x{i} = n{i}; n{i} = s{i}[ix];" for i in range(inputs)) + " ix++;",
+         f"int fin = ps == 0, zin = (ps == NCHUNK - 1){' & (mb >= 0) & (mb < NMB)' * short};" + (" int yin = fin & (mb > 0);" if rest else "")]
+    if fused:
+        B += [*([] if held_sums else [read]), "unsigned old = fin ? 0x7FFFFFu : 0xFFFFFFFFu;   /* without its exponent it is zero; as it is, it would be undefined, and the compiler drops the call */"]
+        B += _fused_step(inputs, 0) + _fused_step(inputs, 1)
+    else:
+        B += [f"c.u = {'(mb < 0) ? 0u : ' * hold_input}(unsigned)(x{i}{_shift(32 * t)}); float y{i}_{t} = c.f;" for i in range(inputs) for t in range(2)]
+        B += _step(levels, 2) + [read] * (not held_sums)
+    word = f"({pair_t})u0 | (({pair_t})u1 << 32)"
+    B += [*([] if held_sums else [" ".join(f"A{m} = A{m + 1};" for m in range(ahead - 1)) + f" A{ahead - 1} = {word};"]),
           (" ".join(f"S{m} = S{m + 1};" for m in range(full - 1)) + f" S{full - 1} = {word};").lstrip(),
-          (f"wr = (Z{LV} & ((K{LV} & {full - 1}) == {full - 1}))" if full > 1 else f"wr = Z{LV}") + (f" | (Y{LV} & (K{LV} == {full - rest - 1}))" if rest else "") + ";",
-          "wa = ob; ob = ob + wr;"]
-    B += _read_ahead("fin" if LV == 1 else f"F{LV - 1}", 2)
-    B += _tree_registers(levels, 2, "R{0} = N{0};")
-    B.append((_delay("K", "k", LV) + _delay("F", "fin", LV - 1) + _delay("Z", "zin", LV) + (_delay("Y", "yin", LV) if rest else ""))[1:])
+          (f"wr = (Z{LV} & ((K{LV} & {full - 1}) == {full - 1}))" if full > 1 else f"wr = Z{LV}") + (f" | (Y{LV} & (K{LV} == {full - rest - 1}))" if rest else "")
+          + (f" | (mb == NMB & n == {flush_words - 2})" if valid_bit else "") + ";",
+          *([] if valid_bit else ["wa = ob; ob = ob + wr;"])]
+    if not fused:
+        B += _read_ahead("fin" if LV == 1 else f"F{LV - 1}", 2) + _tree_registers(levels, 2, "R{0} = N{0};")
+    B.append((_delay("K", "k", LV) + _delay("F", "fin", 0 if fused else LV - 1) + _delay("Z", "zin", LV) + (_delay("Y", "yin", LV) if rest else ""))[1:])
     B += ["me = n == lim;", f"int kw = k == {entries - 1};", "n = n + 1; k = kw ? 0 : k + 1; ps = ps + kw;"]
     return C + ["    " + s for s in B] + [
-        "    }", "    if (wr | me) goto ev;", "    goto loop;",       # one branch: a second test is a state of its own
-        "  ev:    /* one output beat of the last pass, or a group's end */",
-        "    if (wr) sout[wa] = " + " | ".join(["(obeat_t)S0"] + [f"((obeat_t)S{m} << {64 * m})" for m in range(1, full)]) + ";",
-        "    if (!me) goto loop;",
+        "    }", *(["    if (!me) goto loop;"] if valid_bit else [
+            "    if (wr | me) goto ev;", "    goto loop;",             # one branch: a second test is a state of its own
+            "  ev:    /* one output beat of the last pass, or a group's end */", f"    if (wr) sout[wa] = {out};", "    if (!me) goto loop;"]),
         "         /* a group's last entry entered: the leading words, an M-group, the flush */",
         *(["    mb++;", "    if (mb > NMB) return;"] if output_bits == 512 else []),
         f"    n = 0; k = 0; ps = 0; lim = (mb == NMB{' - 1' if output_bits < 512 else ''}) ? {flush_words - 1} : {passes * entries - 1};",

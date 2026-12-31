@@ -12,8 +12,8 @@ The C depends only on the pairs as (slot, r, s): groups that differ only in whic
 one module. Three forms of the stream:
   grid     output rows of Q positions (Q even), K positions an iteration
   linear   the P x Q positions in one row-major sequence, two a word across the ends of rows
-  flow     linear, for the compute group that takes one word per iteration: a dummy pass, the stream and the
-           tail in one loop, two pairs of positions an iteration
+  flow     linear, for the compute group that takes one word per iteration: the words before the first pass, the stream
+           and the tail in one loop, two pairs of positions an iteration
 In the first two, `every tap of every chunk in order` becomes a loop nest over (chunk, r, s); any other list of
 pairs becomes a table of window offsets.
 
@@ -28,14 +28,16 @@ def local_pairs(pairs) -> list:
     return [(slot[c], r, s) for c, r, s in pairs]
 
 
-def c_code(*, P, Q, R, S, n_mb, K, tail_positions, masters, line, pairs, linear_positions=0, flow=False, line_count=4,
-           memory="unaligned", outputs=1, loaders=False, col_positions=1, row_width=0, row_gap=0) -> str:
+def c_code(*, P, Q, R, S, n_mb, K, tail_positions, masters, line, pairs, linear_positions=0, lead_words=0, line_count=4,
+           memory="unaligned", outputs=1, loaders=False, col_positions=1, row_width=0, row_gap=0, load_beats=0, valid_bit=False) -> str:
     """The C of the feeder. n_mb: times the stream is replayed (groups of output channels); K: positions an
-    iteration; tail_positions: dummy positions after the stream; line: beats of the loader's cache line (1: none), of which
+    iteration; lead_words: the flow, and its words before the first pass; tail_positions: dummy positions after the stream; line: beats of the loader's cache line (1: none), of which
     every port has line_count; memory: how the flow's feeder keeps the pixels it reads two at a time (see _flow_stream);
     outputs: the flow's streams; loaders: the memory ports are loader modules' (loader_c_code), and this one takes their
     beats from FIFOs; col_positions: pairs of positions in a word; row_width: pixels of a row as it is
-    read, if it is padded; row_gap: places left empty after each row in the memories."""
+    read, if it is padded; row_gap: places left empty after each row in the memories; load_beats: the beats that an iteration of the
+    loop that loads them takes from its FIFOs: it stores each when it comes, and needs a cycle for each and one more; valid_bit: the bit above a word of
+    the flow says whether it is one of the stream's, and the others don't enter the link: then two words before the first pass are enough."""
     NC, M = linear_positions, masters
     rows = -(-NC // Q) if NC else P                 # output rows the stream touches
     H, read, N = rows + R - 1, row_width or Q + S - 1, col_positions
@@ -56,30 +58,36 @@ def c_code(*, P, Q, R, S, n_mb, K, tail_positions, masters, line, pairs, linear_
     ports += [f"#pragma HLS interface port = {o} mode = fifo depth = 32" for o in streams]
     # a type of 8-byte alignment gets memories made for unaligned words: twice the block RAM, and shifters on every read
     aligned = " __attribute__((aligned(64)))" if memory != "unaligned" else ""
-    types = [f"typedef unsigned _BitInt(512) beat_t{aligned};", f"typedef unsigned _BitInt({1024 * N}) obeat_t;"]
+    types = [f"typedef unsigned _BitInt(512) beat_t{aligned};", f"typedef unsigned _BitInt({1024 * N + valid_bit}) obeat_t;"]
     masters_c = ", ".join(f"beat_t *{'restrict ' if loaders else ''}d{m}" for m in range(M))
 
     def load(copies):
+        if load_beats:
+            def take(k, beats):
+                return [f"        {{ beat_t r = d{m % M}[{k} * {load_beats // M} + {m // M}]; "
+                        + " ".join(f"{b}[{k} * {load_beats} + {m}] = r;" for b in copies) + " }" for m in range(beats)]
+            return ["    #pragma GCC nounroll", f"    for (int k = 0; k < NRAW / {load_beats}; k++) {{"] + take("k", load_beats) + ["    }"] \
+                + take(words // load_beats, words % load_beats)
         return ["    #pragma GCC nounroll", f"    for (int k = 0; k < NRAW / {M}; k++) {{"] \
             + [f"        beat_t r{m} = d{m}[k];" for m in range(M)] \
             + ["        " + " ".join(f"{b}[k * {M} + {m}] = r{m};" for b in copies) for m in range(M)] + ["    }"]
 
-    if flow:
+    if lead_words:
         head = [f"/* afeed_flow: {slots} channel chunk slot{'s' if slots > 1 else ''}, {slots} x {H}x{WD} pixels in one 512-bit BRAM array.",
-                f"   {words} raw beats over {M} masters, then 1 dummy pass, {n_pass} passes ({n_mb} M-groups x {n_pairs} (chunk, tap) pairs)",
+                f"   {words} raw beats over {M} masters, then {lead_words} words, {n_pass} passes ({n_mb} M-groups x {n_pairs} (chunk, tap) pairs)",
                 f"   of {NC} linear positions and {tail_positions // 2} words more, two {'pairs' if N == 1 else f'words of {N} pairs'} an iteration. */",
                 f"#define NRAW {words}", f"#define NPG {n_pairs}"] + types + ports + [
                 "/* pass j of an M-group: the window of pair j = (slot, r, s) starts at buf[BASE[j]] */",
                 "static const int BASE[NPG] = {" + ", ".join(map(str, base)) + "};",
-                f"void top_level({masters_c}, " + ", ".join(f"obeat_t *restrict {o}" for o in streams) + ")", "{",
+                f"void top_level({masters_c}, " + ", ".join(f"{'volatile ' * bool(valid_bit)}obeat_t *restrict {o}" for o in streams) + ")", "{",
                 "    static beat_t buf[NRAW], buf2[NRAW];   /* two copies: the even and the odd position of a pair */"
                 if memory != "parity" else
                 "    static beat_t even[(NRAW + 1) / 2], odd[(NRAW + 1) / 2];   /* the pixels of even and of odd address */"]
         if N > 1:
-            head[-1], fill = _wide_memories(N, M, words, memory, load) if not row_gap else _memories_with_gaps(N, M, slots * H, read, WD)
-            return "\n".join(head + fill + _wide_stream(N, Q, WD, NC, n_pass, tail_positions, base, memory) + ["}"]) + "\n"
-        fill = load(("buf", "buf2")) if memory != "parity" else _fill_by_parity(M)
-        return "\n".join(head + fill + _flow_stream(Q, WD, NC, n_pass, tail_positions, base, memory, streams) + ["}"]) + "\n"
+            head[-1], fill = _wide_memories(N, M, words, memory, load, load_beats) if not row_gap else _memories_with_gaps(N, M, slots * H, read, WD, load_beats > 0)
+            return "\n".join(head + fill + _wide_stream(N, Q, WD, NC, n_pass, lead_words, tail_positions, base, memory) + ["}"]) + "\n"
+        fill = load(("buf", "buf2")) if memory != "parity" else _fill_by_parity(M, words, load_beats)
+        return "\n".join(head + fill + _flow_stream(Q, WD, NC, n_pass, lead_words, tail_positions, base, memory, streams, valid_bit) + ["}"]) + "\n"
 
     regular = local == [(sl, r, s) for sl in range(slots) for r in range(R) for s in range(S)]
     n_beat = n_pass * (NC or P * Q)
@@ -169,14 +177,25 @@ def _push(offsets, address, index) -> list:
         + [f"          o[ix / 2 + {j // 2}] = (obeat_t)b{j} | ((obeat_t)b{j + 1} << 512);" for j in range(0, n, 2)]
 
 
-def _fill_by_parity(M) -> list:
+def _fill_by_parity(M, words, load_beats=0) -> list:
     """Load the raw beats, an even number an iteration: the pixels of even address into one memory, the others into the
     other."""
     n = max(M, 2)
+    if load_beats:
+        return _fill_banks(("even", "odd"), M, words, load_beats)
     return ["    #pragma GCC nounroll", f"    for (int k = 0; k < NRAW / {n}; k++) {{"] \
         + [f"        beat_t r{m} = d{m % M}[k * {n // M} + {m // M}];" for m in range(n)] \
         + [f"        {('even', 'odd')[m % 2]}[k * {n // 2} + {m // 2}] = r{m};" for m in range(n)] + ["    }"] \
         + (["#if NRAW % 2", "    even[NRAW / 2] = d0[NRAW - 1];", "#endif"] if M == 1 else [])
+
+
+def _fill_banks(banks, M, words, n) -> list:
+    """Load the raw beats, n an iteration, a multiple of the memories and of the ports: beat b into memory b mod their number."""
+    K = len(banks)
+
+    def take(k, beats):
+        return [f"        {{ beat_t r = d{m % M}[{k} * {n // M} + {m // M}]; {banks[m % K]}[{k} * {n // K} + {m // K}] = r; }}" for m in range(beats)]
+    return ["    #pragma GCC nounroll", f"    for (int k = 0; k < NRAW / {n}; k++) {{"] + take("k", n) + ["    }"] + take(words // n, words % n)
 
 
 def loader_c_code(*, beats, step, line, line_count) -> str:
@@ -191,8 +210,8 @@ def loader_c_code(*, beats, step, line, line_count) -> str:
         + [f"        o[k * {step} + {i}] = d[k * {step} + {i}];" for i in range(step)] + ["    }", "}"]) + "\n"
 
 
-def _flow_stream(Q, WD, NC, n_pass, tail_positions, base, memory, streams) -> list:
-    """The dummy pass, the stream and the tail in one loop. An iteration pushes the two pairs the iteration before
+def _flow_stream(Q, WD, NC, n_pass, lead_words, tail_positions, base, memory, streams, valid_bit=False) -> list:
+    """The words before the first pass (the last ones of a pass, for the counters), the stream and the tail in one loop. An iteration pushes the two pairs the iteration before
     read and reads the next two. Four (address, column) counters walk the row-major positions four at a time and
     step over a pass's end into the next pair's window.
 
@@ -200,7 +219,9 @@ def _flow_stream(Q, WD, NC, n_pass, tail_positions, base, memory, streams) -> li
     state its alignment): two memories, each with every pixel. "parity": one address of a pair is even and the other odd, as
     they differ by 1 in a row and by S across its end, so each memory holds half of them, and the two are swapped. It can't
     serve a pair across the end of a row when S is even (Q odd)."""
-    words = (n_pass + 1) * (NC // 2) + tail_positions // 2
+    words, start = lead_words + n_pass * (NC // 2) + tail_positions // 2, (NC - 2 * lead_words + 4) % NC       # the counters': its third word
+    last, ahead = words // 2 - 1, int(start == 0)    # ahead: the counters start in the first pass, and the window after it is the next one's
+    counts = lambda k: f" | ((obeat_t)({f't != 0 & t != {last}' if k and tail_positions else 't != 0'}) << 1024)" * valid_bit           # noqa: E731
 
     def walk(k):
         """position k of an iteration's four moves on by four positions: along the row, into the next one, or
@@ -209,13 +230,13 @@ def _flow_stream(Q, WD, NC, n_pass, tail_positions, base, memory, streams) -> li
                 f"x{k} = w ? nx + (n - {NC - 4 - k}) : x{k} + (c ? {4 + WD - Q} : 4); "
                 f"q{k} = w ? n - {NC - 4 - k} : c ? q{k} - {Q - 4} : q{k} + 4;")
 
-    at = [divmod(4 + k, Q) for k in range(4)]       # the dummy pass starts at its third word
+    at = [divmod(start + k, Q) for k in range(4)]
     return ["    beat_t r0, r1, r2, r3;",
             "    " + " ".join(f"int x{k} = {base[0] + p * WD + q}, q{k} = {q};" for k, (p, q) in enumerate(at)),
-            f"    int n = 4, j = 0, nx = {base[0]}, w, c;   /* n: position of the iteration's first in its pass */",
+            f"    int n = {start}, j = {ahead % len(base)}, nx = {base[ahead % len(base)]}, w, c;   /* n: position of the iteration's first in its pass */",
             "    #pragma GCC nounroll",
             f"    for (int t = 0; t < {words // 2}; t++) {{   /* push the 2 pairs read before, read the next 2 */"] \
-        + [f"        {' = '.join(f'{o}[t * 2 + {k}]' for o in streams)} = (obeat_t)r{2 * k} | ((obeat_t)r{2 * k + 1} << 512);"
+        + [f"        {' = '.join(f'{o}[t * 2 + {k}]' for o in streams)} = (obeat_t)r{2 * k} | ((obeat_t)r{2 * k + 1} << 512){counts(k)};"
            for k in range(2)] \
         + (["        r0 = buf[x0]; r1 = buf2[x1]; r2 = buf[x2]; r3 = buf2[x3];"] if memory != "parity" else [
             f"        {{ int s = x{a} & 1; beat_t e = even[(s ? x{b} : x{a}) >> 1], d = odd[(s ? x{a} : x{b}) >> 1]; "
@@ -225,7 +246,7 @@ def _flow_stream(Q, WD, NC, n_pass, tail_positions, base, memory, streams) -> li
 
 
 # ---------------------------------------------------------------- output positions on the columns: N pairs a word
-def _wide_memories(N, M, words, memory, load) -> tuple:
+def _wide_memories(N, M, words, memory, load, load_beats=0) -> tuple:
     """(the declaration, the loading) of the 2N memories that give the pixels of a word: each holds every pixel ("copies"),
     or the pixels whose address modulo 2N is its number ("parity")."""
     K = 2 * N
@@ -233,20 +254,27 @@ def _wide_memories(N, M, words, memory, load) -> tuple:
         return ("    static beat_t " + ", ".join(f"buf{i}[NRAW]" for i in range(K)) + f";   /* {K} copies: one for each position of a word */",
                 load([f"buf{i}" for i in range(K)]))
     n = max(M, K)                                   # beats an iteration
-    return ("    static beat_t " + ", ".join(f"bank{i}[(NRAW + {K - 1}) / {K}]" for i in range(K)) + f";   /* the pixels by their address modulo {K} */",
+    declared = "    static beat_t " + ", ".join(f"bank{i}[(NRAW + {K - 1}) / {K}]" for i in range(K)) + f";   /* the pixels by their address modulo {K} */"
+    if load_beats:
+        return declared, _fill_banks([f"bank{i}" for i in range(K)], M, words, load_beats)
+    return (declared,
             ["    #pragma GCC nounroll", f"    for (int k = 0; k < NRAW / {n}; k++) {{"]
             + [f"        beat_t r{m} = d{m % M}[k * {n // M} + {m // M}];" for m in range(n)]
             + [f"        bank{m}[k] = r{m};" for m in range(n)] + ["    }"]
             + [f"    bank{m}[NRAW / {K}] = d{m % M}[{(words // n * n + m) // M}];" for m in range(words % n)])
 
 
-def _memories_with_gaps(N, M, rows, read, WD) -> tuple:
+def _memories_with_gaps(N, M, rows, read, WD, at_once=False) -> tuple:
     """The same for memories by the address modulo K = 2N in which a row takes WD places, a multiple of K, for the `read` pixels
-    it has: they are loaded row by row, and every row begins in the first memory and at the first port."""
+    it has: they are loaded row by row, and every row begins in the first memory and at the first port. at_once: each beat is stored
+    when it comes, and no register holds it for the others of its iteration."""
     K = 2 * N
     n = max(M, K)                                   # beats an iteration
 
     def take(k, beats):
+        if at_once:
+            return [f"            {{ beat_t r = d{m % M}[from + {k} * {n // M} + {m // M}]; bank{m % K}[to + {k} * {n // K} + {m // K}] = r; }}"
+                    for m in range(beats)]
         return [f"            beat_t r{m} = d{m % M}[from + {k} * {n // M} + {m // M}];" for m in range(beats)] \
             + [f"            bank{m % K}[to + {k} * {n // K} + {m // K}] = r{m};" for m in range(beats)]
     C = ["    int from = 0, to = 0;   /* where a row begins at a port, and in the memories */",
@@ -258,7 +286,7 @@ def _memories_with_gaps(N, M, rows, read, WD) -> tuple:
             C + [f"        from += {read // M}; to += {WD // K};", "    }"])
 
 
-def _wide_stream(N, Q, WD, NC, n_pass, tail_positions, base, memory) -> list:
+def _wide_stream(N, Q, WD, NC, n_pass, lead_words, tail_positions, base, memory) -> list:
     """_flow_stream for words of K = 2N positions. One set of K (address, column) counters serves both words of an iteration:
     it moves on by a word after each. A counter moves along the row, into a later one, or past the end of the pass to
     its place in the next pair's window.
@@ -268,7 +296,8 @@ def _wide_stream(N, Q, WD, NC, n_pass, tail_positions, base, memory) -> list:
     So a word reads every memory once, position 0 from memory s = its address modulo K, position i from memory s + i; the
     addresses are rotated by s on their way in and the pixels on their way out, one level of 2:1 for each bit of s. A row
     that is Q pixels and a multiple of K long gives all words of a pass the same s, so only the bits the windows have."""
-    K, words = 2 * N, (n_pass + 1) * (NC // (2 * N)) + tail_positions // 2
+    K, words = 2 * N, lead_words + n_pass * (NC // (2 * N)) + tail_positions // 2
+    start = NC - K * lead_words + 2 * K             # the position its counters start at: that of the third word
     more, along = divmod(K, Q)                      # a word's step: so many rows, and so far along one
     turns = 0                                       # the bits of s that are ever set
     for b in base:
@@ -304,11 +333,11 @@ def _wide_stream(N, Q, WD, NC, n_pass, tail_positions, base, memory) -> list:
                      f"column_t qn = q{i} + (column_t)(c ? {along - Q} : {along}); x{i} = w ? next : on; q{i} = w ? (column_t){q} : qn; }}")
         return C + [f"        w{word} = w;"]
 
-    at = [divmod(2 * K + i, Q) for i in range(K)]    # the dummy pass starts at its third word
+    at = [divmod(start + i, Q) for i in range(K)]
     C = ["    " + " ".join(f"typedef unsigned _BitInt({most.bit_length()}) {name};" for name, most in sizes.items()),
          "    obeat_t O0, O1;   /* the two words of an iteration */",
          "    " + " ".join(f"at_t x{i} = {base[0] + p * WD + q}; column_t q{i} = {q};" for i, (p, q) in enumerate(at)),
-         f"    place_t n = {2 * K}; at_t nx = {base[0]}; int j = 0, w, w0, w1;   /* n: position of the word's first in its pass */",
+         f"    place_t n = {start}; at_t nx = {base[0]}; int j = 0, w, w0, w1;   /* n: position of the word's first in its pass */",
          "    #pragma GCC nounroll",
          f"    for (int t = 0; t < {words // 2}; t++) {{   /* push the 2 words read before, read the next 2 */"]
     C += [f"        o[t * 2 + {k}] = O{k};" for k in range(2)]

@@ -17,7 +17,7 @@ python src/compare/run.py     designs/L128/5_results       # writes designs/L128
 |---|---|---|
 | `generator/` | writes the C of every module, the layer's data, and the exact output the hardware must give. It does the same for a small layer with the same architecture (`check/`) | FactorFlow asks for something no template builds, or the C's ports are not the specified links |
 | `bambu/` | compiles every module with Bambu 2024.10, applies the rewrites of its Verilog, joins the modules with FIFOs, inserts the Xilinx floating-point cores, and simulates the small kernel in Verilator and in xsim | Bambu fails, or one output bit is wrong |
-| `vitis/` | packages the kernel and builds the bitstream with FactorFlow's clock and floorplan (8 to 16 hours). `STATUS` says what it is doing | the build fails, or the routed kernel doesn't reach the clock |
+| `vitis/` | packages the kernel and builds the bitstream with FactorFlow's clock and floorplan (8 to 16 hours). `STATUS` says what it is doing | the build fails. A kernel that reaches less than FactorFlow's clock runs at what it reaches |
 | `card/` | runs the bitstream five times, after a warm-up run, and compares the whole memory after each | the card is unreachable, or one byte is wrong |
 | `compare/` | runs the design and AutoSA's on the card in turns, and compares the time and the four routed resources. No other step may read this folder | there is no AutoSA design for the layer, or a run on the card fails |
 

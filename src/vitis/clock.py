@@ -36,6 +36,11 @@ def timing(mhz) -> dict:
             "uncertainty_ns": round(cycles * 1000 / PLATFORM_MHZ - 1000 / mhz, 3)}
 
 
+def step_below(mhz) -> int:
+    """The card's clock at or below this one."""
+    return int(mhz // STEP_MHZ * STEP_MHZ)
+
+
 def _held_ns(t) -> float:
     """Two periods, and the uncertainty that Vivado takes away again."""
     return round(2 * t["requirement_ns"] + t["uncertainty_ns"], 3)

@@ -150,13 +150,16 @@ def test_units_and_the_shell_change_no_choice(T):
 def test_the_u55c_counts_everything_a_design_can_run_out_of(T):
     from boards import get_board
     bd = get_board("alveo-u55c")
-    assert set(bd.share_resources) == {"lut", "ff", "bram", "dsp", "bundles"}
+    assert set(bd.share_resources) == {"lut", "ff", "bram", "dsp", "bundles", "milliamps"}
     # a design can use 70% of the LUTs: 756,792 of them are a larger share of the board than 25 of its 32 memory channels
     need = {"lut": 756_792, "ff": 721_968, "bram": 710, "dsp": 4_324, "bundles": 25}
     e = T.objective_of(need, 1.0, bd)
     assert e["share"] == pytest.approx(756_792 / (0.70 * 1_303_680)) and e["binding_resource"] == "lut"
     e = T.objective_of({**need, "bundles": 28}, 1.0, bd)
     assert (e["share"], e["binding_resource"]) == (28 / 32, "bundles")
+    # the current is not usable in part: the platform's budget already has the margin it wants
+    e = T.objective_of({**need, "milliamps": 90_000}, 1.0, bd)
+    assert (e["share"], e["binding_resource"]) == (0.9, "milliamps")
 
 
 def test_the_smallest_time_per_free_board_is_first(T):

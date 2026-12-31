@@ -53,3 +53,14 @@ def test_a_queued_start_waits_for_the_end_of_the_run(tmp_path):
                    cwd=tmp_path, check=True, capture_output=True)
     out = subprocess.run([tmp_path / "obj_dir" / "Vhost"], capture_output=True, text=True, timeout=60).stdout
     assert "starts 4 dones 4" in out
+
+
+def test_a_bank_above_4_gb_gets_the_rest_of_its_address():
+    signals = [(d, w, f"m_axi_gmem{i}_{n}") for i in range(3) for d, w, n in (("output", "[31:0]", "araddr"), ("output", "[31:0]", "awaddr"), ("output", "", "arvalid"))]
+    before = kernel_ports.wrapper(signals, 3)
+    assert kernel_ports.wrapper(signals, 3, [0, 5, 7]) == before                 # the first eight banks: nothing changes
+    text = kernel_ports.wrapper(signals, 3, [2, 8, 31])
+    for line in ("output [31:0] m_axi_gmem0_araddr", "output [63:0] m_axi_gmem1_araddr", ".m_axi_gmem1_araddr(m_axi_gmem1_araddr[31:0])",
+                 "assign m_axi_gmem1_araddr[63:32] = 32'd1;", "assign m_axi_gmem2_awaddr[63:32] = 32'd3;", ".m_axi_gmem2_arvalid(m_axi_gmem2_arvalid)"):
+        assert text.count(line) == 1, line
+    assert "m_axi_gmem0_araddr[63:32]" not in text

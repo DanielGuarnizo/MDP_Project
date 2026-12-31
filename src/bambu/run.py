@@ -17,13 +17,14 @@ output word must be exact, in Verilator and, in the final form, in xsim. Otherwi
 import concurrent.futures
 import functools
 import pathlib
+import re
 import shutil
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import machine  # noqa: E402
 import steps  # noqa: E402
-from bambu import (assemble, coalesce_registers, fifo_output, fuse_write, hold_enable, one_line_cache,  # noqa: E402
+from bambu import (assemble, coalesce_registers, fuse_write, hold_enable, one_line_cache,  # noqa: E402
                    onehot_states, pipeline_units, simulate, xilinx_cores, zero_reset)
 
 REWRITES = {"coalesce_registers": coalesce_registers.rewrite, "fuse_write": fuse_write.rewrite,
@@ -33,6 +34,9 @@ REWRITES = {"coalesce_registers": coalesce_registers.rewrite, "fuse_write": fuse
 
 # Bambu numbers its signals differently in every run, and sometimes gives two of them one name (s_unit_1 + 64, s_unit_16 + 4)
 NAMED_TWICE, TRIES = "is already present in Datapath_i", 5
+# a module of src/generator/one_state.py has the state before its loop, the loop's and the one after it. A loop of two is half as fast, and only the
+# log says so: the check's module has smaller counters
+ONE_STATE, STATES = "#pragma HLS interface port = zero ", 3
 
 
 def compile_module(source, folder, m):
@@ -46,6 +50,9 @@ def compile_module(source, folder, m):
             break
     verilog = folder / "top_level.v"
     steps.need(code == 0 and verilog.is_file() and verilog.stat().st_size, f"Bambu fails on {folder.name} ({log}):\n{machine.tail(log)}")
+    if ONE_STATE in (folder / "conv.c").read_text():
+        states = int(re.findall(r"Number of states: (\d+)", log.read_text(errors="replace"))[-1])
+        steps.need(states == STATES, f"the loop of {folder.name} takes {states - STATES + 1} states, not one ({log})")
     verilog.rename(folder / "bambu.v")
     text, report = (folder / "bambu.v").read_text(), []
     for name in m["rewrites"]:
@@ -66,7 +73,7 @@ def join(record, modules, out) -> tuple:
     their names)."""
     topology, specs = record["topology"], record["modules"]
     text, _ = one_line_cache.correct(assemble.assemble(modules, topology, out))
-    kernel, cores = fifo_output.rewrite(text), []
+    kernel, cores = text, []
     expected = sum(m["vendor_units"] for m in specs.values())
     if expected:
         text, cores = xilinx_cores.insert(text, expected)
@@ -77,7 +84,7 @@ def join(record, modules, out) -> tuple:
             if m["lut_adders"]:
                 text, more = xilinx_cores.without_dsp(text, first[name], m["lut_adders"])
                 cores = sorted({*cores, *more})
-    final, _ = onehot_states.rewrite(fifo_output.rewrite(text))
+    final, _ = onehot_states.rewrite(text)
     return kernel, final, xilinx_cores.create_tcl(cores) * bool(cores), cores
 
 
@@ -104,9 +111,9 @@ def check(folder, record, kernel, final) -> list:
     memories, data, bundles = sorted(folder.glob("*.mem")), folder / "input_data", len(record["topology"]["axi"])
     part = steps.read(folder / "ff_arch.json")["board"]["part"]
     outputs = sum(a["instance"].startswith("writer") for a in record["topology"]["axi"])
-    simulate.prepare(folder / "simulation_verilator", kernel, memories, data, bundles, outputs)
+    simulate.prepare(folder / "simulation_verilator", kernel, memories, data, bundles, outputs, record.get("strips"))
     results = simulate.verilator(folder / "simulation_verilator")
-    simulate.prepare(folder / "simulation_xsim", final, memories, data, bundles, outputs)
+    simulate.prepare(folder / "simulation_xsim", final, memories, data, bundles, outputs, record.get("strips"))
     return results + simulate.xsim(folder / "simulation_xsim", record["cores"], (folder / "cores.tcl").read_text() if record["cores"] else "", part)
 
 

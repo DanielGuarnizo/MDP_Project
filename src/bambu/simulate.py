@@ -17,14 +17,14 @@ LATENCIES = (21, 100)       # cycles of the memory: one near the card's at 100 M
 HOURS = 3600
 
 
-def prepare(folder, kernel, memories, data, bundles, outputs=1) -> int:
+def prepare(folder, kernel, memories, data, bundles, outputs=1, strips=None) -> int:
     """A folder to simulate `kernel` in, with its .mem files and the testbench -> the output words."""
     new_folder(folder)
     (folder / "top_level.v").write_text(kernel)
     for m in memories:
         shutil.copyfile(m, folder / m.name)
     shutil.copyfile(HERE / "axi_memory.v", folder / "axi_memory.v")
-    return testbench.write(folder, kernel, data, bundles, outputs)
+    return testbench.write(folder, kernel, data, bundles, outputs, strips)
 
 
 def verilator(folder) -> list:

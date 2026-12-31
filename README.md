@@ -28,7 +28,7 @@ Write the layer into `designs/<name>/config.json`, then run the steps. Each one 
 before it wrote:
 
 ```bash
-python FactorFlow/main_cli.py designs/L128/config.json     # seconds: decides the whole accelerator
+python FactorFlow/main_cli.py designs/L128/config.json     # decides the whole accelerator (7 to 15 minutes with 32 processes)
 python src/generator/run.py   designs/L128/1_factorflow    # its C, input data and expected output
 python src/bambu/run.py       designs/L128/2_c             # its Verilog, simulated bit by bit (hours)
 python src/vitis/run.py       designs/L128/3_verilog       # the bitstream (8 to 16 hours)

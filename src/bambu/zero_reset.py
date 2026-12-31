@@ -7,7 +7,7 @@ coalesce_registers and fuse_write.
 """
 import re
 
-from bambu.bambu_verilog import block, declare, drivers, parse_datapath, splice, width
+from bambu.bambu_verilog import block, declare, drivers, is_conv, parse_datapath, splice, width
 
 REGISTER = """
 // zero_reset: register_SE with the zero leg of its input mux as a synchronous reset (FDRE R, CE = wenable)
@@ -47,6 +47,17 @@ def is_zero(net, insts, drv):
     return bool(m) and int(m.group(1).replace("_", ""), 2) == 0
 
 
+def _dead(insts, readers, used_elsewhere) -> set:
+    """The registers, multiplexers and converters whose output nothing reads, or only others of them: what coalesce_registers leaves of a pair, which
+    Vivado drops. What they read counts as read by nobody."""
+    dead, more = set(), True
+    while more:
+        more = {n for n, it in insts.items() if n not in dead and (it["typ"] in ("register_SE", "MUX_GATE") or is_conv(n, it))
+                and it["ports"]["out1"] not in used_elsewhere and all(r in dead for r in readers.get(it["ports"]["out1"], []))}
+        dead |= more
+    return dead
+
+
 def rewrite(t):
     """A module's Verilog -> (the rewritten Verilog, report lines)."""
     a, b = block(t, "module datapath_top_level(")
@@ -60,9 +71,11 @@ def rewrite(t):
     used_elsewhere = set()
     for x in list(assigns.values()) + [" ".join(v) for v in gates.values()]:
         used_elsewhere |= set(re.findall(r"[A-Za-z_]\w*", x))
+    dead = _dead(insts, readers, used_elsewhere)
+    readers = {net: [n for n in who if n not in dead] for net, who in readers.items()}
     edits, extra, nbits = [], [], 0
     for n, it in insts.items():
-        if it["typ"] != "register_SE": continue
+        if it["typ"] != "register_SE" or n in dead: continue
         net = it["ports"]["in1"]; m = drv.get(net)
         if m is None or insts[m]["typ"] != "MUX_GATE": continue
         if len(readers.get(net, [])) != 1 or net in used_elsewhere: continue

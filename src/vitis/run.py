@@ -4,13 +4,14 @@
     python src/vitis/run.py designs/L128/3_verilog        # writes designs/L128/4_bitstream (8 to 16 hours)
 
 Packages the kernel, builds it with the clock and the floorplan FactorFlow chose, and sets that clock. The timing the
-implementation must meet follows from that clock alone, and the step checks that Vivado used it. It refuses a design
-whose routed kernel does not reach the clock: its routed.json says what it reached, and there is no bitstream to run. It can be left alone: closing the terminal does not stop it, and the file STATUS says what it is doing, line by
-line; the last line starts with DONE or FAILED when it has ended.
+implementation must meet follows from that clock alone, and the step checks that Vivado used it. A kernel that reaches
+less than that clock runs at what it reaches, and design.json says both. It can be left alone: closing the terminal does
+not stop it, and it waits for its turn when other builds are running. STATUS says what it is doing, one line for each
+step; the last line starts with DONE or FAILED when it has ended.
 
-    panda.xclbin       the bitstream, at FactorFlow's clock
+    panda.xclbin       the bitstream, at FactorFlow's clock or, if the routed kernel reaches less, at that
     host_program       the program that runs it on the card, with accel_config.json and input_data/
-    routed.json        the clock the routed kernel reaches, the four resources and the wires between the regions
+    routed.json        the clock the routed kernel reaches, the four resources, the wires between the regions and Vivado's estimate of the current
     link.sh, *.tcl, src/, host/    the Vitis project; reports/ and build/ (on the build disk): what Vivado wrote
     design.json        the design, its clock and its resources
 """
@@ -146,13 +147,13 @@ def build(source, folder, status):
 
     status.start("clock and resources")
     asked = record["kernel_mhz"]
-    reached, used, wires = clock.routed(folder, asked), resources.routed(folder), resources.wires(folder)
-    steps.write(folder / "routed.json", {"kernel_mhz": asked, "clock": reached, "resources": used, "wires": wires})
-    steps.need(reached["fmax_mhz"] >= asked, f"the routed kernel reaches {reached['fmax_mhz']} MHz, FactorFlow chose {asked} MHz: "
-                                             f"its output would be wrong")
-    clock.set_clock(folder / "build/panda.xclbin", asked, folder / "panda.xclbin")
-    steps.write(folder / steps.RECORD, {**record, "routed": {"fmax_mhz": reached["fmax_mhz"], "resources": used, "wires": wires}})
-    status.write(f"DONE {asked} MHz (the routed kernel reaches {reached['fmax_mhz']}), " + ", ".join(f"{v:,} {k}" for k, v in used.items()))
+    reached, used, wires = clock.routed(folder, asked), {**resources.routed(folder), **resources.current(folder)}, resources.wires(folder)
+    runs_at = min(asked, clock.step_below(reached["fmax_mhz"]))
+    steps.write(folder / "routed.json", {"kernel_mhz": asked, "runs_at_mhz": runs_at, "clock": reached, "resources": used, "wires": wires})
+    clock.set_clock(folder / "build/panda.xclbin", runs_at, folder / "panda.xclbin")
+    steps.write(folder / steps.RECORD, {**record, "routed": {"fmax_mhz": reached["fmax_mhz"], "runs_at_mhz": runs_at, "resources": used, "wires": wires}})
+    status.write(f"DONE {runs_at} MHz (FactorFlow chose {asked}, the routed kernel reaches {reached['fmax_mhz']}), "
+                 + ", ".join(f"{v:,} {k}" for k, v in used.items()))
 
 
 def step(source, folder):

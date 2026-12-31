@@ -1,5 +1,9 @@
 """What the row-split hardware costs (targets/rowsplit/cost.py): every term against the measurement it comes from, a
 simulation or a synthesis of one module or of a small kernel. The whole designs are in test_results.py."""
+import itertools
+import json
+import pathlib
+
 import pytest
 
 from . import common  # noqa: F401  (puts FactorFlow on sys.path)
@@ -233,6 +237,80 @@ def test_a_group_without_copies_of_its_weights(change, wl, measured):
     assert dsp == measured[1] and lut - K.PACER_LUT - K.fifo_lut(512) == pytest.approx(measured[0], rel=0.02)
 
 
+# ---- a pass that adds its products in one operation (src/generator/fused_sum.py), each module synthesised alone at 4.5 ns
+FUSED = dict(FLOW, wline=1, wline_count=4, port_loaders=True, port_streams=True, fused_sum=True, unit_cycles=1, grp_lut_adders=0)
+# {(channels, pairs of positions, lanes with a DSP less for two columns): (LUT, registers, DSP)}
+FUSED_GROUPS = {(4, 1, 0): (8_818, 11_321, 96), (8, 1, 0): (16_448, 20_035, 192), (14, 1, 0): (26_797, 32_029, 336), (8, 1, 16): (28_457, 23_443, 128),
+                (8, 2, 0): (31_559, 31_061, 384), (4, 4, 0): (33_671, 31_577, 384)}
+# {(inputs, positions, bits of its output word, words that say if they count, sums in block RAM): (LUT, registers)}
+FUSED_DRAINS = {(1, 50, 512, False, False): (778, 2_435), (2, 50, 64, False, False): (885, 1_279), (2, 50, 512, False, False): (907, 2_725),
+                (4, 50, 512, False, False): (1_211, 3_284), (8, 50, 512, False, False): (1_821, 4_401), (16, 50, 512, False, False): (2_927, 6_634),
+                (2, 1_568, 64, False, False): (2_415, 2_046), (4, 50, 64, True, False): (1_226, 1_876), (4, 50, 128, True, False): (1_226, 2_139),
+                (4, 50, 512, True, False): (1_426, 2_901), (8, 50, 64, True, False): (1_812, 2_995), (4, 1_568, 64, True, False): (2_755, 2_732),
+                (4, 50, 64, True, True): (1_135, 1_860), (4, 1_568, 64, True, True): (1_136, 1_861)}
+
+
+@pytest.mark.parametrize("shape, measured", FUSED_GROUPS.items(), ids=str)
+def test_a_group_that_adds_in_one_operation(shape, measured):
+    """Its LUTs hold one function each (sums and choices of six inputs): the placer pairs none of them, where it pairs PAIRED_LUT of the
+    others, so the law gives the kernel, whose total loses that share, so many more."""
+    cols, N, lanes = shape
+    p = dict(FUSED, groups=4, p_w=4, cols=cols, col_positions=N, fused_lut_lanes=lanes)
+    lut, dsp, _, ff = K.module_sizes(p, L64)["grp"]
+    assert dsp == measured[2] and (lut - K.PACER_LUT - K.fifo_lut(512)) * (1 - K.PAIRED_LUT) == pytest.approx(measured[0], rel=0.03)
+    assert ff - K.PACER_FF == pytest.approx(measured[1], rel=0.03)
+
+
+@pytest.mark.parametrize("shape, measured", FUSED_DRAINS.items(), ids=str)
+def test_a_drain_that_rounds_once(shape, measured):
+    inputs, n_pos, bits, marked, blocks = shape
+    p = dict(FUSED, groups=inputs, port_loaders=marked, port_streams=marked, drains_per_word=512 // bits, drain_blocks=blocks)
+    lut, ff = K._drain_lut(p, n_pos), K._drain_ff(p, n_pos)
+    if marked:
+        lut, ff = lut + K.DRAIN_VALID_LUT[0] + K.DRAIN_VALID_LUT[1] * (bits - 64), ff + K.DRAIN_VALID_FF[0] + K.DRAIN_VALID_FF[1] * (bits - 64)
+    assert lut == pytest.approx(measured[0], rel=0.05, abs=60) and ff == pytest.approx(measured[1], rel=0.06, abs=95)
+
+
+# ---- the ports as streams. The feeders with the rewrites of the flow: {(form, pairs of positions, ports, outputs, layer): (LUT, registers)}
+STREAM_FEEDERS = {("copies", 1, 1, 1, "64"): (1_669, 2_945), ("copies", 1, 2, 1, "64"): (1_687, 3_465), ("copies", 1, 1, 3, "64"): (1_684, 2_955),
+                  ("copies", 2, 1, 1, "64"): (1_365, 810), ("copies", 4, 1, 1, "128"): (2_647, 965), ("parity", 1, 1, 1, "64"): (2_692, 4_982),
+                  ("parity", 2, 1, 1, "64"): (5_456, 4_886), ("parity", 4, 1, 1, "64"): (10_812, 9_156)}
+
+
+@pytest.mark.parametrize("form, measured", STREAM_FEEDERS.items(), ids=str)
+def test_a_feeder_whose_ports_are_streams(form, measured):
+    memory, N, ports, sets, layer = form
+    p = dict(FUSED, groups=4, p_w=4, cols=16 // N, col_positions=N, masters_per_afeed=ports, m_groups=sets, line=1, afeed_memory=memory)
+    lut, _, _, ff = K.module_sizes(p, {"64": L64, "128": L128}[layer])["afeed"]
+    assert lut == pytest.approx(measured[0], rel=0.02) and ff == pytest.approx(measured[1], rel=0.02)
+
+
+# the merge that makes a memory word of the drains' words: {(drains, drains a word): (LUT, registers)}
+STREAM_MERGES = {(8, 8): (867, 1_098), (16, 8): (1_671, 2_145), (22, 8): (1_589, 2_916), (16, 4): (2_198, 4_178)}
+
+
+@pytest.mark.parametrize("shape, measured", STREAM_MERGES.items(), ids=str)
+def test_the_merge_of_a_port_that_is_a_stream(shape, measured):
+    cols, share = shape
+    lut, dsp, bram, ff = K.module_sizes(dict(FUSED, groups=4, p_w=4, cols=cols, drains_per_word=share), L64)["merge"]
+    assert (dsp, bram) == (0, 0) and lut == pytest.approx(measured[0], rel=0.03) and ff == pytest.approx(measured[1], rel=0.015)
+
+
+# the feeder that deals a port's beats to its groups, with the module that asks for them: {(groups, columns): (LUT, registers)}
+STREAM_WEIGHTS = {(2, 8): (901, 1_143), (2, 10): (668, 1_163), (4, 6): (1_223, 1_185), (4, 10): (1_303, 1_265), (4, 20): (1_553, 1_465), (8, 8): (2_481, 1_389)}
+REQUESTS = 97, 106
+
+
+@pytest.mark.parametrize("shape, measured", STREAM_WEIGHTS.items(), ids=str)
+def test_a_weight_feeder_whose_port_is_a_stream(shape, measured):
+    groups, cols = shape
+    p = dict(FUSED, groups=groups, p_w=1, cols=cols, col_positions=1)
+    lut, dsp, bram, ff = K.module_sizes(p, L128)["wfeed"]
+    fifos = K.fifo_lut(K.REQUEST_BITS) + K.fifo_lut(512), 2 * K.FIFO_FF
+    assert (dsp, bram) == (0, 0) and ff - fifos[1] == pytest.approx(measured[1] + REQUESTS[1], abs=8)
+    assert lut - fifos[0] == pytest.approx(measured[0] + REQUESTS[0], abs=20 if shape != (2, 8) else 240)
+
+
 # whole flow kernels after their synthesis: what differs from FLOW, the layer, (LUT, registers)
 KERNELS = [(dict(cols=10, grp_lut_adders=3, line=8, wline=4, p_w=2, p_out=2), L128, (581_850, 388_232)),
            (dict(groups=4, cols=10, grp_lut_adders=6, line=8, wline=4, p_w=1, unit_cycles=3), L128, (303_695, 310_259)),
@@ -265,7 +343,7 @@ def test_flow_kernels_with_a_memory_that_confirms_writes_late(shape, runs):
     wl = L(M, 32, 28, 28, 3, 3)
     for (read, write), measured in runs.items():
         c = dict(K.core(p, wl, read / (K.ROUND_LATENCY_NS * 1e-3)), t_write=write)
-        assert c["n_main"] + K.tail(p, wl, c) == pytest.approx(measured, rel=0.026)
+        assert c["n_main"] + K.tail(p, wl, c) + common.whole_first_pass(p, wl) == pytest.approx(measured, rel=0.026)
 
 
 # the adders of a flow drain that src/bambu/pipeline_units.py gives registers inside, by the drain's inputs: compiled by Bambu
@@ -301,8 +379,9 @@ def test_flow_kernels_with_sets_and_splits(name):
     q, dims, near, far = SETS[name]
     p, wl = {**SETS_FLOW, **q}, L(*dims)
     assert T.legal(p, wl) is None
-    assert T.simulated_cycles(p, wl, 21) == pytest.approx(near, rel=0.02)
-    assert T.simulated_cycles(p, wl, 100) == pytest.approx(far, rel=0.02)
+    before = common.whole_first_pass(p, wl)
+    assert T.simulated_cycles(p, wl, 21) + before == pytest.approx(near, rel=0.02)
+    assert T.simulated_cycles(p, wl, 100) + before == pytest.approx(far, rel=0.02)
 
 
 # whole kernels with N pairs of positions on the columns, simulated (Verilator, no registers at the ports): what differs from
@@ -319,10 +398,38 @@ WIDE_KERNELS = [
 @pytest.mark.parametrize("change, wl, runs", WIDE_KERNELS, ids=str)
 def test_kernels_whose_columns_share_the_positions(change, wl, runs):
     for latency, measured in runs.items():
-        assert T.simulated_cycles(dict(WIDE, **change), wl, latency) == pytest.approx(measured, rel=0.013)
+        p = dict(WIDE, **change)
+        assert T.simulated_cycles(p, wl, latency) + common.whole_first_pass(p, wl) == pytest.approx(measured, rel=0.013)
 
 
 # ------------------------------------------------------------------ resources
+# small kernels that add a pass's products in one operation, their ports streams, simulated (Verilator): the design of
+# tests/generator/specs, {memory latency: cycles}
+STREAMED_KERNELS = {"fused_streams_on_columns": {21: 2_223, 100: 2_381}, "fused_streams_for_two_sets": {21: 2_135, 100: 2_293}}
+
+
+@pytest.mark.parametrize("name", STREAMED_KERNELS)
+def test_kernels_whose_ports_are_streams(name):
+    spec = json.loads((pathlib.Path(__file__).parents[1] / "generator" / "specs" / f"{name}.json").read_text())
+    for latency, measured in STREAMED_KERNELS[name].items():
+        assert T.simulated_cycles(spec["point"]["params"], spec["workload"], latency) == pytest.approx(measured, rel=0.015)
+
+
+# and kernels whose groups and drains have one state: nothing waits between their passes, and what the model misses is a few cycles once
+ONE_STATE_KERNELS = {"one_state_for_two_sets": {21: 844, 100: 1_002}, "one_state_in_a_single_pass": {21: 178, 100: 336}, "one_state_with_lut_lanes": {21: 1_125, 100: 1_283},
+                     "one_state_with_two_drains_a_word": {21: 457, 100: 615}, "one_state_with_a_drain_a_word": {21: 181, 100: 339},
+                     "one_state_ports_for_two_sets": {21: 384, 100: 542}, "one_state_ports_in_a_single_pass": {21: 150, 100: 308},
+                     "one_state_ports_with_lut_lanes": {21: 1_090, 100: 1_248}, "one_state_ports_not_shared": {21: 931, 100: 1_089},
+                     "one_state_ports_with_a_drain_a_word": {21: 161, 100: 319}, "one_state_ports_with_four_chunks": {21: 3_870, 100: 4_028}}
+
+
+@pytest.mark.parametrize("name", ONE_STATE_KERNELS)
+def test_kernels_of_one_state(name):
+    spec = json.loads((pathlib.Path(__file__).parents[1] / "generator" / "specs" / f"{name}.json").read_text())
+    for latency, measured in ONE_STATE_KERNELS[name].items():
+        assert T.simulated_cycles(spec["point"]["params"], spec["workload"], latency) == pytest.approx(measured, abs=32)
+
+
 def test_the_modules_against_their_synthesis():
     """Of whole kernels, adders included: (what differs from BASE, kind, LUTs, how close)."""
     nd = dict(grp_ctrl="nd")
@@ -364,6 +471,36 @@ def test_narrow_links_take_less():
     assert K.fifo_lut(512) - K.fifo_lut(128) == pytest.approx(384 * 296 / 512)
 
 
+def test_pixels_in_halves_take_fewer_registers_and_wires():
+    """Half the registers on their links, and the groups of a feeder share those on the way; a feeder's words wait beside it in as many registers
+    and LUTs as a word has bits. No cycle more."""
+    p = dict(FLOW, groups=4, cols=8, m_groups=4, link_registers=True)
+    whole, halves = (dict(p, narrow_pixels=x) for x in (False, True))
+    a, b = (K.whole_device(x, L128) for x in (whole, halves))
+    assert a["ff"] - b["ff"] == pytest.approx(16 * 1026 * 14 / 9 - 4 * 514 * K.link_registers(4) - 4 * (1024 + K.HALVES_FF))
+    assert b["lut"] - a["lut"] == pytest.approx((1 - K.PAIRED_LUT) * 4 * (1024 + K.HALVES_LUT)) and b["bram"] == a["bram"]
+    assert core(whole, L128) == core(halves, L128)
+    assert floorplan.routing_of(floorplan.place(halves, L128))["wiring"] < floorplan.routing_of(floorplan.place(whole, L128))["wiring"]
+
+
+@pytest.mark.parametrize("readers", [1, 2, 4])
+def test_the_registers_on_the_way_are_those_of_every_place_of_the_ends(readers):
+    places = [(w, *r) for w in range(3) for r in itertools.product(range(3), repeat=readers)]
+    counted = [max(x) - min(x) + 1 if len(set(x)) > 1 else 0 for x in places]
+    assert K.link_registers(readers) == pytest.approx(sum(counted) / len(places))
+
+
+def test_a_group_that_asks_for_its_weights_has_no_pacer():
+    """It saves the pacer and its FIFO for every group; the weights' port reads a pass of zeros more."""
+    p = dict(FLOW, groups=4, cols=8, m_groups=4, port_loaders=True, port_streams=True, line=1, wline=1)
+    paced, asks = (dict(p, weights_on_demand=x) for x in (False, True))
+    a, b = (K.whole_device(x, L128) for x in (paced, asks))
+    assert a["lut"] - b["lut"] == pytest.approx((1 - K.PAIRED_LUT) * 16 * (K.PACER_LUT + K.fifo_lut(512) - K.ASK_LUT))
+    assert a["ff"] - b["ff"] == pytest.approx(16 * (K.PACER_FF - K.ASK_FF)) and b["bram"] == a["bram"]
+    a, b = (core(x, L128) for x in (paced, asks))
+    assert b["n_w_own"] - a["n_w_own"] == pytest.approx(a["n_w_own"] / a["n_pass"]) and b["n_comp"] == a["n_comp"]
+
+
 def test_a_memory_takes_its_blocks():
     assert [K.bank_bram(n) for n in (1, 360, 900, 1_800, 2_048, 2_049, 5_000)] == [32, 32, 32, 32, 32, 64, 128]
 
@@ -376,7 +513,30 @@ def test_the_clock_follows_the_levels_of_the_adder_loop():
     periods = [1000 / K.clock_of(p, L128) for p in (nd, merged, FLOW)]
     assert periods == pytest.approx([7.52 + 2 * 0.85 + 0.52, 7.52 + 0.85 + 0.52, 7.52 + 0.52])
     assert K.clock_of(dict(nd, pe="bambu"), L128) < K.clock_of(nd, L128)
-    assert [K.asked_mhz(p, L128) for p in (nd, merged, FLOW)] == [95, 105, 115], "the step still reached if the law is wrong by its error"
+    assert [K.asked_mhz(p, L128) for p in (nd, merged, FLOW)] == [100, 110, 120], "the card's step below the predicted clock"
+    assert K.asked_mhz(dict(FLOW, slower=3), L128) == 105
+
+
+# whole kernels of groups that add their products in one operation, routed without the shell: (columns of a group, one state): ns
+FUSED_KERNELS = {(8, False): 3.423, (32, False): 3.813, (8, True): 3.272, (11, True): 3.400, (13, True): 3.292}
+SHELL_NS = 0.10                # what the same kernels take more beside it: three complete builds, tests/results/README.md
+
+
+def test_the_current_grows_with_the_macs_a_second():
+    """From what the card draws with an idle kernel, the current grows with the MACs a second: twice the PEs at half the clock draw the same.
+    A MAC costs least where all products are added in one operation, in a loop of one state."""
+    p, twice = dict(FLOW, groups=4, p_w=4), dict(FLOW, groups=8, p_w=4)
+    assert K.core_milliamps(0) == 12_200 and K.core_milliamps(20_000) == 32_200
+    assert K.kernel_milliamps(twice, 100) == pytest.approx(K.kernel_milliamps(p, 200)) == pytest.approx(102 * 4 * 7 * 16 * 200 / 850)
+    assert K.kernel_milliamps(p, 200) > K.kernel_milliamps({**p, "fused_sum": True}, 200) > K.kernel_milliamps({**p, "fused_sum": True, "one_state": True}, 200)
+    mhz = K.asked_mhz(p, L64)
+    assert K.whole_device(p, L64)["milliamps"] == K.core_milliamps(K.kernel_milliamps(p, mhz))
+
+
+def test_the_clock_of_kernels_that_add_their_products_in_one_operation():
+    for (cols, one), ns in FUSED_KERNELS.items():
+        p = dict(FUSED, cols=cols, one_state=one, link_registers=True)
+        assert 1000 / K.clock_of(p, L128) == pytest.approx(ns + SHELL_NS, rel=0.025), (cols, one)
 
 
 def test_drains_that_share_a_memory_word_send_parts_of_it():

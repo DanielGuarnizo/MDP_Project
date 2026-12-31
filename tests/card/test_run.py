@@ -10,7 +10,7 @@ import steps
 from card import run
 from vitis import clock
 
-RECORD = {"design": "x", "kind": "choice", "kernel_mhz": 100, "layer": {}, "buffers": {"dram_0": 4, "dram_1": 4}}
+RECORD = {"design": "x", "kind": "choice", "kernel_mhz": 100, "layer": {}, "buffers": {"dram_0": 4, "dram_1": 4}, "routed": {"runs_at_mhz": 100}}
 
 
 def test_the_card_is_found_in_xbutils_table():
@@ -61,7 +61,7 @@ def test_one_wrong_byte_fails(card):
 @pytest.mark.parametrize("mhz", [300.0, 95.0])
 def test_a_bitstream_at_another_clock_is_not_run(card, monkeypatch, mhz):
     monkeypatch.setattr(clock, "declared_mhz", lambda x: mhz)
-    with pytest.raises(steps.Refused, match="FactorFlow chose 100 MHz"):
+    with pytest.raises(steps.Refused, match="record says 100 MHz"):
         run.step(card, card.parent / "5_results")
 
 

@@ -74,11 +74,11 @@ class Datapath:
         return None if net is None else [net]
 
     def operands(self) -> list:
-        """The floating-point operands that select between two registers."""
+        """The operands of the shared units, floating-point or a function of the module's own C, that select between two registers."""
         out = []
-        for u in (n for n, it in self.insts.items() if it["typ"].startswith("__float_")):
-            for p in ("a", "b"):
-                net = self.insts[u]["ports"].get(p)
+        for u in (n for n, it in self.insts.items() if {"start_port", "return_port"} <= it["ports"].keys()):
+            for p in self.insts[u]["ports"].keys() - {"clock", "reset", "start_port", "done_port", "return_port"}:
+                net = self.insts[u]["ports"][p]
                 m = self.driver.get(net)
                 if m is None or self.insts[m]["typ"] != "MUX_GATE" or len(self.readers[net]) != 1:
                     continue
@@ -220,10 +220,13 @@ def rewrite(t):
     for K, D, ops in merged:
         reg = dp.insts[K]
         in_k, in_d = reg["ports"]["in1"], dp.insts[D]["ports"]["in1"]
-        wires += [f"  wire [{width(reg) - 1}:0] coal_in_{K};", f"  wire coal_we_{K};"]
-        assigns += [f"  assign coal_in_{K} = {_enable(D)} ? {in_d} : {in_k};", f"  assign coal_we_{K} = {_enable(K)} | {_enable(D)};"]
-        text[reg["span"]] = t[a:b][slice(*reg["span"])].replace(f".in1({in_k})", f".in1(coal_in_{K})", 1) \
-            .replace(f".wenable({_enable(K)})", f".wenable(coal_we_{K})", 1)
+        text[reg["span"]] = t[a:b][slice(*reg["span"])].replace(f".wenable({_enable(K)})", f".wenable(coal_we_{K})", 1)
+        wires.append(f"  wire coal_we_{K};")
+        assigns.append(f"  assign coal_we_{K} = {_enable(K)} | {_enable(D)};")
+        if in_k != in_d:            # else both came from one unit, and its output goes straight into the register, which can then be a DSP's
+            wires.append(f"  wire [{width(reg) - 1}:0] coal_in_{K};")
+            assigns.append(f"  assign coal_in_{K} = {_enable(D)} ? {in_d} : {in_k};")
+            text[reg["span"]] = text[reg["span"]].replace(f".in1({in_k})", f".in1(coal_in_{K})", 1)
     for K, _, ops in merged + copied:
         for o in ops:
             mux, unit = dp.insts[o.mux], dp.insts[o.unit]

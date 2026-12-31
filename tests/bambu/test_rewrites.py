@@ -93,6 +93,16 @@ def test_zero_reset_resets_exactly_where_the_multiplexer_picked_the_zero():
     assert controller(out) == controller(GROUP)
 
 
+def test_zero_reset_ignores_what_only_dead_logic_reads():
+    """coalesce_registers leaves the other register of a pair, which only the multiplexers read whose unit no longer reads them."""
+    def it(typ, **ports):
+        return {"typ": typ, "ports": ports}
+    insts = {"other": it("register_SE", out1="d"), "wider": it("UUdata_converter_FU", in1="d", out1="e"), "choice": it("MUX_GATE", in1="e", in2="k", out1="f"),
+             "kept": it("register_SE", out1="k"), "unit": it("f_low", a="k", out1="p"), "sent": it("register_SE", in1="p", out1="q")}
+    readers = {"d": ["wider"], "e": ["choice"], "k": ["choice", "unit"], "p": ["sent"]}
+    assert zero_reset._dead(insts, readers, {"q"}) == {"other", "wider", "choice"}
+
+
 def test_the_rewrites_compose_in_the_order_the_step_applies_them():
     out, _ = coalesce_registers.rewrite(GROUP)
     out, report = fuse_write.rewrite(out)

@@ -1,0 +1,581 @@
+{
+ "schema": "ff-arch/1",
+ "family": "row-split-pipe",
+ "board": {
+  "name": "alveo-u55c",
+  "part": "xcu55c-fsvh2892-2L-e"
+ },
+ "workload": {
+  "M": 12,
+  "C": 16,
+  "P": 4,
+  "Q": 4,
+  "R": 1,
+  "S": 1,
+  "N": 1,
+  "Pstride": 1,
+  "Qstride": 1,
+  "Rdilation": 1,
+  "Sdilation": 1
+ },
+ "precision": "fp32",
+ "pe": {
+  "kind": "vendor",
+  "splice": {}
+ },
+ "clock": {
+  "kernel_mhz": 295,
+  "bambu": {
+   "release": "2024.10",
+   "device": "xcu55c-2Lfsvh2892-VVD",
+   "hls_clock_period_ns": "8.0",
+   "flags": "bambu conv.c --top-fname=top_level --generate-interface=INFER --compiler=I386_CLANG16 --clock-period=8.0 --device-name=xcu55c-2Lfsvh2892-VVD -O3 --range-analysis-mode=skip --disable-function-proxy",
+   "grp_units": "--pipelining=__float -C=__float_mule8m23b_127nih={nmul},__float_adde8m23b_127nih={nadd}",
+   "drain_units": "--pipelining=__float -C=__float_adde8m23b_127nih={adders}",
+   "one_state": "\"--extra-gcc-options=-mllvm -memssa-check-limit=100000 -mllvm -disable-licm-promotion -mllvm -enable-load-pre=false\""
+  }
+ },
+ "array": {
+  "groups": 1,
+  "cols": 3,
+  "lanes": 16,
+  "macs": 48,
+  "rows_split": {
+   "C": 16,
+   "R": 1,
+   "S": 1
+  },
+  "block_W": 2
+ },
+ "schedule": {
+  "n_pos": 16,
+  "n_mb": 4,
+  "pairs_per_group": 1,
+  "n_pass": 4
+ },
+ "index_map": {
+  "group": "g = (c_g*1 + r_g)*1 + s_g, c_g < 1, r_g < 1, s_g < 1",
+  "pair": "pass j of group g: (ct, rt, st) = unravel(j, (1, 1, 1)), chunk = ct*1 + c_g, r = rt*1 + r_g, s = st*1 + s_g",
+  "lane": "lane i of a group computes input channel 16*chunk + i",
+  "column": "column c of output-channel group mb computes output channel mb*3 + c",
+  "position": "n = p*4 + q; block b = n // 2; output beat k = n // 16"
+ },
+ "modules": [
+  {
+   "kind": "afeed",
+   "count": 1,
+   "instances": [
+    {
+     "name": "afeed0",
+     "group": 0,
+     "module": "afeed",
+     "chunks": [
+      0
+     ],
+     "pairs": [
+      [
+       0,
+       0,
+       0
+      ]
+     ]
+    }
+   ],
+   "variants": [
+    {
+     "module": "afeed",
+     "local_pairs": [
+      [
+       0,
+       0,
+       0
+      ]
+     ]
+    }
+   ],
+   "params": {
+    "one_state": true,
+    "P": 4,
+    "Q": 4,
+    "R": 1,
+    "S": 1,
+    "H": 4,
+    "WD": 4,
+    "n_mb": 4,
+    "masters": 1,
+    "chunks_per_group": 1,
+    "linear_positions": 16,
+    "n_pos": 16,
+    "n_pass": 4
+   }
+  },
+  {
+   "kind": "load",
+   "count": 1,
+   "instances": [
+    {
+     "name": "wload"
+    }
+   ],
+   "params": {
+    "beats": 28,
+    "burst": 64
+   }
+  },
+  {
+   "kind": "grp",
+   "count": 1,
+   "instances": [
+    {
+     "name": "grp0",
+     "group": 0
+    }
+   ],
+   "params": {
+    "one_state": true,
+    "cols": 3,
+    "lanes": 16,
+    "n_pos": 16,
+    "n_pass": 4,
+    "multipliers": 48,
+    "output_beat_bits": 40,
+    "fused_sum": true,
+    "sized_counters": true
+   }
+  },
+  {
+   "kind": "feed",
+   "count": 1,
+   "instances": [
+    {
+     "name": "wfeed"
+    }
+   ],
+   "params": {
+    "one_state": true,
+    "outputs": 1,
+    "beats_per_pass": 3,
+    "n_pass": 4,
+    "stream": true,
+    "pixel_beats": 16,
+    "pixels_behind": [
+     0
+    ]
+   }
+  },
+  {
+   "kind": "drain",
+   "count": 3,
+   "instances": [
+    {
+     "name": "drain0",
+     "column": 0
+    },
+    {
+     "name": "drain1",
+     "column": 1
+    },
+    {
+     "name": "drain2",
+     "column": 2
+    }
+   ],
+   "params": {
+    "one_state": true,
+    "inputs": 1,
+    "input_beat_bits": 40,
+    "n_pos": 16,
+    "passes_per_group": 1,
+    "n_mb": 4,
+    "output_beats_per_group": 8,
+    "output_bits": 64,
+    "positions_per_word": 2,
+    "fused_sum": true,
+    "closing_word": false,
+    "sized_counters": true
+   }
+  },
+  {
+   "kind": "merge",
+   "count": 1,
+   "instances": [
+    {
+     "name": "merge"
+    }
+   ],
+   "params": {
+    "one_state": true,
+    "inputs": 3,
+    "beats": 32,
+    "drains_per_word": 8,
+    "burst": 64
+   }
+  },
+  {
+   "kind": "writer",
+   "count": 1,
+   "instances": [
+    {
+     "name": "writer"
+    }
+   ],
+   "params": {
+    "beats": 32,
+    "burst": 64
+   }
+  }
+ ],
+ "fifos": [
+  {
+   "from": "wload.a",
+   "to": "memory0.requests",
+   "width_bits": 40,
+   "depth": 32
+  },
+  {
+   "from": "writer.a",
+   "to": "memory1.requests",
+   "width_bits": 40,
+   "depth": 32
+  },
+  {
+   "from": "wfeed.a",
+   "to": "afeed0.d0",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "afeed0.store",
+   "to": "afeed0.look",
+   "width_bits": 512,
+   "depth": 16,
+   "stored": 16
+  },
+  {
+   "from": "afeed0.o",
+   "to": "grp0.a",
+   "width_bits": 512,
+   "depth": 32,
+   "burst": 1,
+   "ahead": 5
+  },
+  {
+   "from": "memory0.data",
+   "to": "wfeed.d",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "wfeed.o0",
+   "to": "grp0.w",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "grp0.next",
+   "to": "grp0.kept",
+   "width_bits": 560,
+   "depth": 3,
+   "shown": 3
+  },
+  {
+   "from": "grp0.o0",
+   "to": "drain0.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain0.sout",
+   "to": "merge.i0",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain0.keep",
+   "to": "drain0.back",
+   "width_bits": 32,
+   "depth": 16,
+   "held": 0
+  },
+  {
+   "from": "grp0.o1",
+   "to": "drain1.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain1.sout",
+   "to": "merge.i1",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain1.keep",
+   "to": "drain1.back",
+   "width_bits": 32,
+   "depth": 16,
+   "held": 0
+  },
+  {
+   "from": "grp0.o2",
+   "to": "drain2.s0",
+   "width_bits": 40,
+   "depth": 32,
+   "ahead": 10
+  },
+  {
+   "from": "drain2.sout",
+   "to": "merge.i2",
+   "width_bits": 64,
+   "depth": 32,
+   "pieces": 2,
+   "in_pieces": "from",
+   "ahead": 10
+  },
+  {
+   "from": "drain2.keep",
+   "to": "drain2.back",
+   "width_bits": 32,
+   "depth": 16,
+   "held": 0
+  },
+  {
+   "from": "merge.o",
+   "to": "memory1.data",
+   "width_bits": 513,
+   "depth": 32
+  },
+  {
+   "from": "memory1.confirmations",
+   "to": "writer.b",
+   "width_bits": 1,
+   "depth": 32
+  }
+ ],
+ "axi": [
+  {
+   "bundle": 0,
+   "instance": "wload",
+   "port": "a",
+   "bundle_name": "memory0",
+   "width_bits": 512,
+   "direction": "read",
+   "streams": "read",
+   "cache": null,
+   "buffer": "dram_0",
+   "hbm_bank": 0
+  },
+  {
+   "bundle": 1,
+   "instance": "writer",
+   "port": "a",
+   "bundle_name": "memory1",
+   "width_bits": 512,
+   "direction": "write",
+   "streams": "write",
+   "cache": null,
+   "buffer": "dram_1",
+   "hbm_bank": 1
+  }
+ ],
+ "host_buffers": [
+  {
+   "name": "dram_0",
+   "bundle": 0,
+   "direction": "in",
+   "bytes": 1792
+  },
+  {
+   "name": "dram_1",
+   "bundle": 1,
+   "direction": "out",
+   "bytes": 2048
+  }
+ ],
+ "topology": {
+  "instances": [
+   [
+    "wload",
+    "v_load"
+   ],
+   [
+    "wfeed",
+    "v_feed"
+   ],
+   [
+    "writer",
+    "v_writer"
+   ],
+   [
+    "merge",
+    "v_merge"
+   ],
+   [
+    "afeed0",
+    "v_afeed"
+   ],
+   [
+    "grp0",
+    "v_grp"
+   ],
+   [
+    "drain0",
+    "v_drain"
+   ],
+   [
+    "drain1",
+    "v_drain"
+   ],
+   [
+    "drain2",
+    "v_drain"
+   ]
+  ],
+  "output_bundle": 1,
+  "control_registers": 3
+ },
+ "mapping": {
+  "levels": [
+   {
+    "name": "DRAM",
+    "factors": {
+     "M": 4
+    },
+    "order": [
+     "M"
+    ]
+   },
+   {
+    "name": "ABuf",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "Acc",
+    "factors": {
+     "P": 4,
+     "Q": 4
+    },
+    "order": [
+     "P",
+     "Q"
+    ]
+   },
+   {
+    "name": "SACols",
+    "factors": {
+     "M": 3
+    },
+    "order": [
+     "M"
+    ]
+   },
+   {
+    "name": "SARows",
+    "factors": {
+     "C": 16
+    },
+    "order": [
+     "C"
+    ]
+   },
+   {
+    "name": "InRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "WRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "OutRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "Compute",
+    "factors": {},
+    "order": []
+   }
+  ]
+ },
+ "predicted": {
+  "cycles": 1779.003,
+  "time_ms": 0.006031,
+  "clock_mhz": 295,
+  "reached_mhz": 352.8,
+  "factorflow_latency": 157.703,
+  "fixed_cycles": 1621.3,
+  "resources": {
+   "lut": 145187,
+   "dsp": 84,
+   "bram": 207,
+   "bundles": 2,
+   "ff": 183773
+  },
+  "routing": {
+   "lut": 0.1256,
+   "dsp": 0.0347,
+   "bram": 0.1674,
+   "wiring": 0.2579,
+   "crossings": 0.231
+  },
+  "floorplan": {
+   "assignment": {
+    "wload": 0,
+    "wfeed": 0,
+    "writer": 0,
+    "merge": 0,
+    "afeed0": 0,
+    "grp0": 0,
+    "drain0": 0,
+    "drain1": 0,
+    "drain2": 0
+   }
+  }
+ },
+ "point": {
+  "key": "1g3c/W2/l1/lw1/m1/pw1/stream/vendor/flow/lin/co/zr/wo32/ld/rs/lr/dw8/fused/nl/sp/wd/os/op",
+  "params": {
+   "precision": "fp32",
+   "block_W": 2,
+   "line": 1,
+   "wline": 1,
+   "masters_per_afeed": 1,
+   "p_w": 1,
+   "stream_last": true,
+   "pe": "vendor",
+   "grp_ctrl": "flow",
+   "linear": true,
+   "drain_body": "flow",
+   "grp_coalesce": true,
+   "grp_zero_reset": true,
+   "write_outstanding": 32,
+   "port_loaders": true,
+   "port_streams": true,
+   "link_registers": true,
+   "drains_per_word": 8,
+   "fused_sum": true,
+   "narrow_links": true,
+   "shared_ports": true,
+   "weights_on_demand": true,
+   "one_state": true,
+   "one_state_ports": true,
+   "groups": 1,
+   "cols": 3
+  }
+ },
+ "provenance": {
+  "kind": "test"
+ }
+}

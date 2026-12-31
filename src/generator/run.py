@@ -38,7 +38,10 @@ def generate(source, folder):
     shutil.copyfile(source / "ff_arch.json", folder / "ff_arch.json")
     steps.write(folder / steps.RECORD, {"design": spec["point"]["key"], "kind": kind, "layer": plan["data"]["layer"],
                                         "board": spec["board"], "kernel_mhz": spec["clock"]["kernel_mhz"],
-                                        "modules": plan["modules"], "topology": plan["topology"], "buffers": sizes})
+                                        "modules": plan["modules"], "topology": plan["topology"], "buffers": sizes,
+                                        # the kernel is started once for every strip of rows. In each buffer their data lie one after the other: so
+                                        # many bytes from one to the next, and so many of them with data
+                                        **({"strips": {"count": plan["data"]["strips"], "bytes": plan["data"]["strip_bytes"]}} if "strips" in plan["data"] else {})})
     print(f"{spec['point']['key']} ({kind}): {len(plan['modules'])} modules, {len(plan['topology']['instances'])} instances, "
           f"{len(sizes)} AXI bundles -> {folder}")
 

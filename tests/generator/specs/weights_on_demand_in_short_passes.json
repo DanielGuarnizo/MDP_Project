@@ -1,0 +1,1726 @@
+{
+ "schema": "ff-arch/1",
+ "family": "row-split-pipe",
+ "board": {
+  "name": "alveo-u55c",
+  "part": "xcu55c-fsvh2892-2L-e"
+ },
+ "workload": {
+  "M": 16,
+  "C": 16,
+  "P": 3,
+  "Q": 4,
+  "R": 3,
+  "S": 2,
+  "N": 1,
+  "Pstride": 1,
+  "Qstride": 1,
+  "Rdilation": 1,
+  "Sdilation": 1
+ },
+ "precision": "fp32",
+ "pe": {
+  "kind": "vendor",
+  "splice": {}
+ },
+ "clock": {
+  "kernel_mhz": 285,
+  "bambu": {
+   "release": "2024.10",
+   "device": "xcu55c-2Lfsvh2892-VVD",
+   "hls_clock_period_ns": "8.0",
+   "flags": "bambu conv.c --top-fname=top_level --generate-interface=INFER --compiler=I386_CLANG16 --clock-period=8.0 --device-name=xcu55c-2Lfsvh2892-VVD -O3 --range-analysis-mode=skip --disable-function-proxy",
+   "grp_units": "--pipelining=__float -C=__float_mule8m23b_127nih={nmul},__float_adde8m23b_127nih={nadd}",
+   "drain_units": "--pipelining=__float -C=__float_adde8m23b_127nih={adders}"
+  }
+ },
+ "array": {
+  "groups": 3,
+  "cols": 5,
+  "lanes": 16,
+  "macs": 720,
+  "rows_split": {
+   "C": 16,
+   "R": 3,
+   "S": 1
+  },
+  "block_W": 2,
+  "m_groups": 3
+ },
+ "schedule": {
+  "n_pos": 12,
+  "n_mb": 2,
+  "pairs_per_group": 2,
+  "n_pass": 4
+ },
+ "index_map": {
+  "group": "g = (c_g*3 + r_g)*1 + s_g, c_g < 1, r_g < 3, s_g < 1",
+  "pair": "pass j of group g: (ct, rt, st) = unravel(j, (1, 1, 2)), chunk = ct*1 + c_g, r = rt*3 + r_g, s = st*1 + s_g",
+  "lane": "lane i of a group computes input channel 16*chunk + i",
+  "column": "column c of set k, in output-channel group mb, computes output channel mb*15 + k*5 + c, and drain k*5 + c adds it up",
+  "set": "compute group u = g*3 + k is group g of set k, k < 3; afeed g feeds the 3 groups g*3 ... with the same words",
+  "position": "n = p*4 + q; block b = n // 2; output beat k = n // 16"
+ },
+ "modules": [
+  {
+   "kind": "afeed",
+   "count": 3,
+   "instances": [
+    {
+     "name": "afeed0",
+     "group": 0,
+     "module": "afeed0",
+     "chunks": [
+      0
+     ],
+     "pairs": [
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       1
+      ]
+     ]
+    },
+    {
+     "name": "afeed1",
+     "group": 1,
+     "module": "afeed1",
+     "chunks": [
+      0
+     ],
+     "pairs": [
+      [
+       0,
+       1,
+       0
+      ],
+      [
+       0,
+       1,
+       1
+      ]
+     ]
+    },
+    {
+     "name": "afeed2",
+     "group": 2,
+     "module": "afeed2",
+     "chunks": [
+      0
+     ],
+     "pairs": [
+      [
+       0,
+       2,
+       0
+      ],
+      [
+       0,
+       2,
+       1
+      ]
+     ]
+    }
+   ],
+   "variants": [
+    {
+     "module": "afeed0",
+     "local_pairs": [
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       1
+      ]
+     ]
+    },
+    {
+     "module": "afeed1",
+     "local_pairs": [
+      [
+       0,
+       1,
+       0
+      ],
+      [
+       0,
+       1,
+       1
+      ]
+     ]
+    },
+    {
+     "module": "afeed2",
+     "local_pairs": [
+      [
+       0,
+       2,
+       0
+      ],
+      [
+       0,
+       2,
+       1
+      ]
+     ]
+    }
+   ],
+   "params": {
+    "P": 3,
+    "Q": 4,
+    "R": 3,
+    "S": 2,
+    "H": 5,
+    "WD": 5,
+    "n_mb": 2,
+    "masters": 1,
+    "line": 1,
+    "K": 4,
+    "pack": 2,
+    "tail_positions": 28,
+    "chunks_per_group": 1,
+    "linear_positions": 12,
+    "zero_reset": true,
+    "lead_words": 6,
+    "pairs_per_iteration": 2,
+    "buffer_copies": 2,
+    "memory": "copies",
+    "line_count": 1,
+    "loaders": true,
+    "load_beats": 8
+   }
+  },
+  {
+   "kind": "aload",
+   "count": 3,
+   "instances": [
+    {
+     "name": "aload0_0",
+     "group": 0
+    },
+    {
+     "name": "aload1_0",
+     "group": 1
+    },
+    {
+     "name": "aload2_0",
+     "group": 2
+    }
+   ],
+   "params": {
+    "beats": 25,
+    "burst": 64
+   }
+  },
+  {
+   "kind": "wload",
+   "count": 9,
+   "instances": [
+    {
+     "name": "wload0",
+     "groups": [
+      0
+     ]
+    },
+    {
+     "name": "wload1",
+     "groups": [
+      1
+     ]
+    },
+    {
+     "name": "wload2",
+     "groups": [
+      2
+     ]
+    },
+    {
+     "name": "wload3",
+     "groups": [
+      3
+     ]
+    },
+    {
+     "name": "wload4",
+     "groups": [
+      4
+     ]
+    },
+    {
+     "name": "wload5",
+     "groups": [
+      5
+     ]
+    },
+    {
+     "name": "wload6",
+     "groups": [
+      6
+     ]
+    },
+    {
+     "name": "wload7",
+     "groups": [
+      7
+     ]
+    },
+    {
+     "name": "wload8",
+     "groups": [
+      8
+     ]
+    }
+   ],
+   "params": {
+    "beats": 25,
+    "burst": 64
+   }
+  },
+  {
+   "kind": "grp",
+   "count": 9,
+   "instances": [
+    {
+     "name": "grp0",
+     "group": 0
+    },
+    {
+     "name": "grp1",
+     "group": 1
+    },
+    {
+     "name": "grp2",
+     "group": 2
+    },
+    {
+     "name": "grp3",
+     "group": 3
+    },
+    {
+     "name": "grp4",
+     "group": 4
+    },
+    {
+     "name": "grp5",
+     "group": 5
+    },
+    {
+     "name": "grp6",
+     "group": 6
+    },
+    {
+     "name": "grp7",
+     "group": 7
+    },
+    {
+     "name": "grp8",
+     "group": 8
+    }
+   ],
+   "params": {
+    "cols": 5,
+    "lanes": 16,
+    "n_pos": 12,
+    "n_pass": 4,
+    "W": 2,
+    "blocks_per_pass": 6,
+    "multipliers": 80,
+    "adders": 0,
+    "output_beat_bits": 80,
+    "output_beats_per_block": 1,
+    "leading_zero_blocks": 0,
+    "control": "flow",
+    "coalesce": true,
+    "zero_reset": true,
+    "hold_enable": true,
+    "fused_sum": true,
+    "weights_on_demand": true,
+    "first_pairs": 6,
+    "leading_words": 10,
+    "flush_pairs": 10
+   }
+  },
+  {
+   "kind": "drain",
+   "count": 15,
+   "instances": [
+    {
+     "name": "drain0",
+     "column": 0
+    },
+    {
+     "name": "drain1",
+     "column": 1
+    },
+    {
+     "name": "drain2",
+     "column": 2
+    },
+    {
+     "name": "drain3",
+     "column": 3
+    },
+    {
+     "name": "drain4",
+     "column": 4
+    },
+    {
+     "name": "drain5",
+     "column": 5
+    },
+    {
+     "name": "drain6",
+     "column": 6
+    },
+    {
+     "name": "drain7",
+     "column": 7
+    },
+    {
+     "name": "drain8",
+     "column": 8
+    },
+    {
+     "name": "drain9",
+     "column": 9
+    },
+    {
+     "name": "drain10",
+     "column": 10
+    },
+    {
+     "name": "drain11",
+     "column": 11
+    },
+    {
+     "name": "drain12",
+     "column": 12
+    },
+    {
+     "name": "drain13",
+     "column": 13
+    },
+    {
+     "name": "drain14",
+     "column": 14
+    }
+   ],
+   "params": {
+    "inputs": 3,
+    "adders": 0,
+    "W": 2,
+    "accumulator_word": 2,
+    "input_beat_bits": 80,
+    "input_beats_per_block": 1,
+    "n_pos": 12,
+    "passes_per_group": 2,
+    "n_mb": 2,
+    "skip_beats": 10,
+    "stream_last": true,
+    "output_beats_per_group": 2,
+    "output_bits": 256,
+    "partial": true,
+    "fused_sum": true,
+    "coalesce": true,
+    "valid_bit": true,
+    "body": "flow",
+    "positions_per_iteration": 2,
+    "flush_words": 8,
+    "zero_reset": true
+   }
+  },
+  {
+   "kind": "merge",
+   "count": 1,
+   "instances": [
+    {
+     "name": "merge"
+    }
+   ],
+   "params": {
+    "inputs": 15,
+    "beats": 32,
+    "drains_per_word": 2,
+    "burst": 64
+   }
+  },
+  {
+   "kind": "writer",
+   "count": 1,
+   "instances": [
+    {
+     "name": "writer"
+    }
+   ],
+   "params": {
+    "beats": 32,
+    "burst": 64
+   }
+  }
+ ],
+ "fifos": [
+  {
+   "from": "aload0_0.a",
+   "to": "memory0.requests",
+   "width_bits": 40,
+   "depth": 32
+  },
+  {
+   "from": "aload1_0.a",
+   "to": "memory1.requests",
+   "width_bits": 40,
+   "depth": 32
+  },
+  {
+   "from": "aload2_0.a",
+   "to": "memory2.requests",
+   "width_bits": 40,
+   "depth": 32
+  },
+  {
+   "from": "wload0.a",
+   "to": "memory3.requests",
+   "width_bits": 40,
+   "depth": 32
+  },
+  {
+   "from": "wload1.a",
+   "to": "memory4.requests",
+   "width_bits": 40,
+   "depth": 32
+  },
+  {
+   "from": "wload2.a",
+   "to": "memory5.requests",
+   "width_bits": 40,
+   "depth": 32
+  },
+  {
+   "from": "wload3.a",
+   "to": "memory6.requests",
+   "width_bits": 40,
+   "depth": 32
+  },
+  {
+   "from": "wload4.a",
+   "to": "memory7.requests",
+   "width_bits": 40,
+   "depth": 32
+  },
+  {
+   "from": "wload5.a",
+   "to": "memory8.requests",
+   "width_bits": 40,
+   "depth": 32
+  },
+  {
+   "from": "wload6.a",
+   "to": "memory9.requests",
+   "width_bits": 40,
+   "depth": 32
+  },
+  {
+   "from": "wload7.a",
+   "to": "memory10.requests",
+   "width_bits": 40,
+   "depth": 32
+  },
+  {
+   "from": "wload8.a",
+   "to": "memory11.requests",
+   "width_bits": 40,
+   "depth": 32
+  },
+  {
+   "from": "writer.a",
+   "to": "memory12.requests",
+   "width_bits": 40,
+   "depth": 32
+  },
+  {
+   "from": "memory0.data",
+   "to": "afeed0.d0",
+   "width_bits": 512,
+   "depth": 32,
+   "regions": [
+    0,
+    1
+   ]
+  },
+  {
+   "from": "afeed0.o",
+   "to": "grp0.a",
+   "width_bits": 1024,
+   "depth": 32,
+   "pieces": 2,
+   "burst": 2
+  },
+  {
+   "from": "memory3.data",
+   "to": "grp0.w",
+   "width_bits": 512,
+   "depth": 32,
+   "on_demand": "take",
+   "regions": [
+    0,
+    1
+   ]
+  },
+  {
+   "from": "afeed0.o",
+   "to": "grp1.a",
+   "width_bits": 1024,
+   "depth": 32,
+   "pieces": 2,
+   "burst": 2
+  },
+  {
+   "from": "memory4.data",
+   "to": "grp1.w",
+   "width_bits": 512,
+   "depth": 32,
+   "on_demand": "take",
+   "regions": [
+    0,
+    1
+   ]
+  },
+  {
+   "from": "afeed0.o",
+   "to": "grp2.a",
+   "width_bits": 1024,
+   "depth": 32,
+   "pieces": 2,
+   "burst": 2
+  },
+  {
+   "from": "memory5.data",
+   "to": "grp2.w",
+   "width_bits": 512,
+   "depth": 32,
+   "on_demand": "take",
+   "regions": [
+    0,
+    1
+   ]
+  },
+  {
+   "from": "memory1.data",
+   "to": "afeed1.d0",
+   "width_bits": 512,
+   "depth": 32,
+   "regions": [
+    0,
+    1
+   ]
+  },
+  {
+   "from": "afeed1.o",
+   "to": "grp3.a",
+   "width_bits": 1024,
+   "depth": 32,
+   "pieces": 2,
+   "burst": 2
+  },
+  {
+   "from": "memory6.data",
+   "to": "grp3.w",
+   "width_bits": 512,
+   "depth": 32,
+   "on_demand": "take",
+   "regions": [
+    0,
+    1
+   ]
+  },
+  {
+   "from": "afeed1.o",
+   "to": "grp4.a",
+   "width_bits": 1024,
+   "depth": 32,
+   "pieces": 2,
+   "burst": 2
+  },
+  {
+   "from": "memory7.data",
+   "to": "grp4.w",
+   "width_bits": 512,
+   "depth": 32,
+   "on_demand": "take",
+   "regions": [
+    0,
+    1
+   ]
+  },
+  {
+   "from": "afeed1.o",
+   "to": "grp5.a",
+   "width_bits": 1024,
+   "depth": 32,
+   "pieces": 2,
+   "burst": 2
+  },
+  {
+   "from": "memory8.data",
+   "to": "grp5.w",
+   "width_bits": 512,
+   "depth": 32,
+   "on_demand": "take",
+   "regions": [
+    0,
+    1
+   ]
+  },
+  {
+   "from": "memory2.data",
+   "to": "afeed2.d0",
+   "width_bits": 512,
+   "depth": 32,
+   "regions": [
+    0,
+    1
+   ]
+  },
+  {
+   "from": "afeed2.o",
+   "to": "grp6.a",
+   "width_bits": 1024,
+   "depth": 32,
+   "pieces": 2,
+   "burst": 2
+  },
+  {
+   "from": "memory9.data",
+   "to": "grp6.w",
+   "width_bits": 512,
+   "depth": 32,
+   "on_demand": "take",
+   "regions": [
+    0,
+    1
+   ]
+  },
+  {
+   "from": "afeed2.o",
+   "to": "grp7.a",
+   "width_bits": 1024,
+   "depth": 32,
+   "pieces": 2,
+   "burst": 2
+  },
+  {
+   "from": "memory10.data",
+   "to": "grp7.w",
+   "width_bits": 512,
+   "depth": 32,
+   "on_demand": "take",
+   "regions": [
+    0,
+    1
+   ]
+  },
+  {
+   "from": "afeed2.o",
+   "to": "grp8.a",
+   "width_bits": 1024,
+   "depth": 32,
+   "pieces": 2,
+   "burst": 2
+  },
+  {
+   "from": "memory11.data",
+   "to": "grp8.w",
+   "width_bits": 512,
+   "depth": 32,
+   "on_demand": "take",
+   "regions": [
+    0,
+    1
+   ]
+  },
+  {
+   "from": "grp0.o0",
+   "to": "drain0.s0",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp3.o0",
+   "to": "drain0.s1",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp6.o0",
+   "to": "drain0.s2",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "drain0.sout",
+   "to": "merge.i0",
+   "width_bits": 256,
+   "depth": 32,
+   "valid_bit": true
+  },
+  {
+   "from": "grp0.o1",
+   "to": "drain1.s0",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp3.o1",
+   "to": "drain1.s1",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp6.o1",
+   "to": "drain1.s2",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "drain1.sout",
+   "to": "merge.i1",
+   "width_bits": 256,
+   "depth": 32,
+   "valid_bit": true
+  },
+  {
+   "from": "grp0.o2",
+   "to": "drain2.s0",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp3.o2",
+   "to": "drain2.s1",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp6.o2",
+   "to": "drain2.s2",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "drain2.sout",
+   "to": "merge.i2",
+   "width_bits": 256,
+   "depth": 32,
+   "valid_bit": true
+  },
+  {
+   "from": "grp0.o3",
+   "to": "drain3.s0",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp3.o3",
+   "to": "drain3.s1",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp6.o3",
+   "to": "drain3.s2",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "drain3.sout",
+   "to": "merge.i3",
+   "width_bits": 256,
+   "depth": 32,
+   "valid_bit": true
+  },
+  {
+   "from": "grp0.o4",
+   "to": "drain4.s0",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp3.o4",
+   "to": "drain4.s1",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp6.o4",
+   "to": "drain4.s2",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "drain4.sout",
+   "to": "merge.i4",
+   "width_bits": 256,
+   "depth": 32,
+   "valid_bit": true
+  },
+  {
+   "from": "grp1.o0",
+   "to": "drain5.s0",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp4.o0",
+   "to": "drain5.s1",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp7.o0",
+   "to": "drain5.s2",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "drain5.sout",
+   "to": "merge.i5",
+   "width_bits": 256,
+   "depth": 32,
+   "valid_bit": true
+  },
+  {
+   "from": "grp1.o1",
+   "to": "drain6.s0",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp4.o1",
+   "to": "drain6.s1",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp7.o1",
+   "to": "drain6.s2",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "drain6.sout",
+   "to": "merge.i6",
+   "width_bits": 256,
+   "depth": 32,
+   "valid_bit": true
+  },
+  {
+   "from": "grp1.o2",
+   "to": "drain7.s0",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp4.o2",
+   "to": "drain7.s1",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp7.o2",
+   "to": "drain7.s2",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "drain7.sout",
+   "to": "merge.i7",
+   "width_bits": 256,
+   "depth": 32,
+   "valid_bit": true
+  },
+  {
+   "from": "grp1.o3",
+   "to": "drain8.s0",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp4.o3",
+   "to": "drain8.s1",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp7.o3",
+   "to": "drain8.s2",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "drain8.sout",
+   "to": "merge.i8",
+   "width_bits": 256,
+   "depth": 32,
+   "valid_bit": true
+  },
+  {
+   "from": "grp1.o4",
+   "to": "drain9.s0",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp4.o4",
+   "to": "drain9.s1",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp7.o4",
+   "to": "drain9.s2",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "drain9.sout",
+   "to": "merge.i9",
+   "width_bits": 256,
+   "depth": 32,
+   "valid_bit": true
+  },
+  {
+   "from": "grp2.o0",
+   "to": "drain10.s0",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp5.o0",
+   "to": "drain10.s1",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp8.o0",
+   "to": "drain10.s2",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "drain10.sout",
+   "to": "merge.i10",
+   "width_bits": 256,
+   "depth": 32,
+   "valid_bit": true
+  },
+  {
+   "from": "grp2.o1",
+   "to": "drain11.s0",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp5.o1",
+   "to": "drain11.s1",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp8.o1",
+   "to": "drain11.s2",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "drain11.sout",
+   "to": "merge.i11",
+   "width_bits": 256,
+   "depth": 32,
+   "valid_bit": true
+  },
+  {
+   "from": "grp2.o2",
+   "to": "drain12.s0",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp5.o2",
+   "to": "drain12.s1",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp8.o2",
+   "to": "drain12.s2",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "drain12.sout",
+   "to": "merge.i12",
+   "width_bits": 256,
+   "depth": 32,
+   "valid_bit": true
+  },
+  {
+   "from": "grp2.o3",
+   "to": "drain13.s0",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp5.o3",
+   "to": "drain13.s1",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp8.o3",
+   "to": "drain13.s2",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "drain13.sout",
+   "to": "merge.i13",
+   "width_bits": 256,
+   "depth": 32,
+   "valid_bit": true
+  },
+  {
+   "from": "grp2.o4",
+   "to": "drain14.s0",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp5.o4",
+   "to": "drain14.s1",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "grp8.o4",
+   "to": "drain14.s2",
+   "width_bits": 80,
+   "depth": 32
+  },
+  {
+   "from": "drain14.sout",
+   "to": "merge.i14",
+   "width_bits": 256,
+   "depth": 32,
+   "valid_bit": true
+  },
+  {
+   "from": "merge.o",
+   "to": "memory12.data",
+   "width_bits": 1026,
+   "depth": 32,
+   "valid_bit": true,
+   "regions": [
+    1,
+    0
+   ]
+  },
+  {
+   "from": "memory12.confirmations",
+   "to": "writer.b",
+   "width_bits": 1,
+   "depth": 32
+  }
+ ],
+ "axi": [
+  {
+   "bundle": 0,
+   "instance": "aload0_0",
+   "port": "a",
+   "bundle_name": "memory0",
+   "width_bits": 512,
+   "direction": "read",
+   "streams": "read",
+   "cache": null,
+   "buffer": "dram_0",
+   "hbm_bank": 0
+  },
+  {
+   "bundle": 1,
+   "instance": "aload1_0",
+   "port": "a",
+   "bundle_name": "memory1",
+   "width_bits": 512,
+   "direction": "read",
+   "streams": "read",
+   "cache": null,
+   "buffer": "dram_1",
+   "hbm_bank": 1
+  },
+  {
+   "bundle": 2,
+   "instance": "aload2_0",
+   "port": "a",
+   "bundle_name": "memory2",
+   "width_bits": 512,
+   "direction": "read",
+   "streams": "read",
+   "cache": null,
+   "buffer": "dram_2",
+   "hbm_bank": 2
+  },
+  {
+   "bundle": 3,
+   "instance": "wload0",
+   "port": "a",
+   "bundle_name": "memory3",
+   "width_bits": 512,
+   "direction": "read",
+   "streams": "read",
+   "cache": null,
+   "buffer": "dram_3",
+   "hbm_bank": 3
+  },
+  {
+   "bundle": 4,
+   "instance": "wload1",
+   "port": "a",
+   "bundle_name": "memory4",
+   "width_bits": 512,
+   "direction": "read",
+   "streams": "read",
+   "cache": null,
+   "buffer": "dram_4",
+   "hbm_bank": 4
+  },
+  {
+   "bundle": 5,
+   "instance": "wload2",
+   "port": "a",
+   "bundle_name": "memory5",
+   "width_bits": 512,
+   "direction": "read",
+   "streams": "read",
+   "cache": null,
+   "buffer": "dram_5",
+   "hbm_bank": 5
+  },
+  {
+   "bundle": 6,
+   "instance": "wload3",
+   "port": "a",
+   "bundle_name": "memory6",
+   "width_bits": 512,
+   "direction": "read",
+   "streams": "read",
+   "cache": null,
+   "buffer": "dram_6",
+   "hbm_bank": 6
+  },
+  {
+   "bundle": 7,
+   "instance": "wload4",
+   "port": "a",
+   "bundle_name": "memory7",
+   "width_bits": 512,
+   "direction": "read",
+   "streams": "read",
+   "cache": null,
+   "buffer": "dram_7",
+   "hbm_bank": 7
+  },
+  {
+   "bundle": 8,
+   "instance": "wload5",
+   "port": "a",
+   "bundle_name": "memory8",
+   "width_bits": 512,
+   "direction": "read",
+   "streams": "read",
+   "cache": null,
+   "buffer": "dram_8",
+   "hbm_bank": 0
+  },
+  {
+   "bundle": 9,
+   "instance": "wload6",
+   "port": "a",
+   "bundle_name": "memory9",
+   "width_bits": 512,
+   "direction": "read",
+   "streams": "read",
+   "cache": null,
+   "buffer": "dram_9",
+   "hbm_bank": 1
+  },
+  {
+   "bundle": 10,
+   "instance": "wload7",
+   "port": "a",
+   "bundle_name": "memory10",
+   "width_bits": 512,
+   "direction": "read",
+   "streams": "read",
+   "cache": null,
+   "buffer": "dram_10",
+   "hbm_bank": 2
+  },
+  {
+   "bundle": 11,
+   "instance": "wload8",
+   "port": "a",
+   "bundle_name": "memory11",
+   "width_bits": 512,
+   "direction": "read",
+   "streams": "read",
+   "cache": null,
+   "buffer": "dram_11",
+   "hbm_bank": 3
+  },
+  {
+   "bundle": 12,
+   "instance": "writer",
+   "port": "a",
+   "bundle_name": "memory12",
+   "width_bits": 512,
+   "direction": "write",
+   "streams": "write",
+   "cache": null,
+   "buffer": "dram_12",
+   "hbm_bank": 4
+  }
+ ],
+ "host_buffers": [
+  {
+   "name": "dram_0",
+   "bundle": 0,
+   "direction": "in",
+   "bytes": 1600
+  },
+  {
+   "name": "dram_1",
+   "bundle": 1,
+   "direction": "in",
+   "bytes": 1600
+  },
+  {
+   "name": "dram_2",
+   "bundle": 2,
+   "direction": "in",
+   "bytes": 1600
+  },
+  {
+   "name": "dram_3",
+   "bundle": 3,
+   "direction": "in",
+   "bytes": 1600
+  },
+  {
+   "name": "dram_4",
+   "bundle": 4,
+   "direction": "in",
+   "bytes": 1600
+  },
+  {
+   "name": "dram_5",
+   "bundle": 5,
+   "direction": "in",
+   "bytes": 1600
+  },
+  {
+   "name": "dram_6",
+   "bundle": 6,
+   "direction": "in",
+   "bytes": 1600
+  },
+  {
+   "name": "dram_7",
+   "bundle": 7,
+   "direction": "in",
+   "bytes": 1600
+  },
+  {
+   "name": "dram_8",
+   "bundle": 8,
+   "direction": "in",
+   "bytes": 1600
+  },
+  {
+   "name": "dram_9",
+   "bundle": 9,
+   "direction": "in",
+   "bytes": 1600
+  },
+  {
+   "name": "dram_10",
+   "bundle": 10,
+   "direction": "in",
+   "bytes": 1600
+  },
+  {
+   "name": "dram_11",
+   "bundle": 11,
+   "direction": "in",
+   "bytes": 1600
+  },
+  {
+   "name": "dram_12",
+   "bundle": 12,
+   "direction": "out",
+   "bytes": 2048
+  }
+ ],
+ "topology": {
+  "instances": [
+   [
+    "aload0_0",
+    "v_aload"
+   ],
+   [
+    "aload1_0",
+    "v_aload"
+   ],
+   [
+    "aload2_0",
+    "v_aload"
+   ],
+   [
+    "wload0",
+    "v_wload"
+   ],
+   [
+    "wload1",
+    "v_wload"
+   ],
+   [
+    "wload2",
+    "v_wload"
+   ],
+   [
+    "wload3",
+    "v_wload"
+   ],
+   [
+    "wload4",
+    "v_wload"
+   ],
+   [
+    "wload5",
+    "v_wload"
+   ],
+   [
+    "wload6",
+    "v_wload"
+   ],
+   [
+    "wload7",
+    "v_wload"
+   ],
+   [
+    "wload8",
+    "v_wload"
+   ],
+   [
+    "writer",
+    "v_writer"
+   ],
+   [
+    "merge",
+    "v_merge"
+   ],
+   [
+    "afeed0",
+    "v_afeed0"
+   ],
+   [
+    "afeed1",
+    "v_afeed1"
+   ],
+   [
+    "afeed2",
+    "v_afeed2"
+   ],
+   [
+    "grp0",
+    "v_grp"
+   ],
+   [
+    "grp1",
+    "v_grp"
+   ],
+   [
+    "grp2",
+    "v_grp"
+   ],
+   [
+    "grp3",
+    "v_grp"
+   ],
+   [
+    "grp4",
+    "v_grp"
+   ],
+   [
+    "grp5",
+    "v_grp"
+   ],
+   [
+    "grp6",
+    "v_grp"
+   ],
+   [
+    "grp7",
+    "v_grp"
+   ],
+   [
+    "grp8",
+    "v_grp"
+   ],
+   [
+    "drain0",
+    "v_drain"
+   ],
+   [
+    "drain1",
+    "v_drain"
+   ],
+   [
+    "drain2",
+    "v_drain"
+   ],
+   [
+    "drain3",
+    "v_drain"
+   ],
+   [
+    "drain4",
+    "v_drain"
+   ],
+   [
+    "drain5",
+    "v_drain"
+   ],
+   [
+    "drain6",
+    "v_drain"
+   ],
+   [
+    "drain7",
+    "v_drain"
+   ],
+   [
+    "drain8",
+    "v_drain"
+   ],
+   [
+    "drain9",
+    "v_drain"
+   ],
+   [
+    "drain10",
+    "v_drain"
+   ],
+   [
+    "drain11",
+    "v_drain"
+   ],
+   [
+    "drain12",
+    "v_drain"
+   ],
+   [
+    "drain13",
+    "v_drain"
+   ],
+   [
+    "drain14",
+    "v_drain"
+   ]
+  ],
+  "output_bundle": 12,
+  "control_registers": 3
+ },
+ "mapping": {
+  "levels": [
+   {
+    "name": "DRAM",
+    "factors": {
+     "M": 2
+    },
+    "order": [
+     "M"
+    ]
+   },
+   {
+    "name": "ABuf",
+    "factors": {
+     "S": 2
+    },
+    "order": [
+     "S"
+    ]
+   },
+   {
+    "name": "Acc",
+    "factors": {
+     "P": 3,
+     "Q": 4
+    },
+    "order": [
+     "P",
+     "Q"
+    ]
+   },
+   {
+    "name": "SACols",
+    "factors": {
+     "M": 5
+    },
+    "order": [
+     "M"
+    ]
+   },
+   {
+    "name": "SARows",
+    "factors": {
+     "C": 16,
+     "R": 3,
+     "M": 3
+    },
+    "order": [
+     "C",
+     "R",
+     "M"
+    ]
+   },
+   {
+    "name": "InRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "WRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "OutRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "Compute",
+    "factors": {},
+    "order": []
+   }
+  ]
+ },
+ "predicted": {
+  "cycles": 1183.559,
+  "time_ms": 0.004153,
+  "clock_mhz": 285,
+  "reached_mhz": 330.5,
+  "factorflow_latency": 164.196,
+  "fixed_cycles": 1019.363,
+  "resources": {
+   "lut": 317947,
+   "dsp": 1156,
+   "bram": 285,
+   "bundles": 13,
+   "ff": 418438
+  },
+  "routing": {
+   "lut": 0.6404,
+   "dsp": 0.4687,
+   "bram": 0.3292,
+   "wiring": 0.6062,
+   "crossings": 0.5433
+  },
+  "floorplan": {
+   "assignment": {
+    "aload0_0": 0,
+    "aload1_0": 0,
+    "aload2_0": 0,
+    "wload0": 0,
+    "wload1": 0,
+    "wload2": 0,
+    "wload3": 0,
+    "wload4": 0,
+    "wload5": 0,
+    "wload6": 0,
+    "wload7": 0,
+    "wload8": 0,
+    "writer": 0,
+    "merge": 1,
+    "afeed0": 1,
+    "afeed1": 1,
+    "afeed2": 1,
+    "grp0": 1,
+    "grp1": 1,
+    "grp2": 1,
+    "grp3": 1,
+    "grp4": 1,
+    "grp5": 1,
+    "grp6": 1,
+    "grp7": 1,
+    "grp8": 1,
+    "drain0": 1,
+    "drain1": 1,
+    "drain2": 1,
+    "drain3": 1,
+    "drain4": 1,
+    "drain5": 1,
+    "drain6": 1,
+    "drain7": 1,
+    "drain8": 1,
+    "drain9": 1,
+    "drain10": 1,
+    "drain11": 1,
+    "drain12": 1,
+    "drain13": 1,
+    "drain14": 1
+   }
+  }
+ },
+ "point": {
+  "key": "3g5c/W2/l1/lw1/m1/pw9/stream/vendor/flow/lin/co/zr/wo32/copies/ld/rs/mg3/lr/dw2/fused/np/wd",
+  "params": {
+   "grp_ctrl": "flow",
+   "linear": true,
+   "drain_body": "flow",
+   "grp_coalesce": true,
+   "grp_zero_reset": true,
+   "write_outstanding": 32,
+   "afeed_memory": "copies",
+   "port_loaders": true,
+   "port_streams": true,
+   "m_groups": 3,
+   "link_registers": true,
+   "drains_per_word": 2,
+   "fused_sum": true,
+   "narrow_pixels": true,
+   "weights_on_demand": true,
+   "precision": "fp32",
+   "groups": 3,
+   "cols": 5,
+   "block_W": 2,
+   "line": 1,
+   "wline": 1,
+   "masters_per_afeed": 1,
+   "p_w": 9,
+   "stream_last": true,
+   "pe": "vendor"
+  }
+ },
+ "provenance": {
+  "kind": "test"
+ }
+}
