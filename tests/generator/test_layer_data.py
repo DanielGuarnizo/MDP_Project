@@ -1,0 +1,132 @@
+"""The layer's data: the order of the additions, and where every number lies in the memory."""
+import itertools
+
+import numpy as np
+import pytest
+
+from tests.common import SPECS, spec
+
+from generator import activation_feeder, layer_data, read_spec
+
+SMALL = [n for n in SPECS if np.prod([spec(n)["workload"][k] for k in "MCPQRS"]) < 3e6]
+F = np.float32
+
+
+def _one_output(x, w, m, p, q, pairs, chain):
+    """One output from scalars, in the order the hardware adds."""
+    def tree(v):
+        while len(v) > 1:
+            v = [F(v[i] + v[i + 1]) for i in range(0, len(v) - 1, 2)] + ([v[-1]] if len(v) % 2 else [])
+        return v[0]
+    total = None
+    for j in range(len(pairs[0])):
+        parts = [tree([F(x[16 * c + i, p + r, q + s] * w[m, 16 * c + i, r, s]) for i in range(16)])
+                 for c, r, s in (g[j] for g in pairs)]
+        if chain:
+            v = parts[0]
+            for t in parts[1:]:
+                v = F(v + t)
+        else:
+            v = tree(parts)
+        total = v if total is None else F(total + v)
+    return total
+
+
+def _case(groups, scattered=False):
+    pairs = [(c, r, s) for c in range(2) for r in range(3) for s in range(3)]
+    n = len(pairs) // groups
+    rng = np.random.default_rng(7)
+    return (rng.uniform(-1, 1, (32, 5, 4)).astype(F), rng.uniform(-1, 1, (4, 32, 3, 3)).astype(F),
+            [pairs[g::groups] if scattered else pairs[g * n:(g + 1) * n] for g in range(groups)])
+
+
+@pytest.mark.parametrize("groups, scattered, reduce", [(6, False, "drain"), (3, False, "drain"), (9, True, "drain"), (6, True, "chain")])
+def test_the_output_is_added_in_the_hardwares_order(groups, scattered, reduce):
+    x, w, pairs = _case(groups, scattered)
+    got = layer_data.convolve(x, w, pairs, reduce)
+    want = [[[_one_output(x, w, m, p, q, pairs, reduce == "chain") for q in range(2)] for p in range(3)] for m in range(4)]
+    assert got.tobytes() == np.array(want, F).tobytes()
+
+
+def test_another_order_gives_other_bits():
+    """So an exact simulation proves the order, not only the arithmetic."""
+    x, w, pairs = _case(6)
+    assert layer_data.convolve(x, w, pairs, "drain").tobytes() != layer_data.convolve(x, w, pairs[::-1], "drain").tobytes()
+
+
+@pytest.mark.parametrize("name", SMALL)
+def test_the_layers_output_is_the_convolution_whatever_the_padding(name):
+    d = read_spec.read(spec(name))["data"]
+    bufs, golden, error = layer_data.make(**d)
+    assert error < 1e-3
+    assert layer_data.layer_output(golden, d["layer"], cols=d["cols"] * d["m_groups"], n_mb=d["n_mb"], row_len=d["row_len"], col_positions=d.get("col_positions", 1)).shape \
+        == tuple(d["layer"][k] for k in "MPQ")
+    assert {n: len(b) for n, b in bufs.items()} == {b["name"]: b["bytes"] for b in spec(name)["host_buffers"]}
+
+
+def test_every_writer_gets_its_share_of_the_columns():
+    d = {**read_spec.read(spec(SMALL[0]))["data"], "writers": 1}
+    _, (whole,), _ = layer_data.make(**d)
+    one = np.frombuffer(whole, "<f4").reshape(d["n_mb"], -1, d["cols"], 16)
+    bufs, parts, error = layer_data.make(**{**d, "writers": 2})
+    half = d["cols"] // 2
+    for k, part in enumerate(parts):
+        assert np.array_equal(np.frombuffer(part, "<f4").reshape(d["n_mb"], -1, half, 16), one[:, :, k * half:(k + 1) * half])
+    assert error < 1e-3 and [len(b) for b in list(bufs.values())[-2:]] == [len(p) for p in parts]
+
+
+@pytest.mark.parametrize("share", [2, 4, 8])
+def test_columns_that_share_a_beat_give_parts_of_it(share):
+    """The same outputs, bit for bit, in another order: of a beat, 16/share positions of each of `share` columns."""
+    d = {**read_spec.read(spec("flow_shared_words"))["data"]}
+    layer = {k: d[k] for k in ("layer", "cols", "n_mb", "row_len", "col_positions")}
+    whole, parts = (layer_data.make(**{**d, "share": n})[1] for n in (1, share))
+    assert np.array_equal(layer_data.layer_output(whole, **layer), layer_data.layer_output(parts, share=share, **layer))
+    columns = d["cols"] * d["col_positions"]
+    beats = np.frombuffer(parts[0], "<f4").reshape(d["n_mb"], -1, -(-columns // share) * share, 16 // share)
+    assert columns % 8 and not beats[:, :, columns:].any(), "zeros where the columns don't fill the last beat"
+
+
+@pytest.mark.parametrize("N, P, Q", [(2, 7, 7), (4, 5, 6), (4, 7, 7), (2, 4, 8)])
+def test_the_columns_of_a_channel_share_its_positions(N, P, Q):
+    """Column m * N + n of the memory holds the pairs n, n + N, ... of channel m's sequence, in the bits of the design that
+    has the channel on one column."""
+    pairs = [[(0, 0, 0), (0, 1, 1)], [(1, 0, 1), (1, 1, 0)]]
+    d = dict(layer=dict(M=3, C=32, P=P, Q=Q, R=2, S=2), cols=2, n_mb=2, group_pairs=pairs, masters=1, feeders=1, row_len=Q, flow=True)
+    def run(N):
+        n = -(-P * Q // (2 * N)) * 2 * N
+        _, golden, _ = layer_data.make(**d, rows=-(-n // Q), linear_positions=n, col_positions=N, row_width=Q + 1 + (N > 1) * 3)
+        return n // N, golden, layer_data.layer_output(golden, d["layer"], cols=2, n_mb=2, row_len=Q, col_positions=N)
+    (_, _, one), (n, golden, out) = run(1), run(N)
+    assert out.tobytes() == one.tobytes()
+    beats = np.frombuffer(golden[0], "<f4").reshape(2, -1, 2 * N, 16)
+    for t in range(P * Q):
+        i, k = t // 2 // N * 2 + t % 2, t // 2 % N
+        assert (beats[:, i // 16, k::N, i % 16].reshape(-1)[:3] == one.reshape(3, -1)[:, t]).all()
+
+
+@pytest.mark.parametrize("name", SMALL)
+def test_the_feeders_find_their_pixels_and_weights(name):
+    """Read the buffers the way the hardware does: buf[slot * H * WD + (p + r) * WD + q + s] of an activation feeder,
+    and the weight feeder's beats in the order of the passes, its groups and the columns."""
+    d = read_spec.read(spec(name))["data"]
+    bufs, _, _ = layer_data.make(**d)
+    L, m, H, W = d["layer"], d["masters"], d["rows"] + d["layer"]["R"] - 1, d.get("row_width") or d["row_len"] + d["layer"]["S"] - 1
+    rng = np.random.default_rng(layer_data.SEED)
+    x = rng.uniform(-1, 1, (L["C"], L["P"] + L["R"] - 1, L["Q"] + L["S"] - 1)).astype(F)
+    w = rng.uniform(-1, 1, (L["M"], L["C"], L["R"], L["S"])).astype(F)
+    beats = lambda k: np.frombuffer(bufs[f"dram_{k}"], "<f4").reshape(-1, 16)          # noqa: E731
+    G, K, outs = len(d["group_pairs"]), d["m_groups"], d["cols"] * d["m_groups"]
+    fed = G * K // d["feeders"]
+    for g, pairs in enumerate(d["group_pairs"]):
+        per = [beats(m * g + i) for i in range(m)]
+        buf = np.stack(per, axis=1).reshape(-1, 16)
+        for j, ((slot, r, s), (c, _, _)) in enumerate(zip(activation_feeder.local_pairs([tuple(p) for p in pairs]), pairs)):
+            for p in range(L["P"]):
+                a = slot * H * W + (p + r) * W + s
+                assert np.array_equal(buf[a:a + L["Q"]], x[16 * c:16 * c + 16, p + r, s:s + L["Q"]].T)
+            for mb in range(d["n_mb"]):
+                for k, col in itertools.product(range(K), range(d["cols"])):
+                    out, u = mb * outs + k * d["cols"] + col, g * K + k         # group module u computes output channel out
+                    beat = beats(m * G + u // fed)[((mb * len(pairs) + j) * fed + u % fed) * d["cols"] + col]
+                    assert np.array_equal(beat, w[out, 16 * c:16 * c + 16, r, s] if out < L["M"] else np.zeros(16, F))

@@ -1,0 +1,1279 @@
+{
+ "schema": "ff-arch/1",
+ "family": "row-split-pipe",
+ "board": {
+  "name": "alveo-u55c",
+  "part": "xcu55c-fsvh2892-2L-e"
+ },
+ "workload": {
+  "M": 16,
+  "C": 64,
+  "P": 2,
+  "Q": 56,
+  "R": 3,
+  "S": 3,
+  "N": 1,
+  "Pstride": 1,
+  "Qstride": 1,
+  "Rdilation": 1,
+  "Sdilation": 1
+ },
+ "precision": "fp32",
+ "pe": {
+  "kind": "vendor",
+  "splice": {
+   "grp": 2,
+   "drain": 1
+  }
+ },
+ "clock": {
+  "kernel_mhz": 110,
+  "bambu": {
+   "release": "2024.10",
+   "device": "xcu55c-2Lfsvh2892-VVD",
+   "hls_clock_period_ns": "8.0",
+   "flags": "bambu conv.c --top-fname=top_level --generate-interface=INFER --compiler=I386_CLANG16 --clock-period=8.0 --device-name=xcu55c-2Lfsvh2892-VVD -O3 --range-analysis-mode=skip --disable-function-proxy",
+   "grp_units": "--pipelining=__float -C=__float_mule8m23b_127nih={nmul},__float_adde8m23b_127nih={nadd}",
+   "drain_units": "--pipelining=__float -C=__float_adde8m23b_127nih={adders}"
+  }
+ },
+ "array": {
+  "groups": 4,
+  "cols": 8,
+  "lanes": 16,
+  "macs": 512,
+  "rows_split": {
+   "C": 64,
+   "R": 1,
+   "S": 1
+  },
+  "block_W": 2
+ },
+ "schedule": {
+  "n_pos": 112,
+  "n_mb": 2,
+  "pairs_per_group": 9,
+  "n_pass": 18
+ },
+ "index_map": {
+  "group": "g = (c_g*1 + r_g)*1 + s_g, c_g < 4, r_g < 1, s_g < 1",
+  "pair": "pass j of group g: (ct, rt, st) = unravel(j, (1, 3, 3)), chunk = ct*4 + c_g, r = rt*1 + r_g, s = st*1 + s_g",
+  "lane": "lane i of a group computes input channel 16*chunk + i",
+  "column": "column c of output-channel group mb computes output channel mb*8 + c",
+  "position": "n = p*56 + q; block b = n // 2; output beat k = n // 16"
+ },
+ "modules": [
+  {
+   "kind": "afeed",
+   "count": 4,
+   "instances": [
+    {
+     "name": "afeed0",
+     "group": 0,
+     "module": "afeed",
+     "chunks": [
+      0
+     ],
+     "pairs": [
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       1
+      ],
+      [
+       0,
+       0,
+       2
+      ],
+      [
+       0,
+       1,
+       0
+      ],
+      [
+       0,
+       1,
+       1
+      ],
+      [
+       0,
+       1,
+       2
+      ],
+      [
+       0,
+       2,
+       0
+      ],
+      [
+       0,
+       2,
+       1
+      ],
+      [
+       0,
+       2,
+       2
+      ]
+     ]
+    },
+    {
+     "name": "afeed1",
+     "group": 1,
+     "module": "afeed",
+     "chunks": [
+      1
+     ],
+     "pairs": [
+      [
+       1,
+       0,
+       0
+      ],
+      [
+       1,
+       0,
+       1
+      ],
+      [
+       1,
+       0,
+       2
+      ],
+      [
+       1,
+       1,
+       0
+      ],
+      [
+       1,
+       1,
+       1
+      ],
+      [
+       1,
+       1,
+       2
+      ],
+      [
+       1,
+       2,
+       0
+      ],
+      [
+       1,
+       2,
+       1
+      ],
+      [
+       1,
+       2,
+       2
+      ]
+     ]
+    },
+    {
+     "name": "afeed2",
+     "group": 2,
+     "module": "afeed",
+     "chunks": [
+      2
+     ],
+     "pairs": [
+      [
+       2,
+       0,
+       0
+      ],
+      [
+       2,
+       0,
+       1
+      ],
+      [
+       2,
+       0,
+       2
+      ],
+      [
+       2,
+       1,
+       0
+      ],
+      [
+       2,
+       1,
+       1
+      ],
+      [
+       2,
+       1,
+       2
+      ],
+      [
+       2,
+       2,
+       0
+      ],
+      [
+       2,
+       2,
+       1
+      ],
+      [
+       2,
+       2,
+       2
+      ]
+     ]
+    },
+    {
+     "name": "afeed3",
+     "group": 3,
+     "module": "afeed",
+     "chunks": [
+      3
+     ],
+     "pairs": [
+      [
+       3,
+       0,
+       0
+      ],
+      [
+       3,
+       0,
+       1
+      ],
+      [
+       3,
+       0,
+       2
+      ],
+      [
+       3,
+       1,
+       0
+      ],
+      [
+       3,
+       1,
+       1
+      ],
+      [
+       3,
+       1,
+       2
+      ],
+      [
+       3,
+       2,
+       0
+      ],
+      [
+       3,
+       2,
+       1
+      ],
+      [
+       3,
+       2,
+       2
+      ]
+     ]
+    }
+   ],
+   "variants": [
+    {
+     "module": "afeed",
+     "local_pairs": [
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       1
+      ],
+      [
+       0,
+       0,
+       2
+      ],
+      [
+       0,
+       1,
+       0
+      ],
+      [
+       0,
+       1,
+       1
+      ],
+      [
+       0,
+       1,
+       2
+      ],
+      [
+       0,
+       2,
+       0
+      ],
+      [
+       0,
+       2,
+       1
+      ],
+      [
+       0,
+       2,
+       2
+      ]
+     ]
+    }
+   ],
+   "params": {
+    "P": 2,
+    "Q": 56,
+    "R": 3,
+    "S": 3,
+    "H": 4,
+    "WD": 58,
+    "n_mb": 2,
+    "masters": 1,
+    "line": 32,
+    "K": 4,
+    "pack": 2,
+    "tail_positions": 16,
+    "chunks_per_group": 1,
+    "linear_positions": 112,
+    "zero_reset": true,
+    "lead_words": 56,
+    "pairs_per_iteration": 2,
+    "buffer_copies": 1,
+    "memory": "parity",
+    "line_count": 1
+   }
+  },
+  {
+   "kind": "grp",
+   "count": 4,
+   "instances": [
+    {
+     "name": "grp0",
+     "group": 0
+    },
+    {
+     "name": "grp1",
+     "group": 1
+    },
+    {
+     "name": "grp2",
+     "group": 2
+    },
+    {
+     "name": "grp3",
+     "group": 3
+    }
+   ],
+   "params": {
+    "cols": 8,
+    "lanes": 16,
+    "n_pos": 112,
+    "n_pass": 18,
+    "W": 2,
+    "blocks_per_pass": 56,
+    "multipliers": 128,
+    "adders": 128,
+    "output_beat_bits": 64,
+    "output_beats_per_block": 1,
+    "leading_zero_blocks": 0,
+    "control": "flow",
+    "lut_adders": 24,
+    "coalesce": true,
+    "zero_reset": true,
+    "hold_enable": true,
+    "leading_words": 59,
+    "flush_pairs": 4
+   }
+  },
+  {
+   "kind": "wfeed",
+   "count": 1,
+   "instances": [
+    {
+     "name": "wfeed"
+    }
+   ],
+   "params": {
+    "outputs": 4,
+    "beats_per_pass": 32,
+    "n_pass": 18,
+    "wline": 1
+   }
+  },
+  {
+   "kind": "wpace",
+   "count": 4,
+   "instances": [
+    {
+     "name": "wpace0",
+     "group": 0
+    },
+    {
+     "name": "wpace1",
+     "group": 1
+    },
+    {
+     "name": "wpace2",
+     "group": 2
+    },
+    {
+     "name": "wpace3",
+     "group": 3
+    }
+   ],
+   "params": {
+    "cols": 8,
+    "words_per_pass": 56,
+    "n_pass": 18,
+    "tail_words": 8
+   }
+  },
+  {
+   "kind": "drain",
+   "count": 8,
+   "instances": [
+    {
+     "name": "drain0",
+     "column": 0
+    },
+    {
+     "name": "drain1",
+     "column": 1
+    },
+    {
+     "name": "drain2",
+     "column": 2
+    },
+    {
+     "name": "drain3",
+     "column": 3
+    },
+    {
+     "name": "drain4",
+     "column": 4
+    },
+    {
+     "name": "drain5",
+     "column": 5
+    },
+    {
+     "name": "drain6",
+     "column": 6
+    },
+    {
+     "name": "drain7",
+     "column": 7
+    }
+   ],
+   "params": {
+    "inputs": 4,
+    "adders": 8,
+    "W": 2,
+    "accumulator_word": 2,
+    "input_beat_bits": 64,
+    "input_beats_per_block": 1,
+    "n_pos": 112,
+    "passes_per_group": 9,
+    "n_mb": 2,
+    "skip_beats": 59,
+    "stream_last": true,
+    "output_beats_per_group": 7,
+    "partial": true,
+    "body": "flow",
+    "positions_per_iteration": 2,
+    "flush_words": 3,
+    "zero_reset": true
+   }
+  },
+  {
+   "kind": "merge",
+   "count": 2,
+   "instances": [
+    {
+     "name": "merge0"
+    },
+    {
+     "name": "merge1"
+    }
+   ],
+   "params": {
+    "inputs": 4,
+    "beats": 56
+   }
+  },
+  {
+   "kind": "writer",
+   "count": 2,
+   "instances": [
+    {
+     "name": "writer0"
+    },
+    {
+     "name": "writer1"
+    }
+   ],
+   "params": {
+    "beats": 56,
+    "beats_per_iteration": 8,
+    "cache": "line_count=4 line_size=4 bus_size=512 ways=1 write_policy=wt num_write_outstanding=32"
+   }
+  }
+ ],
+ "fifos": [
+  {
+   "from": "afeed0.o",
+   "to": "grp0.a",
+   "width_bits": 1024,
+   "depth": 32
+  },
+  {
+   "from": "wfeed.o0",
+   "to": "wpace0.w",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "wpace0.o",
+   "to": "grp0.w",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "afeed1.o",
+   "to": "grp1.a",
+   "width_bits": 1024,
+   "depth": 32
+  },
+  {
+   "from": "wfeed.o1",
+   "to": "wpace1.w",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "wpace1.o",
+   "to": "grp1.w",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "afeed2.o",
+   "to": "grp2.a",
+   "width_bits": 1024,
+   "depth": 32
+  },
+  {
+   "from": "wfeed.o2",
+   "to": "wpace2.w",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "wpace2.o",
+   "to": "grp2.w",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "afeed3.o",
+   "to": "grp3.a",
+   "width_bits": 1024,
+   "depth": 32
+  },
+  {
+   "from": "wfeed.o3",
+   "to": "wpace3.w",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "wpace3.o",
+   "to": "grp3.w",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "grp0.o0",
+   "to": "drain0.s0",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp1.o0",
+   "to": "drain0.s1",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp2.o0",
+   "to": "drain0.s2",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp3.o0",
+   "to": "drain0.s3",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "drain0.sout",
+   "to": "merge0.i0",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "grp0.o1",
+   "to": "drain1.s0",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp1.o1",
+   "to": "drain1.s1",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp2.o1",
+   "to": "drain1.s2",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp3.o1",
+   "to": "drain1.s3",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "drain1.sout",
+   "to": "merge0.i1",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "grp0.o2",
+   "to": "drain2.s0",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp1.o2",
+   "to": "drain2.s1",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp2.o2",
+   "to": "drain2.s2",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp3.o2",
+   "to": "drain2.s3",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "drain2.sout",
+   "to": "merge0.i2",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "grp0.o3",
+   "to": "drain3.s0",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp1.o3",
+   "to": "drain3.s1",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp2.o3",
+   "to": "drain3.s2",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp3.o3",
+   "to": "drain3.s3",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "drain3.sout",
+   "to": "merge0.i3",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "grp0.o4",
+   "to": "drain4.s0",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp1.o4",
+   "to": "drain4.s1",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp2.o4",
+   "to": "drain4.s2",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp3.o4",
+   "to": "drain4.s3",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "drain4.sout",
+   "to": "merge1.i0",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "grp0.o5",
+   "to": "drain5.s0",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp1.o5",
+   "to": "drain5.s1",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp2.o5",
+   "to": "drain5.s2",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp3.o5",
+   "to": "drain5.s3",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "drain5.sout",
+   "to": "merge1.i1",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "grp0.o6",
+   "to": "drain6.s0",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp1.o6",
+   "to": "drain6.s1",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp2.o6",
+   "to": "drain6.s2",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp3.o6",
+   "to": "drain6.s3",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "drain6.sout",
+   "to": "merge1.i2",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "grp0.o7",
+   "to": "drain7.s0",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp1.o7",
+   "to": "drain7.s1",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp2.o7",
+   "to": "drain7.s2",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "grp3.o7",
+   "to": "drain7.s3",
+   "width_bits": 64,
+   "depth": 32
+  },
+  {
+   "from": "drain7.sout",
+   "to": "merge1.i3",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "merge0.o",
+   "to": "writer0.i0",
+   "width_bits": 512,
+   "depth": 32
+  },
+  {
+   "from": "merge1.o",
+   "to": "writer1.i0",
+   "width_bits": 512,
+   "depth": 32
+  }
+ ],
+ "axi": [
+  {
+   "bundle": 0,
+   "instance": "afeed0",
+   "port": "d0",
+   "bundle_name": "gmem0",
+   "width_bits": 512,
+   "direction": "read",
+   "cache": "line_count=1 line_size=32 bus_size=512 ways=1",
+   "buffer": "dram_0",
+   "hbm_bank": 0
+  },
+  {
+   "bundle": 1,
+   "instance": "afeed1",
+   "port": "d0",
+   "bundle_name": "gmem0",
+   "width_bits": 512,
+   "direction": "read",
+   "cache": "line_count=1 line_size=32 bus_size=512 ways=1",
+   "buffer": "dram_1",
+   "hbm_bank": 1
+  },
+  {
+   "bundle": 2,
+   "instance": "afeed2",
+   "port": "d0",
+   "bundle_name": "gmem0",
+   "width_bits": 512,
+   "direction": "read",
+   "cache": "line_count=1 line_size=32 bus_size=512 ways=1",
+   "buffer": "dram_2",
+   "hbm_bank": 2
+  },
+  {
+   "bundle": 3,
+   "instance": "afeed3",
+   "port": "d0",
+   "bundle_name": "gmem0",
+   "width_bits": 512,
+   "direction": "read",
+   "cache": "line_count=1 line_size=32 bus_size=512 ways=1",
+   "buffer": "dram_3",
+   "hbm_bank": 3
+  },
+  {
+   "bundle": 4,
+   "instance": "wfeed",
+   "port": "dw",
+   "bundle_name": "gmemw",
+   "width_bits": 512,
+   "direction": "read",
+   "cache": null,
+   "buffer": "dram_4",
+   "hbm_bank": 4
+  },
+  {
+   "bundle": 5,
+   "instance": "writer0",
+   "port": "dout",
+   "bundle_name": "gmemo",
+   "width_bits": 512,
+   "direction": "write",
+   "cache": "line_count=4 line_size=4 bus_size=512 ways=1 write_policy=wt num_write_outstanding=32",
+   "buffer": "dram_5",
+   "hbm_bank": 5
+  },
+  {
+   "bundle": 6,
+   "instance": "writer1",
+   "port": "dout",
+   "bundle_name": "gmemo",
+   "width_bits": 512,
+   "direction": "write",
+   "cache": "line_count=4 line_size=4 bus_size=512 ways=1 write_policy=wt num_write_outstanding=32",
+   "buffer": "dram_6",
+   "hbm_bank": 6
+  }
+ ],
+ "host_buffers": [
+  {
+   "name": "dram_0",
+   "bundle": 0,
+   "direction": "in",
+   "bytes": 14848
+  },
+  {
+   "name": "dram_1",
+   "bundle": 1,
+   "direction": "in",
+   "bytes": 14848
+  },
+  {
+   "name": "dram_2",
+   "bundle": 2,
+   "direction": "in",
+   "bytes": 14848
+  },
+  {
+   "name": "dram_3",
+   "bundle": 3,
+   "direction": "in",
+   "bytes": 14848
+  },
+  {
+   "name": "dram_4",
+   "bundle": 4,
+   "direction": "in",
+   "bytes": 36864
+  },
+  {
+   "name": "dram_5",
+   "bundle": 5,
+   "direction": "out",
+   "bytes": 3584
+  },
+  {
+   "name": "dram_6",
+   "bundle": 6,
+   "direction": "out",
+   "bytes": 3584
+  }
+ ],
+ "topology": {
+  "instances": [
+   [
+    "afeed0",
+    "v_afeed"
+   ],
+   [
+    "afeed1",
+    "v_afeed"
+   ],
+   [
+    "afeed2",
+    "v_afeed"
+   ],
+   [
+    "afeed3",
+    "v_afeed"
+   ],
+   [
+    "wfeed",
+    "v_wfeed"
+   ],
+   [
+    "writer0",
+    "v_writer"
+   ],
+   [
+    "writer1",
+    "v_writer"
+   ],
+   [
+    "merge0",
+    "v_merge"
+   ],
+   [
+    "merge1",
+    "v_merge"
+   ],
+   [
+    "wpace0",
+    "v_wpace"
+   ],
+   [
+    "grp0",
+    "v_grp"
+   ],
+   [
+    "wpace1",
+    "v_wpace"
+   ],
+   [
+    "grp1",
+    "v_grp"
+   ],
+   [
+    "wpace2",
+    "v_wpace"
+   ],
+   [
+    "grp2",
+    "v_grp"
+   ],
+   [
+    "wpace3",
+    "v_wpace"
+   ],
+   [
+    "grp3",
+    "v_grp"
+   ],
+   [
+    "drain0",
+    "v_drain"
+   ],
+   [
+    "drain1",
+    "v_drain"
+   ],
+   [
+    "drain2",
+    "v_drain"
+   ],
+   [
+    "drain3",
+    "v_drain"
+   ],
+   [
+    "drain4",
+    "v_drain"
+   ],
+   [
+    "drain5",
+    "v_drain"
+   ],
+   [
+    "drain6",
+    "v_drain"
+   ],
+   [
+    "drain7",
+    "v_drain"
+   ]
+  ],
+  "output_bundle": 5
+ },
+ "mapping": {
+  "levels": [
+   {
+    "name": "DRAM",
+    "factors": {
+     "M": 2
+    },
+    "order": [
+     "M"
+    ]
+   },
+   {
+    "name": "ABuf",
+    "factors": {
+     "R": 3,
+     "S": 3
+    },
+    "order": [
+     "R",
+     "S"
+    ]
+   },
+   {
+    "name": "Acc",
+    "factors": {
+     "P": 2,
+     "Q": 56
+    },
+    "order": [
+     "P",
+     "Q"
+    ]
+   },
+   {
+    "name": "SACols",
+    "factors": {
+     "M": 8
+    },
+    "order": [
+     "M"
+    ]
+   },
+   {
+    "name": "SARows",
+    "factors": {
+     "C": 64
+    },
+    "order": [
+     "C"
+    ]
+   },
+   {
+    "name": "InRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "WRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "OutRegister",
+    "factors": {},
+    "order": []
+   },
+   {
+    "name": "Compute",
+    "factors": {},
+    "order": []
+   }
+  ]
+ },
+ "predicted": {
+  "cycles": 29148.36,
+  "time_ms": 0.264985,
+  "clock_mhz": 110,
+  "reached_mhz": 120.9,
+  "factorflow_latency": 17847.36,
+  "fixed_cycles": 11301.0,
+  "resources": {
+   "lut": 380962,
+   "dsp": 1924,
+   "bram": 314,
+   "bundles": 7,
+   "ff": 477930
+  },
+  "routing": {
+   "lut": 0.3745,
+   "dsp": 0.3111,
+   "bram": 0.2589,
+   "wiring": 0.317,
+   "crossings": 0.4166
+  },
+  "floorplan": {
+   "assignment": {
+    "afeed0": 0,
+    "afeed1": 0,
+    "afeed2": 1,
+    "afeed3": 2,
+    "wfeed": 0,
+    "writer0": 0,
+    "writer1": 0,
+    "merge0": 1,
+    "merge1": 1,
+    "wpace0": 0,
+    "grp0": 0,
+    "wpace1": 0,
+    "grp1": 0,
+    "wpace2": 1,
+    "grp2": 1,
+    "wpace3": 2,
+    "grp3": 2,
+    "drain0": 1,
+    "drain1": 1,
+    "drain2": 1,
+    "drain3": 1,
+    "drain4": 1,
+    "drain5": 1,
+    "drain6": 1,
+    "drain7": 1
+   }
+  }
+ },
+ "point": {
+  "key": "4g8c/W2/l32/lw1/m1/pw1/stream/vendor/flow/lin/co/la3/zr/po2/wo32/parity",
+  "params": {
+   "precision": "fp32",
+   "groups": 4,
+   "cols": 8,
+   "block_W": 2,
+   "line": 32,
+   "afeed_memory": "parity",
+   "wline": 1,
+   "masters_per_afeed": 1,
+   "p_w": 1,
+   "stream_last": true,
+   "pe": "vendor",
+   "grp_ctrl": "flow",
+   "linear": true,
+   "drain_body": "flow",
+   "grp_coalesce": true,
+   "grp_zero_reset": true,
+   "grp_lut_adders": 3,
+   "p_out": 2,
+   "write_outstanding": 32
+  }
+ },
+ "provenance": {
+  "tool": "FactorFlow",
+  "kind": "choice",
+  "request": {
+   "workload": {
+    "M": 64,
+    "C": 64,
+    "P": 56,
+    "Q": 56,
+    "R": 3,
+    "S": 3
+   },
+   "precision": "fp32",
+   "board": "alveo-u55c"
+  },
+  "objective": "time x share",
+  "equal_within": 0.05,
+  "among_equals": "balanced",
+  "budget": {
+   "lut": 1238496,
+   "ff": 2476992,
+   "dsp": 8572,
+   "bram": 1915,
+   "uram": 912,
+   "bundles": 32
+  },
+  "searched": {
+   "legal_points": 205475424,
+   "designs_equal_to_the_best": 125
+  },
+  "check": {
+   "of": "M=64 C=64 P=56 Q=56 R=3 S=3",
+   "rule": "the smallest layer on which every module is built as for the full one, with P, C and M at full size where the simulation stays within 2 hours (reduced: M, P; 13,439 cycles, about 2.2 hours in xsim); no smaller layer checks the same accelerator"
+  }
+ }
+}
