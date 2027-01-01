@@ -12,7 +12,7 @@ from targets.rowsplit import floorplan
 from targets.rowsplit import flow as F
 from targets.rowsplit import hardware as HW
 from targets.rowsplit import target as T
-from targets.rowsplit.hardware import link_words, positions
+from targets.rowsplit.hardware import knob, link_words, positions, strip
 from tests.results.builds import weight_copies_lut
 
 
@@ -26,6 +26,8 @@ BASE = dict(precision="fp32", groups=4, cols=8, block_W=16, line=1, wline=1, mas
             pe="vendor")
 FLOW = dict(BASE, groups=8, cols=7, block_W=2, wline=8, p_w=8, wline_count=1, stream_last=True, grp_ctrl="flow", linear=True,
             drain_body="flow", grp_coalesce=True, grp_zero_reset=True, grp_lut_adders=9)
+ONE_STATE = dict(BASE, grp_ctrl="flow", drain_body="flow", grp_coalesce=True, grp_zero_reset=True, block_W=2, linear=True, stream_last=True, masters_per_afeed=1, fused_sum=True,
+                 port_loaders=True, port_streams=True, weights_on_demand=True, one_state=True, one_state_ports=True, drains_per_word=8)
 
 
 def core(p, wl):
@@ -210,7 +212,7 @@ def test_the_gap_after_a_row_makes_the_turn_of_a_word_smaller():
     assert (HW.row_gap(p, L64), HW.turns(p, L64)) == (6, 3)
     lut, _, bram, ff = K.module_sizes(p, L64)["afeed"]
     assert bram == 116 and lut == pytest.approx(10_864, rel=0.02) and ff == pytest.approx(12_732, rel=0.05)
-    assert K._afeed(p, 58 * 58, 8)[0] - 122 - 2_378 == pytest.approx(17_067, rel=0.02)
+    assert K._afeed(p, L64, 58 * 58, 8)[0] - 122 - 2_378 == pytest.approx(17_067, rel=0.02)
     assert HW.row_gap(dict(p, col_positions=2, cols=8), L64) == 0                    # 3 turns of 4 places save no level
 
 
@@ -309,6 +311,80 @@ def test_a_weight_feeder_whose_port_is_a_stream(shape, measured):
     fifos = K.fifo_lut(K.REQUEST_BITS) + K.fifo_lut(512), 2 * K.FIFO_FF
     assert (dsp, bram) == (0, 0) and ff - fifos[1] == pytest.approx(measured[1] + REQUESTS[1], abs=8)
     assert lut - fifos[0] == pytest.approx(measured[0] + REQUESTS[0], abs=20 if shape != (2, 8) else 240)
+
+
+# activation feeders of one state with their memories, each routed alone for 2.9 ns (2026-12-31; the registers that the test puts around them don't count):
+# (layer, tiles, split, groups, taps, lanes): (LUT, registers, block RAM, ns)
+ONE_STATE_FEEDERS = {
+    ((16, 64, 56, 56, 1, 1), 28, "", 1, 1, 16): (251, 767, 14.5, 2.261),
+    ((16, 64, 56, 56, 3, 3), 1, "1x3x3", 9, 9, 16): (2_240, 2_906, 216, 2.829), ((16, 32, 56, 56, 3, 3), 14, "1x3x1", 3, 3, 16): (1_903, 2_891, 22.5, 2.071),
+    ((16, 16, 224, 224, 3, 3), 32, "1x3x3", 9, 9, 16): (1_900, 2_884, 85.5, 2.611), ((16, 128, 7, 7, 3, 3), 1, "1x3x1", 3, 3, 16): (2_069, 2_794, 22.5, 2.399),
+    ((16, 32, 28, 28, 5, 5), 1, "1x5x5", 25, 25, 16): (4_323, 3_808, 37.5, 2.630), ((16, 48, 32, 32, 7, 7), 2, "1x7x1", 7, 7, 16): (5_948, 5_068, 101.5, 2.706),
+    ((16, 16, 224, 224, 3, 3), 112, "1x3x3", 9, 9, 16): (1_895, 2_855, 22.5, 2.495), ((16, 3, 224, 224, 3, 3), 112, "1x3x3", 2, 9, 14): (879, 857, 4.5, 2.667),
+    ((16, 8, 56, 56, 3, 3), 14, "1x3x1", 2, 3, 12): (1_275, 1_620, 12, 2.353), ((16, 1, 28, 28, 5, 5), 7, "1x5x1", 1, 5, 5): (858, 510, 2.5, 2.221),
+    # with several rows of the output at once, and with memories that take several pixels in a cycle
+    ((16, 1, 224, 224, 3, 3), 1, "1x3x3", 1, 9, 9, 8, 1): (2_139, 2_103, 75, 2.231), ((16, 1, 28, 28, 5, 5), 1, "1x5x5", 2, 25, 13, 2, 1): (1_166, 1_580, 45, 2.210),
+    ((16, 16, 256, 256, 3, 3), 128, "1x3x3", 9, 9, 16, 2, 2): (3_411, 6_494, 58, 2.357), ((16, 16, 388, 388, 1, 1), 97, "", 1, 1, 16, 4, 4): (2_371, 6_499, 114, 2.458),
+    ((16, 16, 28, 28, 5, 5), 1, "", 1, 1, 16): (108, 610, 14.5, 2.402), ((16, 3, 28, 28, 5, 5), 1, "", 1, 1, 3): (408, 200, 3, 2.480), ((16, 1, 28, 28, 5, 5), 1, "", 1, 1, 1): (418, 137, 1, 2.355),
+    # with several positions side by side, whose pixels are turned in the last one
+    ((16, 1, 28, 28, 5, 5), 1, "1x5x5", 2, 25, 13, 1, 1, 4): (2_100, 2_452, 37.5, 2.543),
+    ((16, 1, 224, 224, 3, 6), 1, "1x3x2", 1, 6, 6, 1, 2, 8): (3_063, 4_651, 85.5, 2.565)}
+
+
+@pytest.mark.parametrize("shape, measured", ONE_STATE_FEEDERS.items(), ids=str)
+def test_an_activation_feeder_of_one_state(shape, measured):
+    layer, tiles, split, groups, taps, lanes, *more = shape
+    p = dict(ONE_STATE, groups=groups, tiles=tiles, taps_per_afeed=taps, lanes=lanes, split=split, **dict(zip(("out_rows", "wide_store", "out_columns"), more)))
+    chunks = 2 if layer[1] == 8 else -(-layer[1] // 16)             # that one was built for two chunks of 8 channels
+    lut, dsp, bram, ff = K.feeder_size(p, strip(p, L(*layer)), chunks)
+    lut *= 1 - K.PAIRED_LUT if K.in_rows(p) else 1
+    few = more and layer[1] < 16                                    # pixels of 32 and 96 bits: the law counts up to 560 LUTs too many
+    assert dsp == 0 and lut == pytest.approx(measured[0], rel=0.14, abs=560 if few else 90) and bram == pytest.approx(measured[2], abs=1.5)
+    assert ff == pytest.approx(measured[1], rel=0.08 if more else 0.035, abs=105) and measured[3] <= K.MEMORY_NS, "up to MEMORY_BLOCKS no feeder is slower than this"
+
+
+# feeders in a wrapper that Vivado may dissolve, as it does in a kernel (2027-01-01): it then drops the gates of constants and pairs the choices between two words, two in a LUT, which
+# it leaves apart in those above: (layer, tiles, split, groups, taps, lanes, rows, wide_store, positions side by side): (LUT, registers, block RAM, ns)
+FEEDERS_AS_IN_A_KERNEL = {
+    ((16, 64, 28, 28, 2, 2), 2, "1x2x2", 4, 4, 16, 1, 0, 1): (938, 1_915, 57, 2.634), ((16, 32, 56, 56, 3, 3), 7, "1x1x3", 3, 3, 16, 2, 0, 1): (853, 1_905, 57, 2.621), ((16, 32, 128, 128, 1, 1), 4, "", 1, 1, 16, 1, 8, 4): (1_341, 6_669, 228, 2.829),
+    ((16, 1, 224, 224, 3, 3), 1, "1x3x3", 1, 9, 9, 7, 4, 8): (9_933, 7_281, 256.5, 2.716), ((16, 16, 56, 56, 3, 3), 4, "1x3x3", 9, 9, 16, 1, 2, 2): (3_634, 4_416, 45, 2.454),
+    ((16, 16, 256, 256, 3, 3), 64, "1x3x3", 9, 9, 16, 4, 4, 1): (8_942, 8_718, 171, 2.548), ((16, 16, 388, 388, 1, 1), 97, "", 1, 1, 16, 4, 4, 1): (2_449, 6_438, 114, 2.479),
+    ((16, 16, 256, 256, 3, 3), 128, "1x3x3", 9, 9, 16, 2, 2, 1): (3_406, 5_468, 58, 2.580), ((16, 16, 56, 56, 3, 3), 4, "1x3x1", 3, 3, 16, 1, 2, 2): (5_085, 7_552, 45, 2.500),
+    ((16, 3, 224, 224, 3, 3), 28, "", 1, 1, 3, 2, 2, 4): (1_908, 3_400, 22, 2.354), ((16, 32, 256, 256, 3, 3), 32, "1x1x3", 3, 3, 16, 2, 4, 4): (3_017, 6_718, 228, 2.805),
+    # ... that take 3, 6 and 15 pixels at once
+    ((16, 16, 258, 256, 3, 3), 43, "1x1x3", 3, 3, 16, 6, 3, 1): (6_704, 8_170, 129, 2.586),
+    ((16, 32, 256, 256, 3, 3), 32, "1x3x3", 9, 9, 16, 2, 6, 2): (7_563, 11_900, 172, 2.401), ((16, 3, 224, 224, 3, 3), 28, "1x3x3", 2, 9, 14, 4, 3, 1): (3_657, 3_033, 120, 2.349),
+    # ... and the five of a memory word at once
+    ((16, 3, 32, 32, 3, 3), 4, "1x3x3", 2, 9, 14, 2, 1, 1): (1_198, 1_466, 28, 2.026), ((16, 3, 224, 224, 3, 3), 56, "1x3x3", 2, 9, 14, 2, 2, 2): (2_285, 2_817, 54, 2.082),
+    ((16, 3, 224, 224, 3, 3), 112, "1x3x3", 2, 9, 14, 1, 1, 1): (1_175, 1_321, 21, 2.054)}
+
+
+@pytest.mark.parametrize("shape, measured", FEEDERS_AS_IN_A_KERNEL.items(), ids=str)
+def test_an_activation_feeder_as_in_a_kernel(shape, measured):
+    """The law counts up to two fifths of the registers too many: some go into the block RAM."""
+    layer, tiles, split, groups, taps, lanes, rows, wide, beside = shape
+    p = dict(ONE_STATE, groups=groups, tiles=tiles, taps_per_afeed=taps, lanes=lanes, split=split, out_rows=rows, wide_store=wide, out_columns=beside)
+    lut, dsp, bram, ff = K.feeder_size(p, strip(p, L(*layer)), -(-layer[1] // 16))
+    assert dsp == 0 and lut * (1 - K.PAIRED_LUT) == pytest.approx(measured[0], rel=0.07 if (rows, wide) not in ((2, 4), (6, 3)) else 0.2, abs=160) and bram == pytest.approx(measured[2], abs=1.5)
+    assert 0.92 < ff / measured[1] < 1.4 and measured[3] <= K.MEMORY_NS
+
+
+def test_a_large_memory_of_an_activation_feeder_limits_the_clock():
+    """Memories of 512 bits alone, routed for 2.9 ns: (blocks, ns)."""
+    p = dict(ONE_STATE, cols=2, link_registers=True)
+    for blocks, ns in ((129, 2.787), (186, 2.829), (285, 3.019), (713, 4.327)):
+        slowest = max(x for x, _ in K.longest_paths(p, blocks))
+        assert slowest == pytest.approx(ns, rel=0.01) if blocks > K.MEMORY_BLOCKS else ns <= K.MEMORY_NS and slowest == K.longest_paths(p)[0][0]
+
+
+# compute groups of one state alone after opt_design, with the registers that keep their weights (2026-12-31): {(columns, lanes): (LUT, registers)}
+ONE_STATE_GROUPS = {(4, 3): (1_848, 2_346), (4, 9): (4_697, 5_642), (4, 14): (7_330, 8_381), (4, 16): (8_546, 9_604), (12, 9): (13_397, 15_511), (12, 14): (20_567, 23_678)}
+
+
+@pytest.mark.parametrize("shape, measured", ONE_STATE_GROUPS.items(), ids=str)
+def test_a_group_of_one_state(shape, measured):
+    lut, _, _, ff = K.group_size(dict(ONE_STATE, cols=shape[0], lanes=shape[1]))
+    assert lut * (1 - K.PAIRED_LUT) == pytest.approx(measured[0], rel=0.06) and ff == pytest.approx(measured[1], rel=0.055)
 
 
 # whole flow kernels after their synthesis: what differs from FLOW, the layer, (LUT, registers)
@@ -428,6 +504,59 @@ def test_kernels_of_one_state(name):
     spec = json.loads((pathlib.Path(__file__).parents[1] / "generator" / "specs" / f"{name}.json").read_text())
     for latency, measured in ONE_STATE_KERNELS[name].items():
         assert T.simulated_cycles(spec["point"]["params"], spec["workload"], latency) == pytest.approx(measured, abs=32)
+
+# small designs drawn at random from those with several taps a feeder, tiles, fewer lanes and any number of input channels, every output exact in Verilator and in xsim (2026-12-31):
+# (M, C, P, Q, R, S), what the design has besides ONE_STATE, cycles at a memory latency of 21, of all its strips. At 100 each strip takes 158 more, twice the difference: the first input,
+# and the last output
+RANDOM_DESIGNS = [
+    ((4, 16, 9, 8, 2, 3), dict(groups=2, cols=1, p_w=8, write_outstanding=32, m_groups=4, drains_per_word=4, tiles=2, taps_per_afeed=2), 337),
+    ((4, 32, 15, 17, 2, 1), dict(cols=3, p_w=2, write_outstanding=32, link_registers=True, fused_lut_lanes=16, narrow_links=True, taps_per_afeed=2), 636),
+    ((6, 48, 10, 13, 5, 2), dict(groups=2, cols=3, p_w=2, write_outstanding=32, m_groups=2, drains_per_word=2, narrow_links=True, shared_ports=True, tiles=4), 2569),
+    ((32, 32, 8, 6, 5, 2), dict(groups=5, cols=3, p_w=5, write_outstanding=32, drains_per_word=2, shared_ports=True, tiles=2, taps_per_afeed=5), 2270),
+    ((6, 16, 11, 9, 2, 2), dict(groups=2, cols=2, p_w=2, p_out=8, write_outstanding=32, m_groups=4, link_registers=True, drains_per_word=4, shared_ports=True, taps_per_afeed=2), 333),
+    ((6, 48, 2, 16, 5, 2), dict(groups=3, cols=2, p_w=9, write_outstanding=32, m_groups=3, link_registers=True, fused_lut_lanes=8, narrow_links=True, tiles=2), 417),
+    ((16, 96, 10, 17, 5, 2), dict(cols=6, p_w=2, p_out=2, write_outstanding=32, fused_lut_lanes=8, narrow_links=True, tiles=10, taps_per_afeed=2), 9110),
+    ((32, 16, 15, 7, 5, 3), dict(groups=1, cols=1, p_w=2, write_outstanding=32, m_groups=6, link_registers=True, fused_lut_lanes=16, narrow_links=True, shared_ports=True, tiles=3), 9919),
+    ((4, 16, 4, 5, 1, 2), dict(groups=2, cols=1, p_w=2, p_out=2, write_outstanding=32, m_groups=4, link_registers=True, fused_lut_lanes=16, taps_per_afeed=2), 115),
+    ((6, 16, 15, 8, 2, 3), dict(groups=3, cols=2, p_w=3, p_out=2, write_outstanding=32, m_groups=2, link_registers=True, drains_per_word=4, shared_ports=True, tiles=4, taps_per_afeed=3), 766),
+    ((6, 32, 4, 17, 5, 1), dict(groups=5, cols=4, p_w=5, p_out=4, write_outstanding=32, narrow_links=True, tiles=2, taps_per_afeed=5), 493),
+    ((6, 64, 2, 6, 2, 2), dict(groups=8, cols=3, write_outstanding=32, split='4x1x2', link_registers=True, narrow_links=True), 195),
+    ((6, 32, 2, 6, 5, 2), dict(cols=3, p_out=2, write_outstanding=32, m_groups=2, fused_lut_lanes=8, taps_per_afeed=2), 206),
+    ((16, 1, 2, 18, 1, 2), dict(groups=1, cols=1, p_w=7, write_outstanding=32, m_groups=7, lanes=2, link_registers=True, narrow_links=True, shared_ports=True), 306),
+    ((4, 15, 10, 4, 3, 2), dict(groups=2, cols=4, p_w=2, p_out=2, write_outstanding=32, lanes=15, drains_per_word=4, narrow_links=True, shared_ports=True, tiles=2), 247),
+    ((4, 6, 15, 9, 2, 5), dict(groups=2, cols=4, p_out=4, write_outstanding=32, split='1x1x5', lanes=15, link_registers=True, fused_lut_lanes=8, shared_ports=True, tiles=4, taps_per_afeed=5), 517),
+    ((4, 40, 4, 6, 1, 3), dict(groups=8, cols=2, p_w=8, write_outstanding=32, split='4x1x3', lanes=15, link_registers=True, drains_per_word=4, fused_lut_lanes=16, narrow_links=True, tiles=2, taps_per_afeed=3), 157),
+    ((8, 3, 14, 12, 7, 2), dict(groups=3, cols=2, p_w=9, write_outstanding=32, m_groups=3, split='1x7x2', lanes=14, drains_per_word=4, fused_lut_lanes=16, tiles=7, taps_per_afeed=14), 523),
+    ((16, 2, 13, 6, 5, 5), dict(groups=1, cols=1, write_outstanding=32, m_groups=7, split='1x1x5', lanes=10, fused_lut_lanes=8, shared_ports=True, tiles=4, taps_per_afeed=5), 2490),
+    ((4, 1, 6, 13, 1, 5), dict(groups=1, cols=1, p_w=4, p_out=8, write_outstanding=32, m_groups=4, split='1x1x5', lanes=5, link_registers=True, narrow_links=True, shared_ports=True, taps_per_afeed=5, out_rows=2), 214),
+    ((12, 8, 13, 8, 3, 1), dict(groups=2, cols=1, p_out=4, write_outstanding=32, m_groups=2, split='1x3x1', lanes=12, fused_lut_lanes=16, narrow_links=True, shared_ports=True, strips=3, taps_per_afeed=3, out_rows=2), 804),
+    ((4, 7, 5, 7, 7, 3), dict(groups=2, cols=2, p_w=4, p_out=4, write_outstanding=32, m_groups=2, split='1x1x3', lanes=11, link_registers=True, narrow_links=True, taps_per_afeed=3, out_rows=2, wide_store=2), 302),
+    ((4, 8, 3, 18, 1, 3), dict(groups=1, cols=2, p_w=2, p_out=2, write_outstanding=32, m_groups=2, lanes=8, drains_per_word=4, fused_lut_lanes=8, narrow_links=True, shared_ports=True, out_rows=2, wide_store=2), 201),
+    ((4, 4, 7, 7, 2, 3), dict(groups=1, cols=2, write_outstanding=32, split='1x2x1', lanes=8, link_registers=True, narrow_links=True, shared_ports=True, strips=2, taps_per_afeed=2, out_rows=3, wide_store=2), 370),
+    ((8, 5, 7, 18, 3, 2), dict(groups=2, cols=4, p_w=2, p_out=4, write_outstanding=32, lanes=5, link_registers=True, fused_lut_lanes=8, strips=3, out_rows=3, wide_store=8), 603),
+    ((24, 16, 6, 13, 3, 1), dict(groups=3, cols=2, p_w=4, p_out=2, write_outstanding=32, m_groups=4, link_registers=True, drains_per_word=4, tiles=2, taps_per_afeed=3, wide_store=2), 347),
+    ((8, 16, 13, 11, 1, 1), dict(groups=1, cols=4, p_w=2, p_out=4, write_outstanding=32, m_groups=2, fused_lut_lanes=8, narrow_links=True, strips=3, out_rows=2, wide_store=4), 414),
+    ((16, 8, 9, 9, 1, 2), dict(groups=1, write_outstanding=32, split='1x1x2', fused_lut_lanes=8, strips=3, taps_per_afeed=2, out_rows=3, wide_store=1), 366),
+    ((4, 8, 4, 11, 5, 1), dict(groups=1, cols=1, write_outstanding=32, m_groups=4, lanes=8, link_registers=True, drains_per_word=4, fused_lut_lanes=8, shared_ports=True, tiles=2, out_rows=2), 253),
+    ((4, 6, 3, 18, 5, 1), dict(groups=2, cols=1, p_out=2, write_outstanding=32, m_groups=2, split='1x5x1', lanes=15, strips=2, taps_per_afeed=5, out_rows=2, wide_store=2), 280),
+    ((6, 1, 5, 17, 5, 5), dict(groups=1, cols=1, p_w=5, write_outstanding=32, m_groups=5, split='1x1x5', lanes=5, link_registers=True, fused_lut_lanes=8, narrow_links=True, tiles=5, taps_per_afeed=5, wide_store=1), 1388),
+    ((8, 5, 12, 5, 1, 5), dict(groups=2, cols=3, p_out=2, write_outstanding=32, m_groups=2, split='1x1x5', lanes=13, link_registers=True, drains_per_word=4, fused_lut_lanes=8, tiles=2, taps_per_afeed=5, out_rows=2, wide_store=4), 219),
+    ((4, 2, 20, 9, 1, 3), dict(groups=3, cols=4, p_out=2, write_outstanding=32, lanes=2, link_registers=True, out_rows=2, tiles=4, p_w=3, shared_ports=True), 371),
+    ((6, 4, 16, 14, 1, 2), dict(groups=1, cols=3, write_outstanding=32, m_groups=2, split='1x1x2', lanes=8, link_registers=True, taps_per_afeed=2, out_rows=3, tiles=6, p_w=2, shared_ports=True, narrow_links=True), 370),
+    ((4, 8, 20, 16, 1, 2), dict(groups=1, cols=4, write_outstanding=32, split='1x1x2', link_registers=True, taps_per_afeed=2, out_rows=3, tiles=7, shared_ports=True, narrow_links=True), 458)]
+
+
+# the small layer that checks a whole kernel, of two designs that FactorFlow chose: there the weights take longer than the positions of a pass
+CHECKS = [((48, 48, 1, 32, 7, 7), dict(groups=3, cols=12, p_out=2, write_outstanding=32, m_groups=4, link_registers=True, narrow_links=True), 7_416),
+          ((256, 32, 2, 14, 3, 3), dict(groups=3, cols=13, p_w=3, write_outstanding=32, m_groups=4, link_registers=True, drains_per_word=4, shared_ports=True), 1_915)]
+
+
+@pytest.mark.parametrize("layer, more, measured", RANDOM_DESIGNS + CHECKS)
+def test_random_designs(layer, more, measured):
+    p, wl = {**ONE_STATE, **more}, dict(zip("MCPQRS", layer))
+    n = knob(p, "strips")
+    for latency, cycles in ((21, measured / n), (100, measured / n + 158)):
+        assert T.simulated_cycles(p, strip(p, wl), latency) == pytest.approx(cycles, abs=48)
 
 
 def test_the_modules_against_their_synthesis():

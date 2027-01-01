@@ -2,6 +2,7 @@
 the platform against placed designs, and what routing_of() says and refuses."""
 import itertools
 import json
+import pathlib
 import random
 
 import numpy as np
@@ -43,6 +44,15 @@ SHAPES = {"tree": (BASE, R1), "one group": (dict(BASE, groups=1), R1), "feeders"
           "wide words": (dict(FLOW, cols=4, col_positions=2, afeed_memory="parity"), L512),
           "wide words, loaders": (dict(FLOW, cols=4, col_positions=2, afeed_memory="parity", port_loaders=True), L512),
           "long chain": (dict(CHAIN, groups=8, block_W=10, wline=8, masters_per_afeed=1, p_w=8, linear=True), L7)}
+
+
+def several_rows(name):
+    """The point and the layer of a specification that computes several rows of the output at the same time."""
+    spec = json.loads((pathlib.Path(__file__).parents[1] / "generator" / "specs" / f"{name}.json").read_text())
+    return spec["point"]["params"], {k: spec["workload"][k] for k in "MCPQRS"}
+
+
+SEVERAL_ROWS = ("three_rows_at_once_and_wide_stores", "two_rows_at_once_in_strips")
 
 
 def shape_of(p, wl) -> F.Shape:
@@ -126,6 +136,66 @@ def test_the_counted_cost_is_the_cost_module_by_module(p, wl):
             if a.startswith("grp") and at[a] != at[b]:
                 bits[b] = bits.get(b, 0) + f["width_bits"]
         assert shape.cut_bits(state) == max(bits.values(), default=0)
+
+
+@pytest.mark.parametrize("name", SEVERAL_ROWS)
+def test_what_several_groups_take_together_crosses_a_boundary_once(name):
+    """The bits that cross each boundary, counted FIFO by FIFO: the weights of the groups that compute different rows of the output, and the pixels of those that take the same ones."""
+    p, wl = several_rows(name)
+    spec, shape, rng = json.loads(json.dumps(T.spec(p, wl, BOARD))), shape_of(p, T.strip(p, wl)), random.Random(5)
+    together = [f for f in spec["fifos"] if f.get("together")]
+    assert len(together) == p["out_rows"] * len({f["from"] for f in together}) and all(f["to"].startswith("grp") for f in together)
+    state, seen = shape.best(), set()
+    for _ in range(60):
+        state = rng.choice(list(shape.moves(state)))
+        at, want, ends = shape.regions(state), list(U.PLATFORM_SLL), {}
+        for f in spec["fifos"]:
+            a, b = (at.get(f[k].split(".")[0], U.HBM_SLR) for k in ("from", "to"))
+            low, high = ends.get(f["from"], (a, a))
+            ends[f["from"]] = min(low, b), max(high, b)
+            for s in range(*sorted((a, b))):
+                want[s] += F.HANDSHAKE
+        for f in {f["from"]: f for f in spec["fifos"]}.values():
+            for s in range(*ends[f["from"]]):
+                want[s] += f["width_bits"] // (f.get("pieces") or 1)
+        assert [x * U.SLL_PER_BOUNDARY for x in shape.shares(state)[1]] == pytest.approx(want)
+        seen.add(tuple(want))
+    assert len(seen) > 10
+
+
+@pytest.mark.parametrize("size, layer", [((6, 13, 1, 2, 1), L(64, 64, 56, 56, 3, 3)), ((6, 20, 3, 1, 1), L512), ((12, 1, 1, 5, 1), L(1, 64, 256, 256, 3, 3)), ((1, 1, 1, 22, 1), L(1, 1, 224, 224, 3, 3)),
+                                         ((3, 8, 3, 1, 1), L128)])
+def test_no_floorplan_takes_less_of_the_wires_than_said(size, layer):
+    """The best floorplans that are found, and any other."""
+    space, rng = T.params(layer), random.Random(6)
+    sized = {**space, **{k: [v] for k, v in zip(("groups", "cols", "m_groups", "out_rows", "strips"), size) if k in space}}
+    q, cuts = rng.choice([x for x in T.families(sized, layer) if x[0].get("link_registers") and x[0].get("port_loaders")])              # without loaders nothing is said
+    g = T.grid({**q, **rng.choice(cuts)}, sized, layer, BOARD)
+    for i in rng.sample(range(g.points), 3):
+        p, least = g.point(i), g.wires_at(i)
+        shape = shape_of(p, T.strip(p, layer))
+        state = shape.best()
+        fits, close = 0, []
+        for n in range(200):
+            fill, crossings = shape.shares(state)
+            if max(x for f in fill for x in f[:3]) <= 1:
+                fits += 1
+                close.append(max(*(f[3] for f in fill), *crossings))
+            state = rng.choice(list(shape.moves(state if n % 20 else shape.best())))
+        assert not fits if least == float("inf") else min(close, default=1) >= least
+        assert least >= F.least_wires(*F.wiring_of(p, T.strip(p, layer), cost.module_sizes(p, T.strip(p, layer)))) * 0.9
+
+
+def test_rounding_the_sizes_moves_the_wires_less_than_the_limit_allows_for():
+    """A placement rounds the modules' sizes and the limit of the search doesn't: with many drains of half a block RAM the limit was above a placement (whole numbers: -1.2%)."""
+    half = 0
+    for f in sorted((pathlib.Path(__file__).parents[1] / "generator" / "specs").glob("*.json")):
+        spec = json.loads(f.read_text())
+        p, wl = spec["point"]["params"], T.strip(spec["point"]["params"], spec["workload"])
+        sizes = cost.module_sizes(p, wl)
+        half += any(x[2] % 1 for x in sizes.values())
+        assert F.wiring_of(p, wl, dict(F.rounded(sizes)))[0] == pytest.approx(F.wiring_of(p, wl, sizes)[0], rel=F.ROUNDING), f.name
+    assert half > 10
 
 
 @pytest.mark.parametrize("p, wl", SHAPES.values(), ids=SHAPES)

@@ -5,7 +5,9 @@ the hardware gives its words in their order, whatever index the C names, and so 
 written. The memory behind a port that is used as streams answers its requests, in order.
 
 A module of one state (src/generator/one_state.py) has the wires of its FIFOs as ports, and an iteration of its loop is a cycle: what the wires say
-takes effect at the end of each. Its FIFOs are empty or full now and then, at no foreseeable time."""
+takes effect at the end of each. Its FIFOs are empty or full now and then, at no foreseeable time.
+
+A link can carry fewer bits than the ports at its ends have: what the writer says in the others is lost, and the reader finds zeros there."""
 import concurrent.futures
 import ctypes
 import json
@@ -18,6 +20,7 @@ import numpy as np
 import machine
 
 ROOM = 1 << 18                 # words of a link: memory is taken only for those that are used
+CYCLES = 1 << 26               # of a module in all its starts: one that takes more waits for something that never comes
 BEAT = 513                     # the bits of a beat to write: the data, and the mark of the last beat of a request
 SOURCE = """#define restrict __restrict
 union number { unsigned u; float f; };      // C++ has no unnamed type in an expression
@@ -50,22 +53,25 @@ struct Part {                               // what changes at the end of a cycl
     virtual void edge() {}
 };
 Part *Part::last;
-struct Cycle { int operator[](long) { for (Part *p = Part::last; p; p = p->before) p->edge(); return 0; } };      // the port `zero`, read once in each
+static void check(bool right) { if (!right) __builtin_trap(); }
+struct Cycle {                              // the port `zero`, read once in each
+    int operator[](long) { static long n; check(++n < %(cycles)d); for (Part *p = Part::last; p; p = p->before) p->edge(); return 0; }
+};
 static unsigned seed;
 static unsigned any(unsigned n) { seed = seed * 1103515245u + 12345u; return (seed >> 16) %% n; }
-static void check(bool right) { if (!right) __builtin_trap(); }
 template <class T> struct Wire { T v; T &operator[](long) { return v; } };
 template <class T> struct Taken : Part {    // of a FIFO that the module reads
     T *at; long all, n = 0; Wire<T> dout{}; Wire<wire_t> empty_n{}, read{};
     Taken(void *at, long all) : at((T *)at), all(all) {}
     void edge() { check(!read.v || empty_n.v); n += read.v; empty_n.v = n < all && any(8); dout.v = empty_n.v ? at[n] : ~(T)0; }
 };
+static unsigned many;                       // the FIFOs that it writes: the more there are, the rarer is each full, or never do all have room
 template <class T> struct Given : Part {    // ... that it writes; ahead: the words it may write while the FIFO says it is full
     T *at; long ahead, n = 0, late = 0, rest = 0; Wire<T> din{}; Wire<wire_t> write{}, full_n{1};
-    Given(void *at, long ahead) : at((T *)at), ahead(ahead) {}
+    Given(void *at, long ahead) : at((T *)at), ahead(ahead) { many++; }
     void edge() {
         if (write.v) { check(n < %(room)d && (full_n.v || ++late <= ahead)); at[n++] = din.v; }
-        if (rest == 0) { full_n.v ^= 1; late = 0; rest = any(full_n.v ? 60 : 20) + 1; }
+        if (rest == 0) { full_n.v ^= 1; late = 0; rest = any(!full_n.v ? 20 : many > 4 ? 14 * many : 60) + 1; }
         rest--;
     }
 };
@@ -78,19 +84,23 @@ template <class T> struct Again : Part {    // ... that it writes and reads itse
         there[0] = m; check(!read.v || n < there[2]); n += read.v; dout.v = at[n];
     }
 };
-template <class T, int N> struct Kept : Part {       // the words that it keeps beside it
+template <class T, int B> T carried(T v) { if constexpr (B > 0 && B < 8 * (int)sizeof(T)) v &= ~(~(T)0 << B); return v; }      // over a link of B bits, fewer than the ports'; 0: of all
+template <class T, int N, int B> struct Kept : Part {       // the words that it keeps beside it
     T coming[N]{}; Wire<T> din{}, use[N]{}; Wire<wire_t> write{}, show{};
     void edge() {
         for (int i = 0; i < N && show.v; i++) use[i].v = coming[i];
-        for (int i = 0; i < N && write.v; i++) coming[i] = i < N - 1 ? coming[i + 1] : din.v;
+        for (int i = 0; i < N && write.v; i++) coming[i] = i < N - 1 ? coming[i + 1] : carried<T, B>(din.v);
     }
 };
-template <class T, class A, int N> struct Stored : Part {      // ... each at its place (src/bambu/pixel_store.v)
-    T *words, coming{}, read{}; A at{}, asked{}; wire_t comes = 0; Wire<T> din{}, dout{}; Wire<A> to{}, from{}; Wire<wire_t> write{};
-    Stored() { static T room[N]; words = room; for (int i = 0; i < N; i++) words[i] = ~(T)0; }
+template <class T, class D, class A, int N, int B, int W> struct Stored : Part {      // ... of B bits, W at once, each at its place (src/bambu/pixel_store.v): a word has those of a power of two
+    static long index(long place) { int low = W > 1 ? 32 - __builtin_clz(W - 1) : 0; long lane = place & ((1 << low) - 1); return lane < W ? (place >> low) * W + lane : N; }
+    T *words, read{}, word{}; D coming{}; A at{}, asked{}; wire_t comes = 0; Wire<D> din{}; Wire<T> dout{}; Wire<A> to{}, from{}; Wire<wire_t> write{};
+    Stored() : words((T *)__builtin_malloc(N * sizeof(T))) { for (int i = 0; i < N; i++) words[i] = ~(T)0; }
+    ~Stored() { __builtin_free(words); }
     void edge() {
-        check(!comes || at < N);
-        dout.v = read; read = asked < N ? words[asked] : ~(T)0; if (comes) words[at] = coming;
+        check(!comes || ((long)at + 1) * W <= N);
+        dout.v = W > 1 ? word : read; word = read; read = index(asked) < N ? words[index(asked)] : ~(T)0;
+        for (long i = 0; i < W && comes; i++) words[(long)at * W + i] = carried<T, B>((T)(coming >> (W > 1 ? B * i : 0)));
         asked = from.v; coming = din.v; at = to.v; comes = write.v;
     }
 };
@@ -148,20 +158,22 @@ class Module:
             before.append(f"    Taken<{of}> x_{p}(at[{k}], n[{k}]);" if f"{p}_dout" in kinds else f"    Given<{of}> x_{p}(at[{k}], {f.get('ahead', 0)});")
             after.append(f"    n[{k}] = x_{p}.n;")
         for p, f in links.items():
+            carried = f["width_bits"] if "port_bits" in f else 0
             if "shown" in f and f["from"].endswith(f".{p}"):
-                before.append(f"    Kept<{self.kind[p]}, {f['shown']}> x_{p};")
+                before.append(f"    Kept<{self.kind[p]}, {f['shown']}, {carried}> x_{p};")
             if "stored" in f and f["from"].endswith(f".{p}"):       # one object for the two ends
-                before.append(f"    Stored<{self.kind[p]}, {kinds[p + '_to']}, {f['stored']}> x_{p}; auto &x_{f['to'].split('.')[1]} = x_{p};")
+                look = f["to"].split(".")[1]
+                before.append(f"    Stored<{self.kind[look]}, {self.kind[p]}, {kinds[p + '_to']}, {f['stored']}, {f['width_bits']}, {f.get('wide', 1)}> x_{p}; auto &x_{look} = x_{p};")
         for name, kind in kinds.items():
             shown = re.fullmatch(r"kept(\d+)", name)
             port, wire = ("next", f"use[{shown[1]}]") if shown else ("next", "show") if name == "kept_show" else name.split("_", 1) if name != "zero" else ("", "")
             new.append(f"Wire<{kind}> &{name}" if port else "Cycle zero"), arguments.append(f"x_{port}.{wire}" if port else "Cycle()")
-        self._compile(folder, WIRES % {"room": ROOM} + c[:head.start(1)] + ", ".join(new) + c[head.end(1):], sizes, before, arguments, after)
+        self._compile(folder, WIRES % {"room": ROOM, "cycles": CYCLES} + c[:head.start(1)] + ", ".join(new) + c[head.end(1):], sizes, before, arguments, after)
 
     def _compile(self, folder, c, sizes, before, arguments, after):
         text = SOURCE % {"room": ROOM, "c": c, "sizes": " ".join(sizes), "before": "\n".join(before), "arguments": ", ".join(arguments), "after": "\n".join(after)}
         (folder / "software.cpp").write_text(text)
-        subprocess.run([machine.fact("clang"), "-x", "c++", "-std=c++17", "-O1", "-w", "-fno-rtti", "-ferror-limit=5", "-shared", "-fPIC", "-Xclang",
+        subprocess.run([machine.fact("clang"), "-x", "c++", "-std=c++17", "-O1", "-w", "-fno-rtti", "-fno-exceptions", "-ferror-limit=5", "-shared", "-fPIC", "-Xclang",
                         "-fexperimental-max-bitint-width=8388608", "-o", folder / "software.so", folder / "software.cpp"], check=True)
         self.library = ctypes.CDLL(str(folder / "software.so"))
         size = (ctypes.c_long * len(self.ports))()
@@ -217,6 +229,7 @@ def _start(record, modules, module_of, ends, memory) -> list:
         reader, port = link["to"].split(".")
         room = np.zeros((ROOM, modules[module_of[reader]].size[port]), np.uint8)
         room[:len(data), :data.shape[1]] = data
+        _beyond(link, room, len(data))
         words[link["from"]], count[link["from"]] = room, len(data)
     waiting = [i for i, _ in record["topology"]["instances"]]
     while waiting:
@@ -257,6 +270,7 @@ def _start(record, modules, module_of, ends, memory) -> list:
                     words[f["from"]], n = _that_count(words[f["from"]], n, m.width(p), *_word(f, modules, module_of))
                 if f.get("in_pieces") == "from":
                     words[f["from"]], n = _of_pieces(words[f["from"]], n, f["pieces"], modules[module_of[f["to"].split(".")[0]]].size[f["to"].split(".")[1]])
+                _beyond(f, words[f["from"]], n)
                 count[f["from"]] = n
                 if f["to"].startswith("memory") and f["to"].endswith(".requests"):
                     words[f["to"]], count[f["to"]] = words[f["from"]], n
@@ -267,6 +281,13 @@ def _start(record, modules, module_of, ends, memory) -> list:
             faults += _write(memory[int(f["to"][6:].split(".")[0])], words[f["to"].replace("data", "requests")], count[f["to"].replace("data", "requests")],
                              words[f["from"]], count[f["from"]])
     return faults
+
+
+def _beyond(link, words, n):
+    """Zeros above the bits of a link whose ports have more."""
+    if "port_bits" in link:
+        assert link["width_bits"] % 8 == 0
+        words[:n, link["width_bits"] // 8:] = 0
 
 
 def _word(link, modules, module_of) -> tuple:

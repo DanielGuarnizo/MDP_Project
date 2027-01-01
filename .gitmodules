@@ -1,7 +1,7 @@
 [submodule "FactorFlow"]
 	path = FactorFlow
 	url = https://github.com/DanielGuarnizo/FactorFlow.git
-	branch = master
+	branch = main
 
 [submodule "PandA-bambu"]
 	path = PandA-bambu

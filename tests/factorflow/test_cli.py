@@ -30,7 +30,6 @@ def without(d, k):
     (dict(GOOD, workload=[128, 128, 28, 28, 3, 3]), "give the layer as"),
     (dict(GOOD, precision="int8"), "precision 'int8'"),
     (dict(GOOD, board="nope"), "unknown board 'nope'"),
-    (dict(GOOD, workload=dict(GOOD["workload"], C=40)), "C = 40 is not a multiple"),
     ([GOOD], "give an object"),
 ])
 def test_the_config_holds_the_layer_the_precision_and_the_board(tmp_path, cfg, why):

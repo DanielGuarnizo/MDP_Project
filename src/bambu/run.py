@@ -39,6 +39,12 @@ NAMED_TWICE, TRIES = "is already present in Datapath_i", 5
 ONE_STATE, STATES = "#pragma HLS interface port = zero ", 3
 
 
+def unconnected(verilog) -> list:
+    """The ports that a module reads without using what it gets. From one of more than 512 bits Bambu 2024.10 takes pieces of up to 64 bits; with a larger piece it leaves the whole
+    value unconnected, and says nothing."""
+    return [port for port, ends in re.findall(r"^  (\w+?)_bambu_artificial_ParmMgr_Read_\w+ #\(.*?\)\) \w+ \((.*?)\);", verilog, re.S | re.M) if ".out1(" not in ends]
+
+
 def compile_module(source, folder, m):
     """Bambu on one module, then the module's rewrites."""
     folder.mkdir(parents=True)
@@ -55,6 +61,7 @@ def compile_module(source, folder, m):
         steps.need(states == STATES, f"the loop of {folder.name} takes {states - STATES + 1} states, not one ({log})")
     verilog.rename(folder / "bambu.v")
     text, report = (folder / "bambu.v").read_text(), []
+    steps.need(not (lost := unconnected(text)), f"Bambu reads {', '.join(lost)} of {folder.name} and does nothing with the value ({folder / 'bambu.v'})")
     for name in m["rewrites"]:
         text, lines = REWRITES[name](text)
         report += lines

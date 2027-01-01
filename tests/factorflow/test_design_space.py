@@ -108,7 +108,7 @@ def test_every_point_gets_a_status_with_its_reason(T, toy):
 def _e(T, key, t, share, lut=0):
     bd = SimpleNamespace(device={"dsp": 1000})
     need = {"dsp": share * 1000}
-    return {"key": key, "time_ms": t, "resources": {"lut": lut}, **T.objective_of(need, t, bd)}
+    return {"key": key, "time_ms": t, "resources": {"lut": lut, **need}, **T.objective_of(need, t, bd)}
 
 
 def test_the_objective_is_the_time_over_what_the_largest_share_leaves_shell_included(T):
@@ -167,7 +167,8 @@ def test_the_smallest_time_per_free_board_is_first(T):
     assert [(e["key"], e["rank"]) for e in T.rank(es)] == [("best", 1), ("fast", 2), ("small", 3), ("full", 4)]
     # the same score: less of all the resources together, then the key
     a, b, c = _e(T, "z", 1.0, 0.5), _e(T, "y", 1.0, 0.5), _e(T, "w", 1.0, 0.5)
-    c["shares"] = {**c["shares"], "another": 0.4}
+    c["shares"], c["resources"] = {**c["shares"], "another": 0.4}, {**c["resources"], "another": 4}
+    a["shares"] = {**a["shares"], "wires": 0.1}               # known only once a design is built: they don't count here
     assert [e["key"] for e in T.rank([a, b, c])] == ["y", "z", "w"]
 
 

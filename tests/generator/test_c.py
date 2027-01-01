@@ -1,5 +1,6 @@
 """The generated C: it does not change for the designs that already work, and it is the design FactorFlow specified."""
 import hashlib
+import itertools
 import json
 import pathlib
 import re
@@ -95,18 +96,22 @@ def test_the_loops_have_the_specified_bounds(name):
 # ---------------------------------------------------------------- the mapping
 @pytest.mark.parametrize("name", SPECS)
 def test_the_groups_compute_what_the_mapping_gives_them(name):
-    """FactorFlow's mapping -- the reductions C, R, S on the rows (SARows) and in time (ABuf) -- is exactly the list of
-    (chunk, r, s) every activation feeder is generated with, and the columns are SACols' M."""
+    """FactorFlow's mapping -- the reductions C, R, S on the rows (SARows) and in time (ABuf) -- is exactly what the generated groups compute: in every pass the products that the mapping
+    gives it, each once. Where every group has a tap for itself, each has its own (chunk, r, s), in the mapping's order. And the columns are SACols' M, the tiles and strips DRAM's P."""
     s = spec(name)
     f = {x["name"]: x["factors"] for x in s["mapping"]["levels"]}
     rows, time = (lambda k: f["SARows"].get(k, 1)), (lambda k: f["ABuf"].get(k, 1))
-    chunks = rows("C") // 16
-    want = [[[ct * chunks + c, rt * rows("R") + r, st * rows("S") + q]
-             for ct in range(time("C")) for rt in range(time("R")) for st in range(time("S"))]
-            for c in range(chunks) for r in range(rows("R")) for q in range(rows("S"))]
     data = read_spec.read(s)["data"]
-    assert data["group_pairs"] == want
-    assert (data["cols"], data["m_groups"], data["n_mb"]) == (f["SACols"].get("M", 1), f["SARows"].get("M", 1), f["DRAM"].get("M", 1))
+    channels = data.get("channels", 16)
+    chunks, passes = rows("C") // channels, list(itertools.product(range(time("C")), range(time("R")), range(time("S"))))
+    for j, (ct, rt, st) in enumerate(passes):
+        got = [(pairs[j][0] * channels + first + k, pairs[j][1] + down, pairs[j][2] + right)
+               for pairs in data["group_pairs"] for of in data.get("sources") or [[(0, 0, 0, channels)]] for down, right, first, n in of for k in range(n)]
+        assert sorted(got) == [(c, rt * rows("R") + r, st * rows("S") + q) for c in range(ct * rows("C"), (ct + 1) * rows("C")) for r in range(rows("R")) for q in range(rows("S"))]
+    if "sources" not in data:
+        assert data["group_pairs"] == [[[ct * chunks + c, rt * rows("R") + r, st * rows("S") + q] for ct, rt, st in passes] for c in range(chunks) for r in range(rows("R")) for q in range(rows("S"))]
+    assert (data["cols"], data["m_groups"], data["n_mb"]) == (f["SACols"].get("M", 1), f["SARows"].get("M", 1), f["DRAM"].get("M", 1) * f["Acc"].get("M", 1))
+    assert data.get("tiles", 1) * data.get("strips", 1) == f["DRAM"].get("P", 1)
 
 
 def test_a_feeder_pushes_the_same_words_into_all_its_outputs():

@@ -6,7 +6,7 @@ import re
 
 from steps import need
 
-from generator import activation_feeder, compute_group, drain, fused_sum, memory_requests, one_state, output, weight_feeder
+from generator import activation_feeder, compute_group, drain, fused_sum, layer_data, memory_requests, one_state, output, rows_feeder, weight_feeder
 
 SCHEMA, FAMILY = "ff-arch/1", "row-split-pipe"
 KINDS = ("afeed", "aload", "wload", "load", "feed", "grp", "drain", "wfeed", "wpace", "merge", "writer")
@@ -108,23 +108,46 @@ def _of_one_state(kind, m, kinds) -> list:
     """[(module, its C, Bambu's limits on its units)] of a kind whose loops have one state."""
     p = m["params"]
     if kind == "grp":
-        return [("grp", one_state.group_c_code(cols=p["cols"], n_pos=p["n_pos"], n_pass=p["n_pass"], lut_lanes=p.get("lut_lanes", 0), sized=p.get("sized_counters", False)),
-                 [one_state.group_options(p["cols"], p.get("lut_lanes", 0))])]
+        # the groups of a feeder can get their pixels over different links: they are modules of their own then
+        return [(v["module"], one_state.group_c_code(cols=p["cols"], n_pos=p["n_pos"], n_pass=p["n_pass"], lut_lanes=p.get("lut_lanes", 0), sized=p.get("sized_counters", False),
+                                                     lanes=p["lanes"], links=v["pixel_links"]),
+                 [one_state.group_options(p["cols"], p.get("lut_lanes", 0), p["lanes"])]) for v in m.get("variants") or [{"module": "grp", "pixel_links": ()}]]
     if kind == "drain":
         return [("drain", one_state.drain_c_code(n_pos=p["n_pos"], passes=p["passes_per_group"], n_mb=p["n_mb"], inputs=p["inputs"],
                                                  word=p["positions_per_word"] * p.get("closing_word", True), sized=p.get("sized_counters", False)), [one_state.drain_options(p["inputs"])])]
+    if kind == "afeed" and "rows_in_banks" in p:
+        banked = p["rows_in_banks"]
+        # with the blocks of output channels inside the reductions a pass comes once for each of them, one behind the other, and where the chunks are the tiles, the passes are those over one
+        passes = {v["module"]: [tuple(x) for x in v["local_pairs"] if x[0] < p["chunks_per_group"] for _ in range(banked.get("passes_again", 1))] for v in m["variants"]}
+        code = {v["module"]: rows_feeder.c_code(
+            Q=p["Q"], row=p["WD"], n_pos=p["n_pos"], tiles=banked["tiles"], n_mb=p["n_mb"] // banked["tiles"], chunks=p["chunks_per_group"], passes=passes[v["module"]],
+            taps_r=banked["taps"][0], taps_s=banked["taps"][1], first_rows=p["H"], next_rows=banked["new_rows"], channels=p.get("channels", one_state.LANES), sources=_sources(p, banked.get("rows_at_once", 1), banked.get("columns_at_once", 1)),
+            out_rows=banked.get("rows_at_once", 1), out_columns=banked.get("columns_at_once", 1), wide=p.get("pixels_at_once", 1), masters=p["masters"]) for v in m["variants"]}
+        return [(name, c, rows_feeder.options(c)) for name, c in code.items()]
     if kind == "afeed":
         chunk = p["H"] * p["WD"]
         return [(v["module"], one_state.feeder_c_code(n_pos=p["n_pos"], n_pass=p["n_pass"], Q=p["Q"], row=p["WD"], words=p["chunks_per_group"] * chunk,
-                                                      bases=[c * chunk + r * p["WD"] + s for c, r, s in v["local_pairs"]]), [fused_sum.options({"base": 1})]) for v in m["variants"]]
+                                                      bases=[c * chunk + r * p["WD"] + s for c, r, s in v["local_pairs"]], channels=p.get("channels", one_state.LANES), chunk=chunk), [fused_sum.options({"base": 1})]) for v in m["variants"]]
     if kind in ("feed", "wfeed"):
         brings = p.get("pixels_behind", ())
+        if "tiles" in p:
+            code = one_state.deal_c_code(groups=p["outputs"], cols=kinds["grp"]["params"]["cols"], n_pass=p["n_pass"], tiles=p["tiles"], blocks=brings)
+            return [(kind, code, [fused_sum.options({f: 1 for f in ("first", "then") if f" f_{f}(" in code})])]
         return [(kind, one_state.deal_c_code(groups=p["outputs"], cols=kinds["grp"]["params"]["cols"], n_pass=p["n_pass"],
                                              pixels=p["pixel_beats"] // len(brings) if brings else 0, brings=brings),
                  [fused_sum.options({"brings": 1})] * bool(brings))]
     need(kind == "merge", f"{kind}: no template for a loop of one state")
     d = kinds["drain"]["params"]
     return [(kind, one_state.merge_c_code(cols=p["inputs"], words=d["n_mb"] * d["output_beats_per_group"], share=p.get("drains_per_word", 1), burst=p["burst"]), [])]
+
+
+def _sources(p, rows_at_once=1, columns_at_once=1) -> list:
+    """For each group that an activation feeder serves the (row, column, first channel, channels) of its lanes: as the specification says, or a group for each tap. With several rows
+    of the output at once those of the groups of every row, which lie a row lower than those of the row before: tap r of the second is where tap r + 1 of the first is. So do those of several
+    positions side by side, a column further."""
+    channels, (rows, columns) = p.get("channels", layer_data.LANES), p.get("rows_in_banks", {}).get("taps", (1, 1))
+    return [[(r + o, s + i, *x) for r, s, *x in own] for own in p.get("lane_sources", ()) for o in range(rows_at_once) for i in range(columns_at_once)] \
+        or rows_feeder.a_group_for_each_tap(rows + rows_at_once - 1, columns + columns_at_once - 1, channels)
 
 
 def _topology(spec, kinds) -> dict:
@@ -137,7 +160,7 @@ def _topology(spec, kinds) -> dict:
     need(writes and writes == list(range(len(axi) - len(writes), len(axi))) and len(writes) == kinds["writer"]["count"],
          f"AXI bundles {writes} write: they must be the last ones, one for each writer")
     return {"instances": [[n, module[n]] for n in order],
-            "links": [{k: f[k] for k in ("from", "to", "width_bits", "depth", "valid_bit", "held", "shown", "stored", "pieces", "in_pieces", "ahead", "burst", "on_demand", "regions") if k in f} for f in spec["fifos"]],
+            "links": [{k: f[k] for k in ("from", "to", "width_bits", "depth", "valid_bit", "port_bits", "held", "shown", "stored", "wide", "pieces", "in_pieces", "ahead", "burst", "together", "on_demand", "regions") if k in f} for f in spec["fifos"]],
             **({"control_registers": spec["topology"]["control_registers"]} if "control_registers" in spec["topology"] else {}),
             "axi": [{k: x[k] for k in ("bundle", "instance", "port", "bundle_name", "cache", "buffer", "streams") if k in x} for x in axi]}
 
@@ -151,12 +174,19 @@ def _data(spec, kinds) -> dict:
     feeders = both + (kinds.get("wload") or (not both and kinds["wfeed"]) or {"instances": []})["instances"]
     fed = [g for i in feeders for g in i.get("groups", groups)]
     need(fed == list(groups), f"the weight feeders feed groups {fed}: the data is laid out for them in order")
+    # an activation feeder's pairs are those of the first of the taps that it serves: the others lie so many rows and columns of the filter further
+    inside = spec["schedule"].get("blocks_inside", 0)           # the blocks of output channels, if they are inside the reductions: the feeders' tiles can be their chunks then
+    tiles, sources, rows = spec["schedule"].get("tiles", {"count": 1})["count"] if inside else p.get("rows_in_banks", {}).get("tiles", 1), _sources(p), p.get("rows_in_banks", {}).get("rows_at_once", 1)
+    beside = p.get("rows_in_banks", {}).get("columns_at_once", 1)
+    pairs, lanes = [x["pairs"] for x in sorted(a["instances"], key=lambda x: x["group"])], kinds["grp"]["params"]["lanes"]
     strips = {"strips": spec["strips"]["count"], "strip_bytes": [(b["strip_bytes"], b["strip_data_bytes"]) for b in spec["host_buffers"]]} if "strips" in spec else {}
     return {"layer": {k: layer[k] for k in ("M", "C", "P", "Q", "R", "S")}, **strips, "cols": kinds["grp"]["params"]["cols"],
-            "n_mb": d["n_mb"], "group_pairs": [i["pairs"] for i in sorted(a["instances"], key=lambda i: i["group"])],
-            "masters": p["masters"], "feeders": len(feeders), "rows": -(-n // p["Q"]) if n else p["P"],
+            "n_mb": inside or d["n_mb"] // tiles, **({"inside": True} if inside else {}), **({"tiles": tiles} if tiles > 1 else {}), "group_pairs": pairs, **({"sources": sources} if sources != [[(0, 0, 0, p.get("channels", layer_data.LANES))]] else {}),
+            **{k: n for k, n in (("channels", p.get("channels", lanes)), ("lanes", lanes)) if n != layer_data.LANES},
+            "masters": p["masters"], "feeders": len(feeders), "rows": -(-n * beside // p["Q"]) * rows if n else p["P"], **({"rows_at_once": rows} if rows > 1 else {}), **({"columns_at_once": beside} if beside > 1 else {}),
+            **({"held": p["pixels_at_once"] // p["masters"], "row_width": p["WD"]} if "pixels_at_once" in p else {}),
             "row_len": p["Q"], "linear_positions": n, "reduce": kinds["grp"]["params"].get("reduce", "drain"),
-            "flow": "lead_words" in p or p.get("one_state", False), "writers": kinds["writer"]["count"], "m_groups": kinds["grp"]["count"] // a["count"],
+            "flow": "lead_words" in p or p.get("one_state", False), "writers": kinds["writer"]["count"], "m_groups": kinds["grp"]["count"] // len(pairs) // len(sources) // rows // beside,
             **({"shared": len(both), **({"behind": kinds["feed"]["params"]["pixels_behind"]} if "pixels_behind" in kinds["feed"]["params"] else {})} if both else {}), **({"fused": True} if kinds["grp"]["params"].get("fused_sum") else {}),
             **({"share": kinds["merge"]["params"]["drains_per_word"]} if "drains_per_word" in kinds["merge"]["params"] else {}),
             **({"zeros": True} if kinds["grp"]["params"].get("weights_on_demand") else {}), **{k: p[k] for k in ("col_positions", "row_width") if k in p}}

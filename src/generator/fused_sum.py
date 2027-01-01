@@ -41,6 +41,7 @@ UNIT = 50 - KEPT - 300         # a sum s with the power t is the number s x 4^t 
 GUARD = 2                      # bits that the drain keeps below the sums'
 BEFORE_SHIFT, BEFORE_POWER = 5, 61     # an fp32 number, the integer x and the power q, is the sum x << BEFORE_SHIFT with the power q + BEFORE_POWER
 COLUMN_UNITS = {"pair": HALF, "align": LANES, **dict.fromkeys(("top", "power", "part0", "part1", "count", "total", "word"), 1)}
+LEAST_LANES = 2                # of a sum: one product isn't one
 NAN = 0x7FC00000
 WORD, LONG = ("static unsigned{} __attribute__((noinline)) ".format(t) for t in ("", " long long"))
 
@@ -56,9 +57,14 @@ def high_unit(i, m, channels, lut_lanes) -> str:
     return f"high{i % 2 + 2 * (m % 2 and small_unit(i, m, channels, lut_lanes) == 'two')}"
 
 
-def dsps(channels, positions, lut_lanes) -> int:
+def halves_of(lanes) -> tuple:
+    """How many of the products part0() adds, and part1()."""
+    return (lanes + 1) // 2, lanes // 2
+
+
+def dsps(channels, positions, lut_lanes, lanes=LANES) -> int:
     """A group's DSPs."""
-    return positions * (LANES * channels + (LANES - lut_lanes) * ((channels + 1) // 2))
+    return positions * (lanes * channels + (lanes - lut_lanes) * ((channels + 1) // 2))
 
 
 def options(units) -> str:
@@ -114,14 +120,17 @@ def _number() -> str:
     return "    unsigned e = f >> 23 & 255, m = e == 0 ? 0 : ((f & 0x7FFFFF) | 0x800000) << (e & 1), x = ((f >> 31 ? ~m : m) + (f >> 31)) & 0x3FFFFFF;"
 
 
-def group_functions(channels, lut_lanes=0) -> str:
-    small, high = ({f(i, m, channels, lut_lanes) for m in range(channels) for i in range(LANES)} for f in (small_unit, high_unit))
-    largest, top = _largest([f"(p{i} >> 16 & 255)" for i in range(HALF)])
-    halves, total = _tree([f"({_signed(f'y{i}', KEPT + 2)} >> 1)" for i in range(HALF)], 3, "int", "s", " + ".join)
+def group_functions(channels, lut_lanes=0, lanes=LANES) -> str:
+    """The functions of a group whose columns add `lanes` products each. An odd one is a pair with a product that is zero."""
+    assert lanes >= LEAST_LANES
+    small, high = ({f(i, m, channels, lut_lanes) for m in range(channels) for i in range(lanes)} for f in (small_unit, high_unit))
+    pairs, (first, second) = (lanes + 1) // 2, halves_of(lanes)
+    largest, top = _largest([f"(p{i} >> 16 & 255)" for i in range(pairs)])
+    (halves, total), (others, rest) = (_tree([f"({_signed(f'y{i}', KEPT + 2)} >> 1)" for i in range(n)], 3, "int", "s", " + ".join) for n in (first, second))
     mask, h = f"0x{(1 << KEPT + 2) - 1:X}", "    unsigned h = (unsigned)(a >> 35);"
     power = "    unsigned q = e >> 1 | (unsigned)(e == 0) << 7 | (unsigned)(e == 255) << 8;"
     lines = [
-        f"/* the sum of {LANES} products: see fused_sum.py. q: a power of 4 (7 bits), zero, no finite number; t: the largest power, no finite number */",
+        f"/* the sum of {lanes} products: see fused_sum.py. q: a power of 4 (7 bits), zero, no finite number; t: the largest power, no finite number */",
         LONG + "f_take(unsigned f)   /* the integer 26, q 9, its highest bits, rounded, 11 */", "{", _number(), power,
         f"    unsigned h = ({_signed('x', 26)} + {1 << SHORT - 1}) >> {SHORT};",
         "    return x | (unsigned long long)q << 26 | (unsigned long long)(h & 0x7FF) << 35;", "}",
@@ -152,16 +161,16 @@ def group_functions(channels, lut_lanes=0) -> str:
         f"    long long m = (long long){_signed('a', 26)} * (long long){_signed('w', 18)} + ((long long){_signed(f'(l ^ {1 << FIELD - 1})', FIELD)} << {SHORT - LOW} | 1);",
         f"    return ((unsigned long long)(m >> {CUT}) & {mask}) | (unsigned long long)(p >> {8 * (k % 2)} & 255) << {KEPT + 2};", "}")]
     return "\n".join(lines + [
-        WORD + f"f_top({_each('unsigned p{}', HALF)})", "{", *largest,
-        f"    return {top} | (({' | '.join(f'p{i}' for i in range(HALF))}) >> 24 & 1) << 8;", "}",
+        WORD + f"f_top({_each('unsigned p{}', pairs)})", "{", *largest,
+        f"    return {top} | (({' | '.join(f'p{i}' for i in range(pairs))}) >> 24 & 1) << 8;", "}",
         WORD + "f_power(unsigned t)", "{ return t & 511; }",
         WORD + "f_align(unsigned long long m, unsigned t)", "{",
         f"    unsigned d = ((t & 255) - ((unsigned)(m >> {KEPT + 2}) & 255)) & 255, s = d >> 4 ? 15 : d & 15;",
         f"    return (unsigned)({_signed('(unsigned)m', KEPT + 2)} >> 2 * s) & {mask};", "}",
-        LONG + f"f_part0({_each('unsigned y{}', HALF)}, unsigned t)   /* a sum {SIZE}, t 9 bits */", "{", *halves,
+        LONG + f"f_part0({_each('unsigned y{}', first)}, unsigned t)   /* a sum {SIZE}, t 9 bits */", "{", *halves,
         f"    return (unsigned){total} | (unsigned long long)t << {SIZE};", "}",
-        WORD + f"f_part1({_each('unsigned y{}', HALF)})", "{", *halves, f"    return (unsigned){total};", "}",
-        WORD + f"f_count({_each('unsigned y{}')})", f"{{ return {' + '.join(f'(y{i} & 1)' for i in range(LANES))}; }}",
+        WORD + f"f_part1({_each('unsigned y{}', second)})", "{", *others, f"    return (unsigned){rest};", "}",
+        WORD + f"f_count({_each('unsigned y{}', lanes)})", f"{{ return {' + '.join(f'(y{i} & 1)' for i in range(lanes))}; }}",
         LONG + f"f_total(unsigned long long a, unsigned b, unsigned n)   /* the sum {SIZE}, t 9 bits */",
         f"{{ return (unsigned)((unsigned)a + b + (n & 31)) | (a >> {SIZE}) << {SIZE}; }}",
         LONG + f"f_word(unsigned long long v)   /* the sum {SIZE}, its power {POWER} bits, {NOT_FINITE} if it is not a number */", "{",
@@ -228,7 +237,7 @@ def _parts(v):
 
 
 def column(x, w) -> tuple:
-    """A column in software: x and w, fp32 arrays whose first axis is the 16 lanes and which broadcast -> (the sums, their powers)."""
+    """A column in software: x and w, fp32 arrays whose first axis is the lanes and which broadcast -> (the sums, their powers)."""
     (x, qx, x0, strange_x), (w, qw, w0, strange_w) = _parts(x), _parts(w)
     power = np.where(x0 | w0, 0, qx + qw)
     top = power.max(0)

@@ -47,3 +47,18 @@ def test_a_small_design_is_exact_in_both_simulators(tmp_path, name):
     run.step(d.parent / "2_c", d.parent / "3_verilog")
     results = steps.read(d.parent / "3_verilog" / "design.json")["simulations_of_check"]
     assert [(r["simulator"], r["memory_latency"], r["wrong"]) for r in results] == [("Verilator", 21, 0), ("Verilator", 100, 0), ("xsim", 21, 0)]
+
+
+READ_OF_A_PORT = """  {port}_bambu_artificial_ParmMgr_Read_none_modgen #(.BITSIZE_in1(32),
+    .BITSIZE_out1({bits})) fu_top_level_1_{n} ({out}.clock(clock),
+    .reset(reset),
+    .start_port({{selector_IN_UNBOUNDED_top_level_1_{n}}}),
+    .in1(out_ui_pointer_plus_expr_FU_32_32_32_29_i0_fu_top_level_1_{n}),
+    ._{port}(_{port}));
+"""
+
+
+def test_a_port_that_is_read_for_nothing_is_found():
+    """As Bambu 2024.10 wrote it for a feeder that took 512 of the 1,024 bits of a port: right as software, and zeros in Verilog."""
+    used, lost = (READ_OF_A_PORT.format(port=p, bits=b, n=n, out=o) for p, b, n, o in (("d0_dout", 512, 3, ".out1(out_d0_dout_3),\n    "), ("look0_dout", 1024, 5, "")))
+    assert run.unconnected(used) == [] and run.unconnected(used + lost) == ["look0_dout"] and run.unconnected(lost + used) == ["look0_dout"]

@@ -4,14 +4,17 @@ the point completely.
 """
 import itertools
 import json
+import pathlib
+import random
 
 import pytest
 
-from . import common  # noqa: F401  (puts FactorFlow on sys.path)
+from .common import FF_DIR  # puts FactorFlow on sys.path
 import design_space as D
-from targets.rowsplit import cost, floorplan
+from targets.rowsplit import cost, floorplan, hardware
 from targets.rowsplit import target as T
-from targets.rowsplit.hardware import bundles_of, groups_of, group_pairs, hw_layer, layer_dims, positions, row_padding, rows_split, strip
+from targets.rowsplit.hardware import (bundles_of, chunk_loops, chunk_of, feeders_of, first_split, groups_a_feeder, groups_of, group_pairs, hw_layer, lane_sources, layer_dims, pixel_channels,
+                                       pixel_links, positions, row_padding, rows_split, strip)
 
 BOARD = T.board("alveo-u55c")
 
@@ -35,7 +38,7 @@ ONE_STATE = dict(FLOW, masters_per_afeed=1, fused_sum=True, port_loaders=True, p
 REFUSED = [
     (L128, dict(BASE, precision="int8"), "precision"), (L128, dict(BASE, pe="hls"), "pe ="), (L128, dict(BASE, masters_per_afeed=4), "masters"),
     (L128, dict(BASE, link_bits=96), "link_bits"), (L128, dict(BASE, line=8), "line"), (dict(L128, Pstride=2), BASE, "stride"),
-    (L(128, 40, 28, 28, 3, 3), BASE, "multiple of 16"), (L128, dict(BASE, groups=5), "do not divide the 72"),
+    (L(128, 40, 28, 28, 3, 3), BASE, "not a way to share 40 channels"), (L128, dict(BASE, groups=5), "not a way to share 128 channels"),
     (L128, dict(BASE, groups=72, cols=4), "more multipliers"), (L128, dict(BASE, p_w=3), "weight feeders do not divide"),
     (L128, dict(BASE, wline=128), "4 KB"), (L128, dict(BASE, wline_count=1), "longer than one beat"),
     (L128, dict(ND, pe="bambu", grp_lut_adders=3), "only Xilinx's"),
@@ -60,7 +63,7 @@ REFUSED = [
     (L128, dict(BASE, m_groups=2), "position flow"), (L128, dict(BASE, groups=6, split="2x1x3"), "position flow"),
     (L128, dict(FLOW, groups=6, split="2x1x2"), "split"), (L128, dict(FLOW, groups=6, split="6x1x1"), "split"),
     (L128, dict(FLOW, groups=6, split="6"), "split"), (L128, dict(FLOW, groups=6, split="2x1x3x1"), "split"),
-    (L128, dict(FLOW, groups=4, cols=30, m_groups=3), "more multipliers"), (L128, dict(FLOW, m_groups=0), "more multipliers"),
+    (L128, dict(FLOW, groups=4, cols=30, m_groups=3), "more multipliers"), (L128, dict(FLOW, m_groups=0), "an array has"),
     (L128, dict(FLOW, groups=4, cols=3, m_groups=3, p_w=8), "weight feeders"), (L128, dict(FLOW, cols=3, m_groups=3, p_out=2), "output ports"),
     (L(64, 64, 6, 5, 3, 3), FLOW, "middle of its four positions"), (L(64, 64, 1, 6, 3, 3), dict(FLOW, cols=2), "last output beat"),
     # output positions on the columns
@@ -71,9 +74,27 @@ REFUSED = [
     (L128, dict(ND, narrow_pixels=True), "narrow_pixels"),
     (L128, dict(ONE_STATE, one_state=False), "one_state_ports"), (L128, dict(ONE_STATE, masters_per_afeed=2), "one_state_ports"),
     (L128, dict(ONE_STATE, afeed_memory="copies"), "one_state_ports"),
+    # fewer lanes, fewer channels
+    (L128, dict(ONE_STATE, lanes=15), "not a way to share 128"), (L(64, 40, 8, 8, 3, 3), dict(FLOW, groups=3, split="3x1x1", lanes=14), "fill whole 512-bit words"),
+    (L(64, 3, 8, 8, 3, 3), dict(ONE_STATE, groups=2, split="1x3x3", taps_per_afeed=9, lanes=16), "with 14 lanes"),
+    (L(64, 3, 8, 8, 3, 3), dict(ONE_STATE, groups=2, split="1x3x3", taps_per_afeed=9, lanes=14, one_state_ports=False), "taps_per_afeed"),
+    (L(64, 5, 8, 8, 1, 1), dict(ONE_STATE, groups=1, lanes=5, fused_lut_lanes=16), "all the 5 lanes already"),
     # tiles of rows
     (L128, dict(ONE_STATE, one_state_ports=False, strips=2), "strips"), (L512, dict(ONE_STATE, strips=8), "strips"), (L128, dict(ONE_STATE, strips=0), "strips"),
     (L(128, 128, 9, 9, 3, 3), dict(ONE_STATE, strips=8), "none of the 9 rows"),
+    # several rows of the output, and several pixels put away, in a cycle
+    (L128, dict(FLOW, out_rows=2), "out_rows"), (L128, dict(ONE_STATE, one_state_ports=False, out_rows=2), "out_rows"), (L512, dict(ONE_STATE, cols=2, out_rows=8), "it has 7"),
+    (L128, dict(ONE_STATE, out_rows=14), "more multipliers"), (L128, dict(ONE_STATE, cols=2, out_rows=0), "an array has"),
+    (L(64, 64, 24, 4, 3, 3), dict(ONE_STATE, groups=3, cols=3, split="1x3x1", taps_per_afeed=3, out_rows=12), "8 positions a pass"),
+    (L(64, 64, 48, 3, 3, 3), dict(ONE_STATE, groups=1, cols=3, out_rows=8), "knows a few cycles after"),
+    (L128, dict(ONE_STATE, one_state_ports=False, wide_store=2), "wide_store"), (L128, dict(ONE_STATE, wide_store=1), "one pixel"), (L128, dict(ONE_STATE, wide_store=9), "wide_store"),
+    # several positions side by side
+    (L128, dict(FLOW, out_columns=2), "out_columns"), (L128, dict(ONE_STATE, one_state_ports=False, out_columns=2), "out_columns"), (L128, dict(ONE_STATE, out_columns=3), "out_columns"),
+    (L128, dict(ONE_STATE, cols=2, groups=3, split="1x1x3", taps_per_afeed=3, out_columns=2), "comes from its ports whole"), (L(64, 512, 7, 7, 1, 1), dict(ONE_STATE, cols=2, out_columns=8), "a row has 7"),
+    (L128, dict(ONE_STATE, cols=2, groups=3, split="1x1x3", out_columns=2, wide_store=2), "begin with the same one of a wide pixel"),
+    (L128, dict(ONE_STATE, cols=2, groups=3, split="1x1x3", taps_per_afeed=3, out_columns=4, wide_store=2), "comes from its ports whole"),
+    # fewer channels at a time than a word has
+    (L128, dict(ONE_STATE, groups=1, split="1x1x1x9", lanes=9), "not a way to share 128"), (L128, dict(ONE_STATE, groups=2, split="2x1x1x8", lanes=8), "not a way to share 128"),
     # the clock
     (L128, dict(ONE_STATE, slower=-1), "no clock"), (L128, dict(ONE_STATE, slower=60), "no clock"),
 ]
@@ -117,9 +138,28 @@ def test_banks_serve_a_word_of_a_wide_feeder_at_once(N, Q, S):
 
 
 def test_the_feeders_memory_and_its_requests():
-    assert "unaligned" not in [v["afeed_memory"] for v in T.axes_of(FLOW, T.params(L128), L128)[0]], "worse in every way"
+    assert {"unaligned", "copies"} <= {v["afeed_memory"] for v in T.axes_of(FLOW, T.params(L128), L128)[0]}
     assert "4 lines" in T.legal(dict(FLOW, line=8), L128) and T.legal(dict(FLOW, line=8, afeed_memory="copies"), L128) is None
     assert "afeed_memory" in T.legal(dict(ND, afeed_memory="copies"), L128)
+
+
+def test_the_order_of_the_loops_says_which_operand_waits():
+    """The blocks of output channels outside the reductions: the feeders hold the whole input, the drains one block's sums. Inside: two chunks, and the sums of all the blocks."""
+    base = json.loads((pathlib.Path(FF_DIR).parent / "tests/generator/specs/two_rows_at_once_in_strips.json").read_text())["point"]["params"]
+    wl = L(64, 64, 28, 28, 3, 3)
+    out = {**base, "groups": 3, "cols": 8, "m_groups": 1, "out_rows": 1, "strips": 1, "tiles": 1, "split": "", "taps_per_afeed": 1, "lanes": 16, "link_registers": True, "p_out": 1, "drains_per_word": 1, "wide_store": 0}
+    inside = {**out, "m_inside": True}
+    assert T.legal(out, wl) is None and T.legal(inside, wl) is None
+    a, b = T.split_of(out, wl), T.split_of(inside, wl)
+    assert (list(a["DRAM"]), list(a["ABuf"]), list(a["Acc"])) == (["M"], ["C", "R", "S"], ["P", "Q"]) and (list(b["DRAM"]), list(b["ABuf"]), list(b["Acc"])) == (["C"], ["R", "S"], ["M", "P", "Q"])
+    blocks, chunks, n = 64 // 8, 64 // 16, 28 * 28
+    assert hardware.feeder_loops(out, wl)[:3] == (1, blocks, chunks) and hardware.feeder_loops(inside, wl)[:3] == (chunks, 1, 1)
+    assert hardware.drain_loops(out, wl) == (blocks, n) and hardware.drain_loops(inside, wl) == (1, blocks * n)
+    c, d = cost.core(out, wl, 200), cost.core(inside, wl, 200)
+    assert c["n_pass"] == d["n_pass"] and cost.pixels_between(out, wl, 1.0) == cost.pixels_between(inside, wl, 1.0) and hardware.port_beats(out, wl) == hardware.port_beats(inside, wl), "the same work"
+    assert sum(beats for _, beats in hardware.pixel_blocks(inside, wl)) == sum(beats for _, beats in hardware.pixel_blocks(out, wl))
+    assert cost.module_sizes(inside, wl)["afeed"][2] < cost.module_sizes(out, wl)["afeed"][2] and cost.module_sizes(inside, wl)["drain"][2] > cost.module_sizes(out, wl)["drain"][2]
+    assert "one block" in T.legal({**inside, "cols": 32, "m_groups": 2}, wl) or "columns" in T.legal({**inside, "cols": 32, "m_groups": 2}, wl)
 
 
 def test_the_space_offers_only_values_a_point_can_have():
@@ -127,11 +167,72 @@ def test_the_space_offers_only_values_a_point_can_have():
         space = T.params(wl)
         assert space["cols"] == list(range(1, wl["M"] + 1)) and set(T.SIZING) < set(space)
         used = {n: set() for n in space}
-        for q in T.structures(dict(space, groups=space["groups"][:3], cols=[1, 2], m_groups=[1, 2]), wl):
+        for q in T.structures(dict(space, groups=space["groups"][:3], cols=[1, 2], m_groups=[1, 2], out_rows=[1, 2], strips=space["strips"][:2], tiles=space["tiles"][:2], wide_store=space["wide_store"][:2]), wl):
             for n, v in q.items():
                 used[n].add(v)
         assert all(used[n] <= set(space[n]) for n in space)
         assert used["pe"] == {"vendor", "bambu"} and used["reduce"] == {"drain", "chain"} and "flow" in used["grp_ctrl"]
+
+
+def _whole_product(space, wl):
+    """structures(), one choice of all the parameters after the other: what it leaves out is what is illegal, or cut as the design without a cut, or not a value
+    of the form of its control (FLOW_FORM, FLOW_ONLY)."""
+    names = [n for n in space if n not in T.SIZING and n not in T.CUTS]
+    cuts = [dict(zip(T.CUTS, v)) for v in itertools.product(*(space[n] for n in T.CUTS))]
+    flow = {**space, **{n: [v for v in space[n] if v == x] for n, x in T.FLOW_FORM.items()}}
+    blocks = {**space, "grp_ctrl": [v for v in space["grp_ctrl"] if v != "flow"], **{n: [v for v in space[n] if v == T.KNOB_DEFAULTS[n]] for n in T.FLOW_ONLY}}
+    for size in T.arrays(space, wl):
+        for part in (flow, blocks):
+            for v in itertools.product(*([x for x in part[n] if n not in T.ARRAY or x == size[n]] for n in names)):
+                q = dict(zip(names, v))
+                whole = q["split"] and not chunk_of(q["split"]) and rows_split(layer_dims(wl), q["groups"], q["split"]) == first_split(wl["C"], wl["R"], wl["S"], q["groups"])
+                if not whole and T._form({**q, **T.SIZING}, wl) is None:
+                    yield from (x for x in ({**q, **c} for c in cuts) if T._length({**x, **T.SIZING}, wl) is None)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_the_structures_are_those_of_the_whole_product_in_its_order(seed):
+    """structures() chooses some parameters one after the other (STEPS) and drops what is illegal after each. In random parts of the space around a design."""
+    rng, found = random.Random(seed), 0
+    while found < 400:
+        wl = D.parse_layer(dict(M=rng.choice([8, 16, 64, 128]), C=rng.choice([1, 3, 16, 24, 32, 40, 64, 128]), P=rng.choice([5, 7, 14, 28]), Q=rng.choice([3, 7, 14, 28]),
+                                R=rng.choice([1, 2, 3, 5]), S=rng.choice([1, 2, 3, 5])))
+        every = T.params(wl)
+        size = rng.choice(T.arrays(every, wl))
+        q = rng.choice(list(itertools.islice(T.structures({**every, **{n: [v] for n, v in size.items()}}, wl), 3000)) or [None])
+        if q is None:
+            continue
+        space, left = {n: [q[n]] if n in q else v for n, v in every.items()}, 20_000
+        for n in rng.sample(list(q), len(q)):
+            more = rng.sample(every[n], min(len(every[n]), rng.choice([1, 2, 3])))
+            if left >= len(more) + 1:
+                space[n] = [v for v in every[n] if v == q[n] or v in more]
+                left //= len(space[n])
+        got = list(T.structures(space, wl))
+        assert q in got and got == list(_whole_product(space, wl))
+        found += len(got)
+
+
+def test_the_rules_about_a_pass_read_no_other_parameter():
+    """structures() asks _length() once for each set of values of LENGTH."""
+    class Read(dict):
+        names = set()
+
+        def __getitem__(self, n):
+            self.names.add(n)
+            return super().__getitem__(n)
+
+        def get(self, n, *other):
+            self.names.add(n)
+            return super().get(n, *other)
+    rng = random.Random(1)
+    for _ in range(40):
+        wl = L(rng.choice([1, 8, 64, 512]), rng.choice([1, 3, 8, 24, 32, 128]), rng.choice([5, 14, 28, 56]), rng.choice([3, 5, 14, 56]), rng.choice([1, 2, 3, 5]), rng.choice([1, 2, 3, 5]))
+        space = T.params(wl)
+        size = {n: [v] for n, v in rng.choice(T.arrays(space, wl)).items()}
+        for q in rng.sample(every := list(itertools.islice(T.structures({**space, **size}, wl), 2000)), min(40, len(every))):
+            T._length(Read({**q, **{n: rng.choice(space[n]) for n in T.CUTS}, **T.SIZING}), wl)
+    assert {"strips", "out_rows", "drains_per_word"} < Read.names <= {*T.LENGTH, *T.CUTS, *T.SIZING}
 
 
 @pytest.mark.parametrize("P, Q, hw", [(7, 7, (8, 8)), (6, 10, (8, 10)), (16, 15, (16, 16)), (28, 28, (28, 28)), (5, 3, (8, 4)), (1, 1, (8, 2))])
@@ -169,7 +270,20 @@ POINTS = [
     (L64, dict(ONE_STATE, m_groups=4, p_w=2, shared_ports=True)), (L128, dict(ONE_STATE, m_groups=4, p_w=2)), (L128, dict(ONE_STATE, p_w=4)),
     (LARGE, dict(ONE_STATE, m_groups=4, p_w=2, shared_ports=True, strips=16)), (L64, dict(ONE_STATE, p_w=2, strips=4)), (L512, dict(ONE_STATE, p_w=4, strips=4)),
     (L512, dict(ONE_STATE, cols=11, m_groups=3, p_w=4, shared_ports=True)), (L512, dict(ONE_STATE, groups=2, cols=11, m_groups=3, p_w=6, shared_ports=True)),
-    (L(64, 256, 8, 8, 1, 1), dict(ONE_STATE, shared_ports=True)), (L(64, 256, 8, 8, 1, 1), ONE_STATE), (L(64, 256, 8, 8, 2, 1), dict(ONE_STATE, shared_ports=True))]
+    (L(64, 256, 8, 8, 1, 1), dict(ONE_STATE, shared_ports=True)), (L(64, 256, 8, 8, 1, 1), ONE_STATE), (L(64, 256, 8, 8, 2, 1), dict(ONE_STATE, shared_ports=True)),
+    # in tiles, with taps that share a stream of pixels and with fewer lanes; and all the weights in one pass, which every tile and every strip takes again
+    (L128, dict(ONE_STATE, p_w=4, tiles=7)), (L64, dict(ONE_STATE, groups=3, cols=8, split="1x3x1", taps_per_afeed=3, tiles=4)),
+    (L(64, 3, 56, 56, 3, 3), dict(ONE_STATE, groups=2, cols=8, m_groups=8, split="1x3x3", taps_per_afeed=9, lanes=14, p_w=1, shared_ports=True, tiles=8)),
+    (L(24, 48, 14, 14, 1, 1), dict(ONE_STATE, groups=4, cols=4, m_groups=6, split="4x1x1", lanes=12, p_w=2, shared_ports=True, tiles=4)),
+    (L(24, 48, 14, 14, 1, 1), dict(ONE_STATE, groups=4, cols=4, m_groups=6, split="4x1x1", lanes=12, p_w=2, shared_ports=True, strips=2)),
+    # several rows of the output at once: with a filter's rows apart, or all from one feeder; in tiles; with sets of groups; and with several pixels put away in a cycle
+    (L128, dict(ONE_STATE, cols=4, out_rows=2, p_w=4)), (L64, dict(ONE_STATE, groups=3, cols=6, split="1x3x1", taps_per_afeed=3, tiles=4, out_rows=3)),
+    (L128, dict(ONE_STATE, cols=4, m_groups=2, out_rows=2, p_w=2, shared_ports=True)), (L64, dict(ONE_STATE, groups=3, cols=6, split="1x3x1", taps_per_afeed=3, tiles=4, out_rows=3, wide_store=2)),
+    (L(3, 64, 64, 64, 3, 3), dict(ONE_STATE, groups=9, cols=3, split="1x3x3", taps_per_afeed=9, tiles=8, out_rows=4, wide_store=4)), (L64, dict(ONE_STATE, wide_store=2)),
+    (L(4, 3, 24, 24, 3, 3), dict(ONE_STATE, groups=2, cols=4, split="1x3x3", taps_per_afeed=9, lanes=14, out_rows=6, wide_store=1)),
+    (L(16, 32, 28, 28, 5, 5), dict(ONE_STATE, groups=5, cols=8, split="1x5x1", taps_per_afeed=5, out_rows=2, strips=2)),
+    # with pixels that take so much memory that the way to the far blocks limits the clock
+    (L(64, 64, 112, 112, 3, 3), dict(ONE_STATE, groups=1, link_registers=True, strips=2)), (L(64, 64, 112, 112, 3, 3), dict(ONE_STATE, groups=1, link_registers=True, tiles=2, slower=3))]
 
 
 @pytest.mark.parametrize("wl, p", POINTS)
@@ -180,21 +294,29 @@ def test_factorflows_latency_is_the_closed_form(wl, p):
         assert "of a region than a design can use" in e
         return
     n, part = p.get("strips", 1), strip(p, wl)
+    cut = n * p.get("tiles", 1)
     c = cost.predict(p, part, e["clock_mhz"])
     assert e["clock_mhz"] == cost.asked_mhz(p, part, floorplan.place(p, part))
     assert e["latency_cycles"] == pytest.approx(n * c["n_main"], rel=1e-9) and e["cycles"] == pytest.approx(n * c["cycles"], rel=1e-9)
     levels = {lv["name"]: lv for lv in e["record"]["levels"]}
     M, C, P, Q, R, S = layer_dims(T.mapped_layer(p, wl))
     dram = levels["DRAM"]
-    # each word once, but the weights once a strip. The rows that two strips have in common are read twice; FactorFlow's engine takes them for kept
-    assert dram["reads"]["in"] == C * (P + R - 1) * (Q + S - 1) and dram["reads"]["w"] == n * M * C * R * S
+    # each word once, but the weights once a tile, unless they are all in one pass: FactorFlow's engine takes them for kept then, and build() adds what the hardware reads.
+    # The rows that two strips have in common are read twice; the engine takes them for kept too
+    assert dram["reads"]["in"] == C * (P + R - 1) * (Q + S - 1) and dram["reads"]["w"] == (cut if n * c["n_pass"] > cut else 1) * M * C * R * S
     assert dram["writes"]["out"] == M * P * Q
     f = {n: lv["factors"] for n, lv in levels.items()}
     T.spec(p, wl, BOARD, e["record"])                # FactorFlow kept the order of the hardware's loops, though another reads less
     assert f["SACols"] == {d: n for d, n in (("M", p["cols"]), ("Q", p.get("col_positions", 1))) if n > 1}
-    assert T.math.prod(f["SARows"].values()) == 16 * p["groups"] * p.get("m_groups", 1)
-    assert f["SARows"].get("M", 1) == p.get("m_groups", 1)
-    assert T.math.prod([*f["DRAM"].values(), *f["ABuf"].values()]) == n * c["n_pass"] and f["DRAM"].get("P", 1) == n
+    assert T.math.prod(f["SARows"].values()) <= p.get("lanes", 16) * p["groups"] * p.get("m_groups", 1) * p.get("out_rows", 1)         # some lanes can be to spare
+    assert f["SARows"].get("M", 1) == p.get("m_groups", 1) and f["SARows"].get("P", 1) == p.get("out_rows", 1)
+    assert T.math.prod([*f["DRAM"].values(), *f["ABuf"].values()]) == n * c["n_pass"] and f["DRAM"].get("P", 1) == cut
+
+
+def test_a_large_memory_is_slower_and_more_strips_make_it_smaller():
+    wl, p = L(64, 64, 112, 112, 3, 3), dict(ONE_STATE, groups=1, link_registers=True)
+    clocks = [cost.asked_mhz(q, strip(q, wl)) for q in (dict(p, strips=n) for n in (1, 2, 4, 8))]
+    assert clocks == sorted(clocks) and clocks[0] < clocks[1] < clocks[2] == clocks[3] == cost.asked_mhz(p, wl, smaller=True)
 
 
 def test_a_slower_clock_is_the_same_hardware():
@@ -241,20 +363,46 @@ def test_a_design_that_does_not_fit_a_region_is_refused_and_nothing_else_is():
 # ------------------------------------------------------------------ the groups' pairs are the mapping
 @pytest.mark.parametrize("wl", [L64, L128, L512, R2, R3], ids=["64ch", "128ch", "512ch", "R2", "R3"])
 def test_the_groups_pairs_cover_every_chunk_and_tap_once(wl):
-    """As the groups split the reduction by themselves, and in every other way."""
-    chunks = wl["C"] // 16
-    every = set(itertools.product(range(chunks), range(wl["R"]), range(wl["S"])))
-    splits = [s for s in T.params(wl)["split"] if s]
-    assert len(splits) == len(set(splits)) == T.math.prod(len(T.divisors(n)) for n in (chunks, wl["R"], wl["S"])) - 1
-    for G, split in [(G, "") for G in T.params(wl)["groups"]] + [(T.math.prod(map(int, s.split("x"))), s) for s in splits]:
-        assert split == "" or T.legal(dict(FLOW, groups=G, cols=1, split=split), wl) is None or G == len(every)
-        gp = group_pairs(wl, G, split)
-        assert len(gp) == G and all(len(g) == len(every) // G for g in gp)
+    """As the groups split the reduction by themselves, and in every other way. So many tap streams at once, a pair each in every pass."""
+    for G, split, _, _ in _every_share(wl):
+        cg, rg, sg = rows_split(layer_dims(wl), G, split)
+        gp, loops = group_pairs(wl, G, split), chunk_loops(wl["C"], cg, chunk_of(split))
+        every = set(itertools.product(range(cg * loops), range(wl["R"]), range(wl["S"])))
+        assert len(gp) == cg * rg * sg and all(len(g) == len(every) // len(gp) for g in gp)
         seen = [tuple(t) for g in gp for t in g]
         assert len(seen) == len(set(seen)) and set(seen) == every
-        cg, rg, sg = rows_split(layer_dims(wl), G, split)
-        assert cg * rg * sg == G and chunks % cg == wl["R"] % rg == wl["S"] % sg == 0
-        assert groups_of(layer_dims(wl), G, split)[2] == chunks // cg == max(len({t[0] for t in g}) for g in gp)
+        assert groups_of(layer_dims(wl), G, split)[2] == loops == max(len({t[0] for t in g}) for g in gp)
+
+
+def _every_share(wl):
+    """[(groups, split, taps a feeder, lanes)]"""
+    return [(G, *way) for G, ways in T.shares(wl["C"], wl["R"], wl["S"]).items() for way in ways]
+
+
+@pytest.mark.parametrize("wl", [L64, L128, L512, R2, *(L(64, C, 9, 8, R, S) for C, R, S in ((1, 1, 1), (1, 3, 3), (2, 5, 1), (3, 3, 3), (3, 7, 7), (5, 1, 2), (8, 3, 2), (9, 3, 3), (12, 3, 3), (17, 1, 3),
+                                                                                         (24, 3, 3), (36, 5, 5), (40, 1, 1), (55, 3, 1), (72, 3, 3), (100, 1, 1)))],
+                         ids=lambda wl: f"{wl['C']}x{wl['R']}x{wl['S']}")
+def test_every_product_of_the_layer_is_computed_once(wl):
+    """In every way in which groups can share the reductions: the lanes of all groups, in all passes, have each channel and tap once, and zeros besides."""
+    ways = _every_share(wl)
+    assert len(ways) == len(set(ways)) and {(G, "") for G, s, t, _ in ways if s == "" and t == 1} >= {(1, "")}
+    names = T.params(wl)
+    for G, split, taps, lanes in ways:
+        p = dict(ONE_STATE, groups=G, cols=1, split=split, taps_per_afeed=taps, lanes=lanes)
+        assert T._share(p, wl) in (None, f"{G} x 1 columns: more multipliers than the chip has DSPs for")
+        assert all(v in names[n] for n, v in zip(("groups", "split", "taps_per_afeed", "lanes"), (G, split, taps, lanes)))
+        pairs, each, sources = group_pairs(wl, G, split), pixel_channels(p, wl), lane_sources(p, wl)
+        assert len(sources) == groups_a_feeder(p) and len(pairs) == feeders_of(p) * taps
+        assert G < len(pairs) or taps * each > 16 * (len(sources) - 1), "as few groups as hold the products"
+        seen = []
+        for own in pairs[::taps]:                    # those of a feeder: the first of its taps, from which the others are counted
+            for c, r, s in own:
+                a_pass = [[(c * each + first + k, r + down, s + right) for down, right, first, n in of for k in range(n)] for of in sources]
+                assert all(len(of) <= lanes for of in a_pass)
+                seen += [t for of in a_pass for t in of]
+        assert len(seen) == len(set(seen)) and {t for t in seen if t[0] < wl["C"]} == set(itertools.product(range(wl["C"]), range(wl["R"]), range(wl["S"])))
+        links = pixel_links(p, wl)
+        assert all(sum(x) == lanes and len(x) == len({s for _, s, _, _ in of}) and min(x) > 0 for x, of in zip(links, sources))
 
 
 @pytest.mark.parametrize("wl, G, split", [(L64, 4, ""), (L128, 4, ""), (L128, 6, ""), (L128, 9, ""), (L128, 12, ""), (R2, 6, ""), (R3, 3, ""),

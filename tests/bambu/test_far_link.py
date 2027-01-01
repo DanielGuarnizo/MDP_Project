@@ -84,7 +84,7 @@ endmodule
 
 @pytest.mark.parametrize("regions, registers", [((None, [0, 1]), 2), (([1, 0], [1, 2]), 3), (([0, 1, 2], [0, 1]), 3), (([0, 1, 2], [0, 1, 2]), 3)])
 def test_bursts_reach_every_reader_in_halves(tmp_path, regions, registers):
-    lines, shared = assemble._sender("w", 64, "reset"), set()
+    lines, shared = assemble._sender("w", 64, 0, "reset"), set()
     for name, passed in zip("ab", regions):
         link = {"from": "f.o", "to": f"{name}.i", "depth": 32, "pieces": 2, "burst": 2, **({"regions": passed} if passed else {})}
         lines += assemble._reader(link, name, "w", 64, {r: "reset" for r in passed or ()}, "reset", shared)
@@ -128,6 +128,44 @@ def test_a_writer_of_one_state_reaches_every_reader_with_a_word_a_cycle(tmp_path
     assert len(rows) == 64, error
     assert all(r["bad"] == "0" and int(r["most"]) <= 31 for r in rows)
     assert int(rows[-1]["got"]) > 0.98 * 40000 * 3 / 4
+
+
+TOGETHER = """module bench(input clock, input reset, input wish, input take, output reg bad, output reg [31:0] got, output reg [5:0] most);
+  reg [31:0] sent, got_b; reg [6:0] later;
+  function [255:0] word(input [31:0] n); word = {4{n * 32'h9e3779b1, ~n}}; endfunction
+%s
+  assign w_din = word(sent);
+  assign w_write = wish & w_full_n;                         // it gives a word only when every reader has room
+  assign {into}_full_n = a_full_n & b_full_n;
+  assign a_read = take & a_empty_n;
+  assign b_read = later[6] & b_empty_n;
+  always @(posedge clock) if (!reset) begin sent <= 0; got <= 0; got_b <= 0; bad <= 0; most <= 0; later <= 0; end else begin
+    later <= {later[5:0], take};
+    if (w_write) sent <= sent + 1;
+    if (a_read) begin got <= got + 1; if (a_dout != word(got)) bad <= 1; end
+    if (b_read) begin got_b <= got_b + 1; if (b_dout != word(got_b)) bad <= 1; end
+    if (sent - got > 63 || sent - got_b > 63) bad <= 1;
+    if (a_i.words > most) most <= a_i.words;
+    if (b_i.words > most) most <= b_i.words;
+  end
+endmodule
+"""
+
+
+@pytest.mark.parametrize("pieces", [1, 2, 4, 8])
+@pytest.mark.parametrize("regions, registers", [((None, [0, 1]), 2), ((None, None), 0), (([1, 0], [1, 2]), 3), (([0, 1, 2], [0, 1, 2]), 3)])
+def test_the_words_of_a_writer_reach_all_that_take_them_together(tmp_path, regions, registers, pieces):
+    """The weights of the groups that compute the same output channels in several rows of the output."""
+    lines = assemble._sender("w", 256, pieces, "reset") if pieces > 1 else ["  wire [255:0] w_din; wire w_write, w_full_n;"]
+    shared = set()
+    for name, passed in zip("ab", regions):
+        link = {"from": "f.o", "to": f"{name}.i", "depth": 32, "together": True, **({"pieces": pieces} if pieces > 1 else {}), **({"regions": passed} if passed else {})}
+        lines += assemble._reader(link, name, "w", 256, {r: "reset" for r in passed or ()}, "reset", shared)
+    assert sum("link_ahead" in x for x in lines) == registers
+    rows, error = _run(tmp_path, assemble.FAR.read_text() + TOGETHER.replace("{into}", "w_p" if pieces > 1 else "w") % "\n".join(lines), MAIN)
+    assert len(rows) == 64, error
+    assert all(r["bad"] == "0" and int(r["most"]) <= 31 for r in rows)
+    assert int(rows[-1]["got"]) > 0.95 * 40000 * 3 / 4 / pieces
 
 
 STORED = """module bench(input clock, input reset, input wish, input take, output reg bad, output reg [31:0] got, output reg [5:0] most);

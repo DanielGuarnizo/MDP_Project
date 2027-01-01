@@ -40,20 +40,20 @@ def fifo(link) -> str:
 def registers(link) -> list:
     """[(cell, region)] of the registers of a link, of what sends its words in pieces at the writer's end, unless the writer has them so, and of what
     gives them to a reader that takes them on demand. None: its FIFO's region.
-    What sends the bursts of a writer to all their readers is beside the writer: senders(). And their registers are the readers' together: shared()."""
+    What sends the words of a writer to several readers is beside the writer: senders(). And their registers are the readers' together: shared()."""
     regions = link.get("regions", ())
-    return [(f"{fifo(link)}_p", regions[0] if regions else None)] * ("pieces" in link and "burst" not in link and "in_pieces" not in link) \
+    return [(f"{fifo(link)}_p", regions[0] if regions else None)] * ("pieces" in link and "burst" not in link and "together" not in link and "in_pieces" not in link) \
         + [(f"{fifo(link)}_r{k}", slr) for k, slr in enumerate(regions)] + [(f"{fifo(link)}_given", None)] * ("on_demand" in link)
 
 
 def senders(topology) -> dict:
-    """{cell: the instance beside which it sits} of what sends the bursts of a writer to all their readers."""
-    return {f"f_{f['from'].replace('.', '_')}_p": f["from"].split(".")[0] for f in topology["links"] if f.get("burst", 1) > 1}
+    """{cell: the instance beside which it sits} of what sends the words of a writer in pieces to all their readers."""
+    return {f"f_{f['from'].replace('.', '_')}_p": f["from"].split(".")[0] for f in topology["links"] if f.get("pieces", 1) > 1 and ("burst" in f or "together" in f)}
 
 
 def shared(topology) -> dict:
-    """{cell: region} of the registers that the readers of a writer's bursts share, one in each region that one of their links passes."""
-    return {f"f_{f['from'].replace('.', '_')}_t{r}": r for f in topology["links"] if "burst" in f for r in f.get("regions", ())}
+    """{cell: region} of the registers that the readers of a writer's words share, one in each region that one of their links passes."""
+    return {f"f_{f['from'].replace('.', '_')}_t{r}": r for f in topology["links"] if "burst" in f or "together" in f for r in f.get("regions", ())}
 
 
 def whole(topology, verilog) -> str:

@@ -52,6 +52,15 @@ def test_a_bounded_buffer_waits_out_the_stall_beyond_its_fill():
     assert readChannelsLatency(lv, [dict(WT, buffer_words=1)], 1, 300) == 900
 
 
+def test_the_consumer_still_works_after_the_last_words():
+    lv = level(1000, 400)
+    # 900 cycles for the weights, and the 70 of the step that starts then; the 40 words of the buffer still fill in 90
+    assert readChannelsLatency(lv, [ACT, dict(WT, after_last=70)], 1, 300) == 970
+    assert readChannelsLatency(lv, [ACT, dict(WT, after_last=70, buffer_words=40)], 1, 300) == 1060 + 70
+    # a total over the level: per tile it is divided, too
+    assert readChannelsLatency(lv, [dict(WT, after_last=70)], 2, 150) == 450 + 35
+
+
 def test_bounded_buffer_hidden_behind_compute_plus_stall():
     lv = level(1000, 40)
     # weights 40 + 10 x 5 = 90; buffer 4 words fills in 9, waits 241: 331 < 300 + 250

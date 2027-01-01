@@ -53,9 +53,12 @@ def check(modules, topology):
             instance, port = end.split(".")
             bits = {p[0]: p[2] for p in ports[module[instance]][0] if p[1] == "fifo"}.get(port)
             pieces = f["pieces"] if f.get("in_pieces") and end == f[f["in_pieces"]] else 1       # this end has the word in pieces
-            wide = f["width_bits"] // pieces + (end == f["from"] and f.get("valid_bit", False))        # its writer says which words count
+            # its writer says which words count; a port can have more bits than the link carries
+            wide = f.get("port_bits", f["width_bits"]) // pieces + (end == f["from"] and f.get("valid_bit", False))
+            if end == f["from"] and "wide" in f:                      # several pixels are put into a store together
+                wide = max(wide, f["width_bits"] * f["wide"])
             need(bits == wide, f"link {f['from']} -> {f['to']}: {end} is {bits} bits wide in the C, {wide} in the specification")
-            need(end not in linked or end == f["from"] and f.get("burst"), f"{end} is linked twice")      # one that writes bursts can have several readers
+            need(end not in linked or end == f["from"] and (f.get("burst") or f.get("together")), f"{end} is linked twice")      # one that writes to all its readers at the same time can have several
             linked.add(end)
             if end == f["to"] and "on_demand" in f:                  # the port with which it says whether a read takes a word
                 need((f["on_demand"], "fifo", 1) in [p[:3] for p in ports[module[instance]][0]], f"{end} takes words on demand, and {instance} has no port {f['on_demand']} of a bit")

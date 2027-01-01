@@ -7,6 +7,7 @@ or that a new build taught us something it doesn't know yet."""
 import pytest
 
 from tests.factorflow import common                                  # noqa: F401  (FactorFlow on the import path)
+from boards.alveo_u55c import card_watts
 from targets.rowsplit import cost, floorplan
 from targets.rowsplit.hardware import bundles_of
 from tests.results.builds import BUILDS, weight_copies_lut
@@ -50,6 +51,14 @@ def test_the_current_of_the_core_supply():
     rows = [(b, mhz, amps, error(cost.core_milliamps(cost.kernel_milliamps(b.point, mhz)), amps * 1e3)) for b in BUILDS for mhz, amps in b.card_amps]
     print("\ncurrent of the core supply: measured, predicted / measured - 1\n" + "\n".join(f"{b.name:14}{mhz:5} MHz{amps:7.1f} A{text(e):>9}" for b, mhz, amps, e in rows))
     assert len(rows) >= 7 and all(abs(e) < 0.05 for *_, e in rows)
+
+
+def test_the_power_of_the_card():
+    """Against its sensors, while the kernel runs without a pause: from the current that is predicted, and from the one that was measured with it."""
+    rows = [(b, mhz, w, *(error(card_watts({"milliamps": ma}), w) for ma in (cost.core_milliamps(cost.kernel_milliamps(b.point, mhz)), amps * 1e3)))
+            for b in BUILDS for (mhz, amps), w in zip(b.card_amps, b.card_watts)]
+    print("\npower of the card: measured, predicted / measured - 1, from the measured current\n" + "\n".join(f"{b.name:14}{mhz:5} MHz{w:7.1f} W{text(e):>9}{text(f):>9}" for b, mhz, w, e, f in rows))
+    assert len(rows) >= 8 and all(abs(e) < 0.08 and abs(f) < 0.05 for *_, e, f in rows)
 
 
 @pytest.mark.parametrize("b", [b for b in MODELLED if b.direct], ids=lambda b: b.name)

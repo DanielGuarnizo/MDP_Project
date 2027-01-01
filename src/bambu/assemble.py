@@ -185,8 +185,8 @@ def _top(instances, prefix, links, control=0) -> str:
         for r in sorted({r for f in links for r in f.get("regions", ())}):
             V += through_registers(f"links{r}_reset_q", "reset")
         V.append("")
-    # (instance, FIFO port) -> the link's wires; the bits it reads beyond the link's; the wire of the bit that says a word counts
-    wires, spare, counts = {}, {}, {}
+    # (instance, FIFO port) -> the link's wires; the bits it reads beyond the link's; the wire of the bit that says a word counts; the bits it writes beyond the link's
+    wires, spare, counts, beyond = {}, {}, {}, {}
     fans, trunks = {}, set()                        # what sends the bursts of a port -> the links of its readers; its registers in the regions they pass
 
     def reset_of(link):
@@ -196,29 +196,37 @@ def _top(instances, prefix, links, control=0) -> str:
     for f in links:
         (pi, pp), (ci, cp) = f["from"].split("."), f["to"].split(".")
         wire = wires[pi, pp] = wires[ci, cp] = f"f_{pi}_{pp}__{ci}_{cp}"
+        if "stored" in f:
+            port, width = instances[pi].fifo, instances[pi].width
+            for at, bits, over in (((pi, pp), width(port[pp]["_din"]) - f["width_bits"] * f.get("wide", 1), beyond), ((ci, cp), width(port[cp]["_dout"]) - f["width_bits"], spare)):
+                need(bits >= 0, f"link {f['from']} -> {f['to']}: {f['width_bits']} bits a pixel are too many for its ports")
+                over |= {at: bits} if bits else {}
+            V += _stored(f, wire, width(port[pp]["_to"]))
+            continue
+        if "port_bits" in f:                        # the modules' ports are wider: the link has the low bits, and the others are zeros
+            need(f["width_bits"] < f["port_bits"], f"link {f['from']} -> {f['to']}: {f['width_bits']} bits for ports of {f['port_bits']}")
+            beyond[pi, pp] = spare[ci, cp] = f["port_bits"] - f["width_bits"]
         if "shown" in f:
             V += _shown(f, wire, instances[pi])
             continue
-        if "stored" in f:
-            V += _stored(f, wire, instances[pi].width(instances[pi].fifo[pp]["_to"]))
-            continue
-        bits, other = (f["width_bits"] if MEMORY.match(i) else instances[i].width(instances[i].fifo[p][s])
+        bits, other = (f["width_bits"] if MEMORY.match(i) else instances[i].width(instances[i].fifo[p][s]) - (f.get("port_bits", f["width_bits"]) - f["width_bits"])
                        for i, p, s in ((pi, pp, "_din"), (ci, cp, "_dout")))
         if f.get("valid_bit"):
             bits -= 1
             counts[pi, pp] = f"{wire}_counts"
         given, bits, taken = _ends(f, bits)
         need(other in (taken, -(-taken // 32) * 32), f"link {f['from']} -> {f['to']}: {taken} bits into {other}")
-        spare[ci, cp] = other - taken               # Bambu reads whole 32-bit words, and writes the bits there are
-        if "burst" in f:                            # one end sends the words to all their readers, and only when each has room
-            alone = f["burst"] == 1                 # the writer itself, a word a cycle
-            need(alone and "ahead" in f and "pieces" not in f or f["burst"] == f.get("pieces") == 2,
-                 f"link {f['from']} -> {f['to']}: bursts of {f['burst']} words in {f.get('pieces', 1)} pieces")
+        spare[ci, cp] = spare.get((ci, cp), 0) + other - taken               # Bambu reads whole 32-bit words, and writes the bits there are
+        if "burst" in f or "together" in f:         # one end sends the words to all their readers, and only when each has room
+            burst, pieces = f.get("burst", 1), f.get("pieces", 1)
+            alone = pieces == 1                     # the writer itself, a word a cycle
+            need("together" in f and burst == 1 and "ahead" not in f or alone and burst == 1 and "ahead" in f or burst == pieces == 2,
+                 f"link {f['from']} -> {f['to']}: bursts of {burst} words in {pieces} pieces")
             wires[pi, pp] = sender = f"f_{pi}_{pp}"
             source = sender + "_p" * (not alone)
             if source not in fans:
                 V += [f"  wire [{bits - 1}:0] {sender}_din;", f"  wire {sender}_write, {sender}_full_n;"] if alone else \
-                    _sender(sender, bits, f"{pi}_reset_q[{control - 1}]" if control else "reset")
+                    _sender(sender, bits, pieces if "together" in f else 0, f"{pi}_reset_q[{control - 1}]" if control else "reset")
             if f.get("valid_bit"):
                 counts[pi, pp] = f"{sender}_counts"
                 V += _counted(sender) if source not in fans else []
@@ -243,7 +251,8 @@ def _top(instances, prefix, links, control=0) -> str:
         ask, data, port, a = wires[f"memory{k}", "requests"], wires[f"memory{k}", "data"], f"m_axi_gmem{k}", {"read": "ar", "write": "aw"}[way]
         V += [f"  assign {{{port}_{a}len, {port}_{a}addr}} = {ask}_dout;", f"  assign {port}_{a}valid = {ask}_empty_n;", f"  assign {ask}_read = {port}_{a}ready;"]
         if way == "read":
-            V += [f"  assign {data}_din = {port}_rdata;", f"  assign {data}_write = {port}_rvalid;", f"  assign {port}_rready = {data}_full_n;"]
+            low = next(f["width_bits"] for f in links if f["from"] == f"memory{k}.data")
+            V += [f"  assign {data}_din = {port}_rdata{f'[{low - 1}:0]' * (low < 512)};", f"  assign {data}_write = {port}_rvalid;", f"  assign {port}_rready = {data}_full_n;"]
             continue
         link = next(f for f in links if f["to"] == f"memory{k}.data")
         beats, done = link["width_bits"] // BEAT, wires[f"memory{k}", "confirmations"]
@@ -279,9 +288,15 @@ def _top(instances, prefix, links, control=0) -> str:
                     need((i, port) in wires, f"{i}.{port} is a FIFO port without a link")
                     need(m.one_state or len(signals) == 3, f"{i}.{port} has not the signals of a FIFO")
                     pins += [f".{signals[s]}({_pin(s, wires[i, port], spare.get((i, port)), counts.get((i, port)))})" for s in side
-                             if s in signals and signals[s] not in m.strobes]
+                             if s in signals and signals[s] not in m.strobes and not (s == "_din" and (i, port) in beyond)]
+                    if side[0] == "_din" and (i, port) in beyond:
+                        every, bits = f"{i}_{port}_every", m.width(signals["_din"])
+                        V += [f"  wire [{bits - 1}:0] {every};", f"  assign {wires[i, port]}_din = {every}[{bits - beyond[i, port] - 1}:0];"]
+                        pins += [f".{signals['_din']}({every})"]
         if m.one_state:
-            pins += [".zero(1'b0)"] + [f".{p}({wires[i, 'kept']}_dout[{k} * {m.width(p)} +: {m.width(p)}])" for k, p in enumerate(m.shown)]
+            low = {p: m.width(p) - spare.get((i, "kept"), 0) for p in m.shown}
+            pins += [".zero(1'b0)"] + [f".{p}({{{spare[i, 'kept']}'b0, {wires[i, 'kept']}_dout[{k} * {low[p]} +: {low[p]}]}})" if spare.get((i, "kept")) else
+                                       f".{p}({wires[i, 'kept']}_dout[{k} * {low[p]} +: {low[p]}])" for k, p in enumerate(m.shown)]
             for p in m.strobes:                      # a signal that has an effect counts while its strobe is there
                 port, signal = re.fullmatch(r"_?(.*?)(_\w+)", p).groups()
                 V += [f"  wire {i}_{p}, {i}_{p}_vld;", f"  assign {wires[i, port]}{signal} = {i}_{p} & {i}_{p}_vld;"]
@@ -306,7 +321,7 @@ def _counted(wire) -> list:
 def _shown(link, wire, module) -> list:
     """A link of a module to itself whose words are all to be read at once."""
     words, bits = link["shown"], link["width_bits"]
-    need(len(module.shown) == words and {module.width(p) for p in module.shown} == {bits}, f"link {link['from']} -> {link['to']}: {words} words of {bits} bits")
+    need(len(module.shown) == words and {module.width(p) for p in module.shown} == {link.get("port_bits", bits)}, f"link {link['from']} -> {link['to']}: {words} words of {bits} bits")
     return [f"  wire [{bits - 1}:0] {wire}_din;", f"  wire [{bits * words - 1}:0] {wire}_dout;", f"  wire {wire}_write, {wire}_show;",
             f"  kept_words #(.BITS({bits}), .WORDS({words}))",
             f"    {wire}_i (.clock(clock), .din({wire}_din), .write({wire}_write), .show({wire}_show), .dout({wire}_dout));"]
@@ -314,10 +329,10 @@ def _shown(link, wire, module) -> list:
 
 def _stored(link, wire, place) -> list:
     """A link of a module to itself whose words stay, each at the place that its writer names."""
-    bits, words = link["width_bits"], link["stored"]
+    bits, words, wide = link["width_bits"], link["stored"], link.get("wide", 1)
     need(link["from"].split(".")[0] == link["to"].split(".")[0] and words <= 1 << place, f"link {link['from']} -> {link['to']}: {words} words at places of {place} bits")
-    return [f"  wire [{bits - 1}:0] {wire}_din, {wire}_dout;", f"  wire [{place - 1}:0] {wire}_to, {wire}_from;", f"  wire {wire}_write;",
-            f"  pixel_store #(.BITS({bits}), .WORDS({words}), .PLACE({place}))",
+    return [f"  wire [{bits - 1}:0] {wire}_din, {wire}_dout;" if wide == 1 else f"  wire [{bits * wide - 1}:0] {wire}_din;  wire [{bits - 1}:0] {wire}_dout;", f"  wire [{place - 1}:0] {wire}_to, {wire}_from;", f"  wire {wire}_write;",
+            f"  pixel_store #(.BITS({bits}), .WORDS({words}), .PLACE({place}){f', .WIDE({wide})' * (wide > 1)})",
             f"    {wire}_i (.clock(clock), .din({wire}_din), .to({wire}_to), .write({wire}_write), .from({wire}_from), .dout({wire}_dout));"]
 
 
@@ -344,21 +359,22 @@ def _on_demand(wire, given, asked, bits, reset) -> list:
             f"      .read({given}_read), .empty_n({given}_empty_n), .dout({given}_dout));"]
 
 
-def _sender(name, bits, reset) -> list:
-    """What sends the bursts of a writer, in halves, to all their readers."""
-    return [f"  wire [{bits - 1}:0] {name}_din;", f"  wire [{bits // 2 - 1}:0] {name}_p_din;", f"  wire {name}_write, {name}_full_n, {name}_p_write, {name}_p_full_n;",
-            f"  link_halves #(.BITS({bits}))",
+def _sender(name, bits, pieces, reset) -> list:
+    """What sends the words of a writer in pieces to all their readers, or (0) its bursts in halves."""
+    return [f"  wire [{bits - 1}:0] {name}_din;", f"  wire [{bits // (pieces or 2) - 1}:0] {name}_p_din;", f"  wire {name}_write, {name}_full_n, {name}_p_write, {name}_p_full_n;",
+            f"  link_pieces #(.BITS({bits}), .PIECES({pieces}))" if pieces else f"  link_halves #(.BITS({bits}))",
             f"    {name}_p_i (.clock(clock), .reset({reset}),",
             f"      .up_din({name}_din), .up_write({name}_write), .up_full_n({name}_full_n),",
             f"      .din({name}_p_din), .write({name}_p_write), .full_n({name}_p_full_n));"]
 
 
 def _reader(link, wire, sender, bits, resets, reset, trunks) -> list:
-    """One reader of a sender's bursts: its FIFO, whose words come from the sender or, in another region, from the sender's register there. The
+    """One reader of a sender's words: its FIFO, whose words come from the sender or, in another region, from the sender's register there. The
     readers share these registers, one in every region that a link passes (`trunks`: those there are); what a FIFO says goes back on its own.
     A burst of one word is the writer's own, which still gives some words after a FIFO says it is full."""
-    alone = link["burst"] == 1
-    half, regions, V, halves = bits if alone else bits // 2, link.get("regions", ()), [], alone or link.get("in_pieces") == "to"          # halves: it takes them one by one
+    pieces = link.get("pieces", 1)
+    alone, half, regions, V = pieces == 1, bits // pieces, link.get("regions", ()), []
+    halves = "together" not in link and (alone or link.get("in_pieces") == "to")          # it takes them one by one
     need(len(regions) != 1, f"link {link['from']} -> {link['to']} stays in one region: it needs no registers")
     source = sender if alone else f"{sender}_p"
     for r in regions:
@@ -372,7 +388,7 @@ def _reader(link, wire, sender, bits, resets, reset, trunks) -> list:
     V += [f"  wire [{(half if halves else bits) - 1}:0] {wire}_dout;", f"  wire {wire}_read, {wire}_empty_n, " + ", ".join(f"{b}_full_n" for b in back) + ";"]
     for k, r in enumerate(regions):
         V += [f"  link_back {wire}_r{k}_i (.clock(clock), .reset({resets[r]}), .up_full_n({back[k]}_full_n), .full_n({back[k + 1]}_full_n));"]
-    form = f".BITS({half}), .PIECES(1), .REGISTERS({len(regions)}), .AHEAD({link['ahead'] if alone else WAITING_HALVES})" if halves else f".BITS({bits}), .PIECES(2), .REGISTERS({len(regions)})"
+    form = f".BITS({half}), .PIECES(1), .REGISTERS({len(regions)}), .AHEAD({link['ahead'] if alone else WAITING_HALVES})" if halves else f".BITS({bits}), .PIECES({pieces}), .REGISTERS({len(regions)})"
     return V + [f"  far_fifo #(.QUEUESIZE_LOG({max(5, (link['depth'] - 1).bit_length())}), {form})",
                 f"    {wire}_i (.clock(clock), .reset({resets[regions[-1]] if regions else reset}),",
                 f"      .din({source}_din), .write({source}_write), .full_n({back[-1]}_full_n),",
